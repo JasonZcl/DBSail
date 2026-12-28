@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ArrowRightLeft, Download, HardDriveDownload, Square } from 'lucide-react'
 import type { TaskProgress } from '../shared/model'
 import { call, message } from './api'
+import { profileBy } from './state'
 import { Button, Modal, Spinner } from './primitives'
 
 const tasks = {
@@ -48,7 +49,15 @@ export function BulkProgress({
   const [task, setTask] = useState<TaskProgress>()
   const [error, setError] = useState('')
   const [sent, setSent] = useState(false)
-  const { title, icon, unit, note } = tasks[kind]
+  const duck = kind === 'backup' && profileBy(id)?.engine === 'duckdb'
+  const { title, icon, unit, note } = duck
+    ? {
+        title: '备份 DuckDB',
+        icon: HardDriveDownload,
+        unit: 'MiB',
+        note: '正在生成独立副本，完成后会以只读方式打开并检查目录。',
+      }
+    : tasks[kind]
   useEffect(() => {
     let live = true,
       timer: number

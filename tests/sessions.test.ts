@@ -1,3 +1,4 @@
+import { external } from './instances'
 import { test } from 'node:test'
 import { randomBytes } from 'node:crypto'
 import assert from 'node:assert/strict'
@@ -5,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as wait } from 'node:timers/promises'
-import { DEMO_ID, blankProfile, type Credentials, type Profile, type QueryReply } from '../src/shared/model'
+import { DEMO_ID, isPg, blankProfile, type Profile, type QueryReply } from '../src/shared/model'
 import { Service } from '../src/server/service'
 import { spawnNode } from '../src/server/bridge'
 
@@ -49,9 +50,6 @@ test('Session-only credentials stay separate from remembered credentials and nev
   assert.equal((edited.data as Profile).remembered, false)
 })
 
-const external: Credentials[] = process.env.DBSAIL_TEST_CONFIG
-  ? JSON.parse(readFileSync(process.env.DBSAIL_TEST_CONFIG, 'utf8'))
-  : []
 for (const input of external)
   test(
     input.profile.engine + ' · cancel long queries, rollback and immediately reuse connection',
@@ -66,7 +64,7 @@ for (const input of external)
       const execute = (sql: string) => svc.request('execute', { id, sql, maxRows: 1, timeout: 10 })
       const transaction = (action: 'begin' | 'rollback') => svc.request('transaction', { id, action })
       assert.equal((await transaction('begin')).ok, true)
-      const task = execute(engine === 'postgres' ? 'SELECT pg_sleep(6)' : 'SELECT SLEEP(6)')
+      const task = execute(isPg(engine) ? 'SELECT pg_sleep(6)' : 'SELECT SLEEP(6)')
       await wait(180)
       assert.equal((await svc.request('cancel', { id })).ok, true)
       const response = await task
@@ -76,7 +74,7 @@ for (const input of external)
       assert.equal(restored.ok, true, restored.error)
       const next = await execute('SELECT 42')
       assert.equal(next.ok, true, next.error)
-      assert.equal((next.data as QueryReply).results[0].rows[0][0], 42)
+      assert.equal(Number((next.data as QueryReply).results[0].rows[0][0]), 42)
     },
   )
 
@@ -152,7 +150,7 @@ if (process.env.DBSAIL_SCOPE_TEST === '1')
           profile: { ...input.profile, env: 'prod' },
         })
         const p = source.data as Profile
-        const pg = p.engine === 'postgres'
+        const pg = isPg(p.engine)
         assert.ok((await svc.request('connect', { id: p.id })).ok)
         const original = { id: p.id, database: p.database, schema: p.schema, name: 'second', remember: false }
         assert.equal((await svc.request('sibling', original)).ok, false)

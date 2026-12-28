@@ -12,6 +12,9 @@ import {
   type TxOp,
   type QueryReply,
   type ExecArgs,
+  type Engine,
+  isPg,
+  queryOnly,
   MAX_BATCH,
   MAX_BYTES,
   MAX_QUERY,
@@ -38,6 +41,30 @@ import { Driver, EMPTY, rowCost, cell } from './drivers/base'
 import { MyDriver } from './drivers/mysql'
 import { PgDriver } from './drivers/postgres'
 import { SqliteDriver } from './drivers/sqlite'
+import { DuckDriver } from './drivers/duckdb'
+import { ClickHouseDriver } from './drivers/clickhouse'
+
+const drivers = {
+  sqlite: SqliteDriver,
+  mysql: MyDriver,
+  mariadb: MyDriver,
+  postgres: PgDriver,
+  tidb: MyDriver,
+  cockroachdb: PgDriver,
+  duckdb: DuckDriver,
+  clickhouse: ClickHouseDriver,
+} satisfies Record<Engine, typeof Driver>
+
+const explainPrefix: Record<Engine, string> = {
+  sqlite: 'EXPLAIN QUERY PLAN ',
+  postgres: 'EXPLAIN (FORMAT JSON) ',
+  duckdb: 'EXPLAIN (FORMAT JSON) ',
+  clickhouse: 'EXPLAIN json = 1 ',
+  mysql: 'EXPLAIN ',
+  mariadb: 'EXPLAIN ',
+  tidb: 'EXPLAIN ',
+  cockroachdb: 'EXPLAIN ',
+}
 
 const elapsed = (start: number) => Math.round((performance.now() - start) * 10) / 10
 export function errorText(err: unknown) {
@@ -66,7 +93,8 @@ export class Session {
     password = '',
     sshSecret?: string,
   ) {
-    const DriverType = p.engine === 'sqlite' ? SqliteDriver : p.engine === 'postgres' ? PgDriver : MyDriver
+    const DriverType = drivers[p.engine]
+    if (!DriverType) throw new Error('不支持的数据库引擎')
     if (p.ssh) this.tunnel = new Tunnel(p, sshSecret)
     this.db = new DriverType(p, password, this.tunnel)
   }
@@ -103,8 +131,8 @@ export class Session {
       // as well as SQL the user typed. Keep rollback accessible in either case.
       if (
         this.tx &&
-        this.p.engine === 'postgres' &&
-        /^[0-9A-Z]{5}$/.test((error as { code?: string })?.code ?? '')
+        (this.p.engine === 'duckdb' ||
+          (isPg(this.p.engine) && /^[0-9A-Z]{5}$/.test((error as { code?: string })?.code ?? '')))
       )
         this.failedTx = true
       throw error
@@ -120,7 +148,7 @@ export class Session {
     return t
   }
   private assertWrite() {
-    if (this.p.readOnly) throw new Error('此连接为只读，不能写入数据')
+    if (this.p.readOnly || queryOnly(this.p.engine)) throw new Error('此连接为只读，不能写入数据')
     if (this.failedTx) throw new Error('当前事务已出错，请先回滚')
   }
   private checkCanceled() {
@@ -150,8 +178,16 @@ export class Session {
           s.words.some((w) => ['AUTOCOMMIT', 'TRANSACTION', 'SEARCH_PATH', 'NAMES'].includes(w)))
       )
         throw new Error('请使用工具栏中的事务或连接设置，保持会话状态一致')
-      if (cmd === 'USE') throw new Error('请在连接配置里切换数据库，再重新连接')
-      if (this.p.readOnly && (!isRead(s) || s.words.includes('EXECUTABLE_COMMENT')))
+      if (cmd === 'USE') throw new Error('请在连接配置里切换数据库，保持事务和会话设置一致')
+      if (this.p.engine === 'cockroachdb') {
+        const sessionChange =
+          cmd === 'SET' &&
+          (this.tx ||
+            /\b(?:database|schema|search_path|autocommit_before_ddl|strict_ddl_atomicity)\b/i.test(s.sql))
+        if (sessionChange || cmd === 'RESET' || cmd === 'DISCARD')
+          throw new Error('此设置会影响 CockroachDB 事务或当前数据库，请使用连接设置。')
+      }
+      if ((this.p.readOnly || queryOnly(this.p.engine)) && !isRead(s))
         throw new Error('此连接为只读，仅支持查询')
       if (this.failedTx) throw new Error('当前事务已出错，请先回滚')
       if (
@@ -170,21 +206,15 @@ export class Session {
           'VALUES',
         ].includes(cmd)
       )
-        throw new Error('此操作可能隐式提交 MySQL 事务，请先提交或回滚')
+        throw new Error('此操作可能隐式提交事务，请先提交或回滚')
       if (!args.approved && !args.explain && warning(s, this.p.env === 'prod'))
         throw new Error('请确认高风险语句后再执行')
     }
     const prepared = statements.map((s) => bindStatement(this.p.engine, s, args.parameters))
     const reply: QueryReply = { results: [], transaction: this.tx, schemaChanged: false }
+    const prefix = args.explain ? explainPrefix[this.p.engine] : ''
     let bytes = 0
     for (const [i, s] of statements.entries()) {
-      const prefix = args.explain
-        ? this.p.engine === 'sqlite'
-          ? 'EXPLAIN QUERY PLAN '
-          : this.p.engine === 'postgres'
-            ? 'EXPLAIN (FORMAT JSON) '
-            : 'EXPLAIN '
-        : ''
       const sql = prefix + s.sql
       const start = performance.now()
       try {
@@ -245,6 +275,18 @@ export class Session {
     this.assertWrite()
     this.canceled = false
     const nested = this.tx
+    // DuckDB has no savepoints. An unsuccessful batch in a manual transaction
+    // must block every further operation except rolling the whole transaction back.
+    if (nested && this.p.engine === 'duckdb') {
+      try {
+        const result = await work()
+        this.checkCanceled()
+        return result
+      } catch (error) {
+        this.failedTx = true
+        throw new Error(errorText(error) + '。请回滚当前 DuckDB 事务。')
+      }
+    }
     const run = (s: string) => this.db.query(s)
     await run(nested ? 'SAVEPOINT dbsail_batch' : isMysql(this.p.engine) ? 'START TRANSACTION' : 'BEGIN')
     try {
@@ -281,6 +323,7 @@ export class Session {
     return { ...grid, count, sql: pageSql(this.p.engine, table, args, true).sql, duration: elapsed(start) }
   }
   async apply(args: Params<'apply'>) {
+    this.assertWrite()
     const table = this.table(args.table)
     if (table.transactional === false) throw new Error('目标表不支持事务，无法安全提交表格变更')
     if (!args.changes.length || args.changes.length > 1000) throw new Error('每次可提交 1 至 1000 条变更')
@@ -337,7 +380,7 @@ export class Session {
       }
       return rows
     } catch (err) {
-      if (this.tx && this.p.engine === 'postgres') this.failedTx = true
+      if (this.tx && (isPg(this.p.engine) || this.p.engine === 'duckdb')) this.failedTx = true
       await this.stopRead()
       throw err
     }
@@ -470,6 +513,11 @@ export class Session {
         return this.connect()
       case 'test':
         return this.test()
+      case 'probe':
+        return this.db.probe()
+      case 'createDuckFile':
+        if (!(this.db instanceof DuckDriver)) throw new Error('需要 DuckDB 文件')
+        return this.db.createFile()
       case 'catalog':
         return this.refresh()
       case 'execute':
@@ -483,7 +531,12 @@ export class Session {
       case 'apply':
         return this.apply(args)
       case 'restore':
-        if (!(this.db instanceof SqliteDriver)) throw new Error('仅支持 SQLite 文件')
+        if (this.db instanceof DuckDriver)
+          return this.db.copyFile(args.path, args.maxBytes, (done, total) => {
+            this.checkCanceled()
+            report(done, total)
+          })
+        if (!(this.db instanceof SqliteDriver)) throw new Error('仅支持本地文件数据库')
         await this.db.open()
         return this.db.backup(args.path, args.maxBytes, () => {})
       case 'checkDump':

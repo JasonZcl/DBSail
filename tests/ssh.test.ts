@@ -1,3 +1,4 @@
+import { external } from './instances'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import ssh from 'ssh2'
@@ -10,7 +11,7 @@ import { randomBytes } from 'node:crypto'
 import { Tunnel } from '../src/server/ssh'
 import { Service } from '../src/server/service'
 import { spawnNode } from '../src/server/bridge'
-import { blankProfile, type Credentials, type Profile } from '../src/shared/model'
+import { isPg, blankProfile, type Profile } from '../src/shared/model'
 import { localJump } from './sshLab'
 
 test('SSH requires host pin before authentication and reuses one verified transport for separate channels', async (t) => {
@@ -111,9 +112,6 @@ test('Web sessions reject tunneling and a change in jump identity clears both da
   assert.equal((await svc.request('connect', { id: saved.id })).code, 'SSH_PASSWORD')
 })
 
-const external: Credentials[] = process.env.DBSAIL_TEST_CONFIG
-  ? JSON.parse(readFileSync(process.env.DBSAIL_TEST_CONFIG, 'utf8'))
-  : []
 for (const entry of external.filter((e) => e.profile.host === '127.0.0.1')) {
   test(
     'SSH forwarding to real ' + entry.profile.engine + ' keeps cancellation inside the tunnel',
@@ -141,14 +139,18 @@ for (const entry of external.filter((e) => e.profile.host === '127.0.0.1')) {
       assert.ok(connected.ok, connected.error)
       const query = (sql: string) => svc.request('execute', { id, sql, maxRows: 2 })
       const result = await query("SELECT 1 AS n, 'SSH' AS tag")
-      assert.deepEqual((result.data as any).results[0].rows, [[1, 'SSH']])
-      const pending = query(entry.profile.engine === 'postgres' ? 'SELECT pg_sleep(10)' : 'SELECT SLEEP(10)')
+      assert.deepEqual((result.data as any).results[0].rows, [
+        [entry.profile.engine === 'cockroachdb' ? '1' : 1, 'SSH'],
+      ])
+      const pending = query(isPg(entry.profile.engine) ? 'SELECT pg_sleep(10)' : 'SELECT SLEEP(10)')
       await new Promise((resolve) => setTimeout(resolve, 350))
       assert.ok((await svc.request('cancel', { id })).ok)
       const stopped = await pending
       assert.match(stopped.error!, /取消/)
       assert.ok(lab.forwards >= 3)
-      assert.deepEqual(((await query('SELECT 2')).data as any).results[0].rows, [[2]])
+      assert.deepEqual(((await query('SELECT 2')).data as any).results[0].rows, [
+        [entry.profile.engine === 'cockroachdb' ? '2' : 2],
+      ])
     },
   )
 }

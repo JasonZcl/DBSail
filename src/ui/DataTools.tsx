@@ -10,7 +10,7 @@ import {
   Upload,
 } from 'lucide-react'
 import { MAX_QUERY, MAX_BATCH, MAX_TRANSFER, type CopyColumn, type Cell } from '../shared/model'
-import { backupTitle, dumpIssue, dumps } from '../shared/backup'
+import { backupTitle, dumpIssue, dumps, hasNativeDump } from '../shared/backup'
 import { copyColumns, copySql, fileColumns } from '../shared/copy'
 import { fieldTypes } from '../shared/design'
 import { isBinary, isMysql } from '../shared/sql'
@@ -19,7 +19,7 @@ import { parseFile, serialize, type Format } from '../shared/exchange'
 import { Button, cx, Field, Modal, Spinner, Toggle } from './primitives'
 import { ask, dismiss, get, patchTab, profileBy, toast, useApp, type Modal as ModalType } from './state'
 import { call, download, message, readFile, saveGenerated, native } from './api'
-import { connect, job, openTable, refresh, invalidatePages } from './workbench'
+import { connect, disconnect, job, openTable, refresh, invalidatePages } from './workbench'
 import { BulkProgress } from './BulkProgress'
 import { MetaTable } from './TablePane'
 import { uniqueNames } from './gridLogic'
@@ -36,18 +36,26 @@ const types: Record<Format, string> = {
 }
 function Backup({ profile }: { profile: string }) {
   const p = profileBy(profile)!
-  const spec = p.engine === 'sqlite' ? undefined : dumps[p.engine]
-  const issue = dumpIssue(p)
+  const spec = hasNativeDump(p.engine) ? dumps[p.engine] : undefined
+  const duck = p.engine === 'duckdb'
+  const online = useApp((s) => !!s.catalogs[profile])
+  const mustDisconnect = duck && online && !p.readOnly
   const tx = useApp((s) => s.tx[profile])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const hasChanges = useApp((s) =>
     s.tabs.some((t) => t.profile === profile && t.kind === 'table' && Object.keys(t.edits).length > 0),
   )
+  const issue = mustDisconnect && hasChanges ? '请先提交或撤销表格中的修改。' : dumpIssue(p)
   async function backup() {
     setBusy(true)
     setError('')
     try {
+      if (mustDisconnect) {
+        if (get().jobs[profile]) throw new Error('当前连接正在执行操作，请稍候')
+        await disconnect(profile)
+        if (get().catalogs[profile]) return
+      }
       const file = await job(profile, backupTitle(p.engine), () => call('backup', { id: profile }))
       if (file) {
         dismiss()
@@ -68,7 +76,13 @@ function Backup({ profile }: { profile: string }) {
         <>
           <Button onClick={dismiss}>取消</Button>
           <Button tone="primary" icon={HardDriveDownload} disabled={!!tx || !!issue} onClick={backup}>
-            {spec ? '选择 ' + spec.tool : native ? '选择保存位置' : '下载备份'}
+            {spec
+              ? '选择 ' + spec.tool
+              : mustDisconnect
+                ? '断开并备份'
+                : native
+                  ? '选择保存位置'
+                  : '下载备份'}
           </Button>
         </>
       }
@@ -98,6 +112,11 @@ function Backup({ profile }: { profile: string }) {
               需要与服务器兼容的客户端工具和对象读取权限。备份期间请勿修改表结构。建议先在独立空库中进行还原验证。
             </p>
           </>
+        ) : duck ? (
+          <p>
+            {mustDisconnect && '将先断开写连接并关闭表标签，临时表不会保留。'}
+            以只读方式复制整个 DuckDB 文件，完成后重新打开副本并检查目录。请在备份期间保持其他写连接关闭。
+          </p>
         ) : (
           <p>将当前数据库的表、视图、索引、触发器和已提交数据备份到独立的 .db 文件，完成后自动检查完整性。</p>
         )}

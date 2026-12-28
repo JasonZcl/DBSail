@@ -6,9 +6,12 @@ import { readFile, writeFile, mkdir, cp, mkdtemp, readdir, rm } from 'node:fs/pr
 import { resolve, join, relative, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { createHash } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import yazl from 'yazl'
 
 const pkg = JSON.parse(await readFile('package.json', 'utf8'))
+const lock = JSON.parse(await readFile('package-lock.json', 'utf8'))
 const electronVersion = JSON.parse(await readFile('node_modules/electron/package.json', 'utf8')).version
 const target = resolve('release', pkg.version)
 const work = resolve('work')
@@ -17,15 +20,69 @@ await mkdir(target, { recursive: true })
 const stage = await mkdtemp(join(work, 'pack-'))
 const name = pkg.productName
 const hashes = []
+const native = 'node_modules/@duckdb/node-bindings-win32-x64'
+const nativeFiles = ['duckdb.node', 'duckdb.dll', 'package.json', 'LICENSE']
 
-async function collectLicenses() {
-  const lock = JSON.parse(await readFile('package-lock.json', 'utf8'))
+// The JS driver is bundled, but the N-API library must be next to its DLL.
+// Keep just the native packages in the Web lockfile so a non-Windows server
+// can install the right one without downloading the entire build toolchain.
+async function stageBindings(folder) {
+  const { optionalDependencies } = lock.packages['node_modules/@duckdb/node-bindings']
+  const config = { name: pkg.name + '-web', version: pkg.version, private: true, optionalDependencies }
+  const packages = { '': config }
+  for (const name of Object.keys(optionalDependencies)) {
+    const path = 'node_modules/' + name
+    packages[path] = lock.packages[path]
+  }
+  await mkdir(folder)
+  await writeFile(join(folder, 'package.json'), JSON.stringify(config, null, 2))
+  await writeFile(
+    join(folder, 'package-lock.json'),
+    JSON.stringify(
+      {
+        name: config.name,
+        version: config.version,
+        lockfileVersion: lock.lockfileVersion,
+        packages,
+      },
+      null,
+      2,
+    ),
+  )
+  if (!existsSync(native)) {
+    // Cross-building on another OS. npm verifies integrity against the project lock.
+    const args = [
+      'ci',
+      '--os=win32',
+      '--cpu=x64',
+      '--include=optional',
+      '--ignore-scripts',
+      '--no-fund',
+      '--no-audit',
+    ]
+    const npm = process.env.npm_execpath
+    await promisify(execFile)(npm ? process.execPath : 'npm', npm ? [npm, ...args] : args, { cwd: folder })
+  }
+  const source = existsSync(native) ? native : join(folder, native)
+  const installed = JSON.parse(await readFile(join(source, 'package.json'), 'utf8'))
+  if (installed.version !== lock.packages[native].version || 'node_modules/' + installed.name !== native)
+    throw new Error('DuckDB binding does not match package-lock.json')
+  return source
+}
+async function copyBinding(source, dest) {
+  await mkdir(join(dest, native), { recursive: true })
+  for (const file of nativeFiles) await cp(join(source, file), join(dest, native, file))
+}
+
+async function collectLicenses(binding) {
   const notices = [
     'DBSail — Third-party notices',
     'Electron and Chromium licenses accompany the Windows application.',
   ]
   const seen = new Set()
-  for (const [folder, data] of Object.entries(lock.packages)) {
+  for (const [path, data] of Object.entries(lock.packages)) {
+    if (path.startsWith('node_modules/@duckdb/node-bindings-') && path !== native) continue
+    const folder = path === native ? binding : path
     if (!folder || data.dev || !existsSync(folder)) continue
     const mod = JSON.parse(await readFile(join(folder, 'package.json'), 'utf8'))
     const title = mod.name + '@' + mod.version
@@ -64,7 +121,9 @@ async function zip(dest, files) {
 try {
   const version = pkg.version,
     base = name + '-' + version
-  const notices = await collectLicenses()
+  const bindings = join(stage, 'bindings')
+  const binding = await stageBindings(bindings)
+  const notices = await collectLicenses(binding)
   const input = join(stage, 'app')
   await mkdir(input)
   await writeFile(
@@ -80,6 +139,7 @@ try {
   )
   for (const file of ['main.cjs', 'preload.cjs', 'child.cjs', 'sail.png', 'sail.ico', 'ui'])
     await cp(join('dist', file), join(input, file), { recursive: true })
+  await copyBinding(binding, input)
   const [appDir] = await packager({
     dir: input,
     name,
@@ -87,7 +147,7 @@ try {
     appVersion: version,
     platform: 'win32',
     arch: 'x64',
-    asar: true,
+    asar: { unpackDir: 'node_modules' },
     electronVersion,
     icon: resolve('dist/sail.ico'),
     overwrite: true,
@@ -108,7 +168,16 @@ try {
     [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,
   })
   const items = listPackage(join(appDir, 'resources', 'app.asar')).map((s) => s.replaceAll('\\', '/'))
-  if (!items.includes('/child.cjs') || items.some((f) => f.includes('work/') || f.includes('node_modules/')))
+  const allowed = new Set([
+    '/node_modules/@duckdb',
+    '/' + native,
+    ...nativeFiles.map((f) => '/' + native + '/' + f),
+  ])
+  if (
+    !items.includes('/child.cjs') ||
+    items.some((f) => f.includes('work/') || (f.includes('node_modules/') && !allowed.has(f))) ||
+    nativeFiles.some((file) => !existsSync(join(appDir, 'resources', 'app.asar.unpacked', native, file)))
+  )
     throw Error('Unexpected application bundle')
   await writeFile(join(appDir, 'THIRD_PARTY_NOTICES.txt'), notices)
   for (const file of ['使用指南.md', '验收记录.md']) await cp(join('docs', file), join(appDir, file))
@@ -119,6 +188,8 @@ try {
     await mkdir(web)
     for (const entry of ['web.cjs', 'child.cjs', 'ui'])
       await cp(join('dist', entry), join(web, entry), { recursive: true })
+    await copyBinding(binding, web)
+    for (const file of ['package.json', 'package-lock.json']) await cp(join(bindings, file), join(web, file))
     await writeFile(join(web, 'THIRD_PARTY_NOTICES.txt'), notices)
     await cp('scripts/team-users.mjs', join(web, 'team-users.mjs'))
     for (const name of ['团队部署.md', '使用指南.md', '验收记录.md'])

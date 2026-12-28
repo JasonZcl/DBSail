@@ -32,7 +32,7 @@ import {
   Undo2,
 } from 'lucide-react'
 import type { Profile, QueryResult } from '../shared/model'
-import { engineNames, environments } from '../shared/model'
+import { engineNames, environments, isFileEngine, isPg } from '../shared/model'
 import { isNumeric } from '../shared/sql'
 import { Button, cx, drag, Elapsed, Empty, EngineIcon, IconButton, MenuButton } from './primitives'
 import { copyText, get, patchTab, popup, prefs, profileBy, set, type ScriptTab, useApp } from './state'
@@ -89,18 +89,18 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
       )}
       {p.env === 'prod' && <b className="prod-tag">生产</b>}
       {p.readOnly && <LockKeyhole size={14} />}
-      {connected && p.engine !== 'sqlite' && (
+      {connected && !isFileEngine(p.engine) && (
         <button
           className="source-schema truncate"
-          title={'打开其他数据库 · ' + p.database + (p.engine === 'postgres' ? ' / ' + p.schema : '')}
+          title={'打开其他数据库 · ' + p.database + (isPg(p.engine) ? ' / ' + p.schema : '')}
           onClick={() => set({ modal: { kind: 'sibling', profile: p.id } })}
         >
           <span>/</span>
           {p.database}
-          {p.engine === 'postgres' ? ' / ' + p.schema : ''} <ChevronDown size={12} />
+          {isPg(p.engine) ? ' / ' + p.schema : ''} <ChevronDown size={12} />
         </button>
       )}
-      {connected && p.engine === 'sqlite' && (
+      {connected && isFileEngine(p.engine) && (
         <span className="source-schema truncate" title={cats[p.id]?.schema}>
           <span>/</span>
           {cats[p.id]?.schema}

@@ -1,12 +1,38 @@
-export const engines = ['mysql', 'mariadb', 'postgres', 'sqlite'] as const
+export const engines = [
+  'mysql',
+  'mariadb',
+  'postgres',
+  'sqlite',
+  'tidb',
+  'cockroachdb',
+  'clickhouse',
+  'duckdb',
+] as const
 export type Engine = (typeof engines)[number]
 export const engineNames: Record<Engine, string> = {
   sqlite: 'SQLite',
   mysql: 'MySQL',
   postgres: 'PostgreSQL',
   mariadb: 'MariaDB',
+  tidb: 'TiDB',
+  cockroachdb: 'CockroachDB',
+  clickhouse: 'ClickHouse',
+  duckdb: 'DuckDB',
 }
-export const ports = { sqlite: 0, mysql: 3306, mariadb: 3306, postgres: 5432 }
+export const ports: Record<Engine, number> = {
+  sqlite: 0,
+  mysql: 3306,
+  mariadb: 3306,
+  postgres: 5432,
+  tidb: 4000,
+  cockroachdb: 26257,
+  clickhouse: 8123,
+  duckdb: 0,
+}
+export const isFileEngine = (e: Engine) => e === 'sqlite' || e === 'duckdb'
+export const isPg = (e: Engine) => e === 'postgres' || e === 'cockroachdb'
+export const isMysql = (e: Engine) => e === 'mysql' || e === 'mariadb' || e === 'tidb'
+export const queryOnly = (e: Engine) => e === 'clickhouse'
 export const environments = { local: '本地', dev: '开发', test: '测试', prod: '生产' }
 export type Environment = keyof typeof environments
 export interface TunnelOptions {
@@ -50,16 +76,29 @@ export function blankProfile(engine: Engine): Profile {
     id: '',
     name: '',
     engine,
-    host: '127.0.0.1',
+    host: isFileEngine(engine) ? '' : '127.0.0.1',
     port: ports[engine],
-    user: engine === 'postgres' ? 'postgres' : 'root',
-    database: engine === 'postgres' ? 'postgres' : '',
-    schema: engine === 'postgres' ? 'public' : '',
+    user: isFileEngine(engine)
+      ? ''
+      : engine === 'postgres'
+        ? 'postgres'
+        : engine === 'clickhouse'
+          ? 'default'
+          : 'root',
+    database:
+      engine === 'postgres'
+        ? 'postgres'
+        : engine === 'cockroachdb'
+          ? 'defaultdb'
+          : engine === 'clickhouse'
+            ? 'default'
+            : '',
+    schema: isPg(engine) ? 'public' : isFileEngine(engine) ? 'main' : '',
     file: '',
     tls: false,
     ca: '',
-    env: 'dev',
-    readOnly: false,
+    env: isFileEngine(engine) ? 'local' : 'dev',
+    readOnly: queryOnly(engine),
     color: '#3377F6',
   }
 }
@@ -292,7 +331,16 @@ export interface ResponsePacket {
   resume?: string
 }
 export type NativeAction =
-  'minimize' | 'maximize' | 'close' | 'choose-file' | 'choose-key' | 'create-file' | 'open-web' | 'quit'
+  | 'choose-duckdb'
+  | 'create-duckdb'
+  | 'minimize'
+  | 'maximize'
+  | 'close'
+  | 'choose-file'
+  | 'choose-key'
+  | 'create-file'
+  | 'open-web'
+  | 'quit'
 export interface Native {
   request(method: Method, payload: unknown): Promise<ResponsePacket>
   action(name: NativeAction): Promise<string | undefined>
@@ -303,7 +351,7 @@ export const MAX_QUERY = 50000
 export const MAX_BYTES = 24 * 1024 * 1024
 export const MAX_SQL = 1_000_000
 export const DEMO_ID = 'sail-demo'
-export const VERSION = '0.2.0'
+export const VERSION = '0.3.0'
 // A cross-connection transfer uses one read cursor and bounded batches.
 export interface SavedFile {
   notice?: string

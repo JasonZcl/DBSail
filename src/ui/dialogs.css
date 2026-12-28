@@ -163,6 +163,11 @@
   gap: 9px;
   margin-bottom: 19px;
 }
+@media (max-width: 620px) {
+  .engine-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .engine-list button,
 .theme-picker button {
   min-height: 41px;
@@ -238,6 +243,13 @@
 }
 .toggle input[role='switch']:checked {
   background: #246aec;
+}
+.connect-dialog .toggle.disabled:has(input:checked) {
+  opacity: 1;
+  cursor: default;
+}
+.connect-dialog .toggle input[role='switch']:checked:disabled {
+  background: var(--muted) !important;
 }
 .toggle input[role='switch']:before {
   position: absolute;

@@ -34,6 +34,7 @@ const typeNames: Record<number, string> = {
 export class MyDriver extends Driver {
   private db!: Connection
   private broken = false
+  private connectionId = ''
   private async options(test = false): Promise<ConnectionOptions> {
     const p = this.profile
     return {
@@ -63,17 +64,25 @@ export class MyDriver extends Driver {
       this.broken = true
     })
     await this.db.promise().connect()
-    if (this.profile.readOnly) await this.query('SET SESSION TRANSACTION READ ONLY')
+    // TiDB connection IDs may exceed the 32-bit handshake field. Use its
+    // full ID and the ordinary KILL command, which respects global-kill.
+    this.connectionId = String(
+      this.profile.engine === 'tidb' ? await this.scalar('SELECT CONNECTION_ID()') : this.db.threadId,
+    )
+    // TiDB treats TRANSACTION READ ONLY as a no-op (or rejects it).
+    // Session still validates read-only statements before dispatch.
+    if (this.profile.readOnly && this.profile.engine !== 'tidb')
+      await this.query('SET SESSION TRANSACTION READ ONLY')
   }
   async close() {
     this.db?.destroy()
   }
   async cancel() {
-    if (!this.db?.threadId || this.broken) return
+    if (!/^[1-9]\d*$/.test(this.connectionId) || this.broken) return
     const killer = mysql.createConnection(await this.options(true))
     killer.on('error', () => {})
     try {
-      await killer.promise().query('KILL QUERY ' + Number(this.db.threadId))
+      await killer.promise().query('KILL QUERY ' + this.connectionId)
     } finally {
       killer.destroy()
     }
@@ -98,7 +107,7 @@ export class MyDriver extends Driver {
     // Use prepared statements for values including dates and exact decimals.
     // Streaming keeps arbitrary SQL bounded without adding a LIMIT to user SQL.
     const command = params.length ? this.db.execute(sql, params) : this.db.query(sql)
-    return new Promise<typeof grid>((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       let failed = false
       command.on('fields', (fields: FieldPacket[], index: number) => {
         if (!fields || index > 0) return
@@ -126,13 +135,27 @@ export class MyDriver extends Driver {
         }
       })
       command.once('error', reject)
-      command.once('end', () => resolve(grid))
+      command.once('end', () => resolve())
     })
+    if (this.profile.engine === 'tidb' && grid.warningCount && params.length) {
+      // TiDB reports skipped plan caching for large VALUES lists and CONVERT
+      // as a write warning. Only discount diagnostics we can account for.
+      const warnings = (await this.query('SHOW WARNINGS', [], 64)).rows
+      for (const [, code, message] of warnings)
+        if (Number(code) === 1105 && /^skip prepared plan-cache:/i.test(String(message))) grid.warningCount--
+    }
+    return grid
   }
   async probe() {
     const version = String(await this.scalar('SELECT VERSION()'))
     const databases = (await this.rows('SHOW DATABASES')).map((r) => String(r[0]))
-    return { version: /mariadb/i.test(version) ? version : 'MySQL ' + version, databases, schemas: [] }
+    const label =
+      this.profile.engine === 'tidb'
+        ? 'TiDB ' + version.replace(/^.*-TiDB-/i, '')
+        : /mariadb|tidb/i.test(version)
+          ? version
+          : 'MySQL ' + version
+    return { version: label, databases, schemas: [] }
   }
   async catalog() {
     const database = String(await this.scalar('SELECT DATABASE()'))

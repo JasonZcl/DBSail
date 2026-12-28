@@ -9,6 +9,12 @@ work/
 .env*
 !.env.example
 *.sqlite*
+*.duckdb
+*.duckdb.wal
+*.duckdb.tmp/
+*.ddb
+*.ddb.wal
+*.ddb.tmp/
 *.db
 .DS_Store
 .vscode/

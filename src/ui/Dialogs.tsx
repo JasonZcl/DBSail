@@ -16,6 +16,7 @@ import {
   Table2,
   type LucideIcon,
 } from 'lucide-react'
+import { engineNames, engines } from '../shared/model'
 import { call, message, native } from './api'
 import Parameters from './Parameters'
 import { ConnectionDialog } from './ConnectionDialog'
@@ -343,7 +344,7 @@ function Help({ kind }: { kind: 'about' | 'shortcuts' | 'help' }) {
           <Logo size={58} />
           <h2>DBSail · 库帆</h2>
           <span>版本 {get().info?.version}</span>
-          <p>面向 MySQL、MariaDB、PostgreSQL 与 SQLite 的多数据库工作台。</p>
+          <p>支持 {engines.map((e) => engineNames[e]).join('、')} 的数据库工作台。</p>
         </div>
       </Modal>
     )
@@ -401,9 +402,10 @@ function Help({ kind }: { kind: 'about' | 'shortcuts' | 'help' }) {
         <p>在表格工具栏发起传输可保留筛选。用“表数据比对”核对有共同主键的表，按需选择新增和更新。</p>
         <h3>备份</h3>
         <p>
-          右键已连接的 SQLite 可备份整个数据库。新建 SQLite 连接时可将备份恢复到独立新文件。
+          右键 SQLite 或 DuckDB 连接可备份整库。DuckDB
+          写连接需先断开。新建同类型连接时可从备份恢复到独立文件。
           {native
-            ? '其他数据库直连可按提示选择本机客户端工具进行逻辑备份。'
+            ? '直连 PostgreSQL、MySQL 或 MariaDB 时可选择本机客户端工具进行逻辑备份。'
             : '服务器数据库的原生备份仅支持桌面版。'}
         </p>
         <h3>工作区与共享</h3>

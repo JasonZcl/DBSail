@@ -1,8 +1,12 @@
 import { randomUUID, createHash } from 'node:crypto'
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
-import { join, isAbsolute, basename } from 'node:path'
+import { join, isAbsolute, basename, dirname } from 'node:path'
 import {
   blankProfile,
+  engineNames,
+  isFileEngine,
+  isPg,
+  queryOnly,
   DEMO_ID,
   VERSION,
   type Profile,
@@ -16,9 +20,11 @@ import {
   type Catalog,
   type Table,
   type MatchSummary,
+  type TaskProgress,
 } from '../shared/model'
 import { matchPlan } from '../shared/match'
-import { dumps, dumpIssue } from '../shared/backup'
+import { dumps, dumpIssue, hasNativeDump } from '../shared/backup'
+import type { Probe } from './drivers/base'
 import { runNativeDump, validateClient, clientName, type ChooseDump } from './nativeDump'
 import { FileStore, MAX_FILE_BYTES, restoreCopy, writeExport, type SavePath } from './files'
 import { BulkJobs, ensureRunning, readBatches } from './bulk'
@@ -64,15 +70,15 @@ export class Service {
   private store: Store
   private demo: Profile
   private opts: Options
-  private sqliteRoot: string
+  private databaseRoot: string
   private disposed = false
   private restoring = false
   constructor(opts: Options) {
     this.opts = opts
     this.store = new Store(opts.root, opts.shared, opts.user)
     this.files = new FileStore(opts.root, opts.saveFile)
-    this.sqliteRoot = join(opts.root, 'databases')
-    mkdirSync(this.sqliteRoot, { recursive: true, mode: 0o700 })
+    this.databaseRoot = join(opts.root, 'databases')
+    mkdirSync(this.databaseRoot, { recursive: true, mode: 0o700 })
     this.demo = {
       ...blankProfile('sqlite'),
       id: DEMO_ID,
@@ -145,24 +151,30 @@ export class Service {
       throw new Error('请填写 PEM 格式的服务器公钥')
     if (p.ca && !p.ca.startsWith('-----BEGIN CERTIFICATE-----')) throw new Error('请填写 PEM 格式的 CA 证书')
   }
-  private sqlitePath(file: string) {
+  private databasePath(file: string, engine: 'sqlite' | 'duckdb') {
     if (this.opts.mode === 'desktop') {
-      if (!isAbsolute(file)) throw new Error('请指定 SQLite 文件的完整路径')
+      if (!isAbsolute(file)) throw new Error(`请指定 ${engineNames[engine]} 文件的完整路径`)
     } else {
-      if (!/^[\p{L}\p{N} _.-]+\.(?:db|sqlite|sqlite3|db3)$/iu.test(file) || /^[. ]/.test(file))
-        throw new Error('浏览器版请填写工作区内的文件名，例如 project.db')
-      file = join(this.sqliteRoot, file)
+      const duck = engine === 'duckdb'
+      const valid = duck ? /\.(?:duckdb|ddb)$/i : /\.(?:db|sqlite|sqlite3|db3)$/i
+      if (!/^[\p{L}\p{N} _.-]+$/u.test(file) || /^[. ]/.test(file) || !valid.test(file))
+        throw new Error('浏览器版请填写工作区内的文件名，例如 project.' + (duck ? 'duckdb' : 'db'))
+      file = join(this.databaseRoot, file)
       if (
         existsSync(file) &&
-        (lstatSync(file).isSymbolicLink() || !realpathSync(file).startsWith(realpathSync(this.sqliteRoot)))
+        (lstatSync(file).isSymbolicLink() || dirname(realpathSync(file)) !== realpathSync(this.databaseRoot))
       )
         throw new Error('不能连接外部文件')
     }
     return file
   }
-  private sqliteFile(file: string, create: boolean) {
-    file = this.sqlitePath(file)
+  private databaseFile(file: string, engine: 'sqlite' | 'duckdb', create: boolean) {
+    file = this.databasePath(file, engine)
     if (create) {
+      if (engine === 'duckdb') {
+        if (existsSync(file)) throw new Error('同名文件已存在，请改用其他文件名。')
+        return file
+      }
       try {
         closeSync(openSync(file, 'wx', 0o600))
       } catch {
@@ -174,6 +186,11 @@ export class Service {
     if (realpathSync(file) === realpathSync(this.demo.file)) throw new Error('请直接使用内置的示例连接')
     return file
   }
+  private duckFile(profile: Profile) {
+    const file = this.databaseFile(this.public(profile).file, 'duckdb', false)
+    if (file !== profile.file) throw new Error('工作区路径已更改，请重新选择 DuckDB 文件')
+    return file
+  }
   private normalize(input: Credentials, test = false) {
     const p = { ...input.profile }
     if (p.id === DEMO_ID) throw new Error('示例连接不能更改')
@@ -181,31 +198,37 @@ export class Service {
     p.host = p.host.trim()
     p.database = p.database.trim()
     p.schema = p.schema.trim()
-    if (p.engine === 'sqlite') {
-      if (p.ssh) throw new Error('SQLite 不支持 SSH 隧道。')
+    if (isFileEngine(p.engine)) {
+      if (p.ssh) throw new Error(engineNames[p.engine] + ' 不支持 SSH 隧道。')
       if (input.create && p.readOnly) throw new Error('无法以只读方式新建数据库')
       if (!p.file.trim()) throw new Error('请选择数据库文件')
-      p.file = this.sqliteFile(p.file.trim(), !!input.create && !test)
+      p.file = this.databaseFile(p.file.trim(), p.engine, !!input.create && !test)
       p.database = basename(p.file)
       p.host = ''
+      p.port = 0
       p.user = ''
-      p.schema = 'main'
+      p.schema = p.engine === 'duckdb' && !input.create && p.schema ? p.schema : 'main'
       p.tls = false
       p.ca = ''
       p.serverKey = ''
     } else {
       this.checkHost(p)
       p.file = ''
-      if (p.engine === 'postgres') {
-        p.database ||= 'postgres'
+      if (queryOnly(p.engine)) p.readOnly = true
+      if (isPg(p.engine)) {
+        p.database ||= blankProfile(p.engine).database
         if (!test) p.schema ||= 'public'
-      } else if (!test && !p.database) throw new Error('请填写要连接的数据库名，或使用测试连接获取数据库列表')
+      } else {
+        p.schema = ''
+        if (p.engine === 'clickhouse') p.database ||= 'default'
+        if (!test && !p.database) throw new Error('请填写要连接的数据库名，或使用测试连接获取数据库列表')
+      }
     }
     p.name = p.name.trim() || p.database || p.host
     return p
   }
   private async password(p: Profile, provided?: string) {
-    if (p.engine === 'sqlite') return ''
+    if (isFileEngine(p.engine)) return ''
     if (provided !== undefined) return provided
     if (!p.id) return ''
     const saved = this.saved(p.id)
@@ -234,12 +257,12 @@ export class Service {
   }
   private async sibling(args: Params<'sibling'>) {
     const current = this.saved(args.id).profile
-    if (current.engine === 'sqlite') throw new Error('本地文件请使用新建连接。')
+    if (isFileEngine(current.engine)) throw new Error('本地文件请使用新建连接。')
     this.get(args.id)
     if (this.sessions.size >= 16) throw new Error('最多同时打开 16 个连接，请先断开不用的连接')
-    const schema = current.engine === 'postgres' ? args.schema : ''
-    if (current.engine === 'postgres' && !schema) throw new Error('请选择目标架构。')
-    if (args.database === current.database && (current.engine !== 'postgres' || schema === current.schema))
+    const schema = isPg(current.engine) ? args.schema : ''
+    if (isPg(current.engine) && !schema) throw new Error('请选择目标架构。')
+    if (args.database === current.database && (!isPg(current.engine) || schema === current.schema))
       throw new Error('所选目标就是当前连接。')
     // Derive every endpoint, access, and trust setting from the stored
     // profile. The client may only select a different database or schema.
@@ -260,6 +283,7 @@ export class Service {
     const p = this.normalize(input)
     const sshSecret = this.sshCredential(p, input.sshSecret)
     const pwd = await this.password(p, input.password)
+    if (p.engine === 'duckdb' && input.create) await this.temporaryWorker(p, '', 'createDuckFile')
     p.id ||= randomUUID()
     let secret: string | undefined
     if (pwd && input.remember && this.opts.vault?.available()) secret = await this.opts.vault.encrypt(pwd)
@@ -269,7 +293,9 @@ export class Service {
     if (index >= 0) entries[index] = { profile: p, secret }
     else entries.push({ profile: p, secret })
     this.store.put(entries)
-    this.sessions.get(p.id)?.close()
+    const previous = this.sessions.get(p.id)
+    previous?.close()
+    if (previous?.engine === 'duckdb') await previous.exited
     this.passwords.delete(p.id)
     this.sshSecrets.delete(p.id)
     if (sshSecret !== undefined) this.sshSecrets.set(p.id, sshSecret)
@@ -279,30 +305,47 @@ export class Service {
   private async test(args: Credentials) {
     if (this.pending.size >= 3) throw new Error('请等待其他连接测试完成')
     const profile = this.normalize(args, true)
+    // A new process cannot acquire a DuckDB file already open for writing.
+    const current = this.sessions.get(profile.id)
+    if (
+      profile.engine === 'duckdb' &&
+      current?.engine === 'duckdb' &&
+      this.saved(profile.id).profile.file === profile.file
+    ) {
+      const probe = await current.request<Probe>('probe', {})
+      if (!probe.schemas.includes(profile.schema)) throw new Error('找不到架构 ' + profile.schema)
+      return probe
+    }
     const password = await this.password(profile, args.password)
+    return this.temporaryWorker(profile, password, 'test', this.sshCredential(profile, args.sshSecret))
+  }
+  private async temporaryWorker(
+    profile: Profile,
+    password: string,
+    method: 'test' | 'createDuckFile',
+    sshSecret?: string,
+  ) {
     if (this.pending.size >= 3) throw new Error('请等待其他连接测试完成')
     let worker: Bridge
     worker = this.createWorker(profile.engine, () => this.pending.delete(worker))
     this.pending.add(worker)
     try {
-      return await worker.request(
-        'test',
-        {},
-        { profile, password, sshSecret: this.sshCredential(profile, args.sshSecret) },
-        profile.ssh ? 35000 : 20000,
-      )
+      return await worker.request(method, {}, { profile, password, sshSecret }, profile.ssh ? 35000 : 20000)
     } finally {
       worker.close()
+      if (profile.engine === 'duckdb') await worker.exited
     }
   }
   private async connect(id: string, password?: string, secret?: string) {
     const p = this.saved(id).profile
-    if (p.engine !== 'sqlite') this.checkHost(p)
+    if (!isFileEngine(p.engine)) this.checkHost(p)
+    else if (p.engine === 'duckdb') this.duckFile(p)
     const existing = this.sessions.get(id)
     if (existing && password === undefined && secret === undefined)
       return existing.request<Catalog>('catalog', {})
     if (existing?.busy) throw new Error('该连接正在使用中')
     if (existing) existing.close()
+    if (existing?.engine === 'duckdb') await existing.exited
     const sshSecret = this.sshCredential(p, secret)
     if (p.ssh?.auth === 'password' && !sshSecret) throw new AppError('请输入 SSH 密码', 'SSH_PASSWORD')
     const pw = await this.password(p, password)
@@ -332,7 +375,10 @@ export class Service {
           throw new AppError((err as Error).message, 'SSH_PASSWORD')
         throw err
       }
-      if (/password|access denied|认证失败|口令|密码/.test((err as Error).message.toLowerCase()))
+      if (
+        !isFileEngine(p.engine) &&
+        /password|access denied|认证失败|口令|密码/.test((err as Error).message.toLowerCase())
+      )
         throw new AppError('数据库身份验证失败，请输入密码或检查用户名', 'PASSWORD')
       throw err
     }
@@ -399,46 +445,55 @@ export class Service {
       return { ok: false, error: e instanceof Error ? e.message : '无法恢复备份' }
     }
   }
+  private async copyDatabase(engine: 'sqlite' | 'duckdb', source: string, path: string, task?: TaskProgress) {
+    this.assertOpen()
+    if (task) ensureRunning(task)
+    let worker: Bridge
+    worker = this.createWorker(engine, () => this.pending.delete(worker))
+    this.pending.add(worker)
+    try {
+      await worker.request(
+        'restore',
+        { path, maxBytes: MAX_FILE_BYTES },
+        { profile: { ...blankProfile(engine), file: source, readOnly: true }, password: '' },
+        3600000,
+        {
+          report: (done, total) => {
+            if (!task) return
+            task.done = done
+            task.total = total
+            if (task.phase === 'cancelling') worker.stopBackup()
+            else task.phase = done === total ? 'finishing' : 'writing'
+          },
+        },
+      )
+    } finally {
+      worker.close()
+      await worker.exited
+    }
+    this.assertOpen()
+  }
   private async restore(args: Params<'restore'>, upload?: AsyncIterable<Buffer>) {
-    if (args.profile.ssh) throw new Error('SQLite 不支持 SSH 隧道。')
+    const { engine } = args.profile
+    if (!isFileEngine(engine) || args.profile.ssh) throw new Error('仅支持恢复本地数据库文件。')
     if (this.restoring) throw new Error('正在恢复数据库，请稍候')
     const input =
       upload ??
       (this.opts.mode === 'desktop' && args.source && isAbsolute(args.source) ? args.source : undefined)
-    if (!input) throw new Error('请选择本机 SQLite 备份文件。')
+    if (!input) throw new Error('请选择本机 ' + engineNames[engine] + ' 备份文件。')
     const file = args.profile.file.trim()
-    const dest = this.sqlitePath(file)
+    const dest = this.databasePath(file, engine)
     this.restoring = true
     try {
-      await restoreCopy(input, dest, async (source, path) => {
-        if (this.disposed) throw new Error('工作区已经关闭')
-        let worker: Bridge
-        worker = this.createWorker('sqlite', () => this.pending.delete(worker))
-        this.pending.add(worker)
-        try {
-          await worker.request(
-            'restore',
-            { path, maxBytes: MAX_FILE_BYTES },
-            {
-              profile: { ...blankProfile('sqlite'), file: source, readOnly: true },
-              password: '',
-            },
-            3600000,
-          )
-        } finally {
-          worker.close()
-          await worker.exited
-        }
-        if (this.disposed) throw new Error('工作区已经关闭')
-      })
-      return await this.save({ profile: { ...args.profile, file } })
+      await restoreCopy(input, dest, engine, (source, path) => this.copyDatabase(engine, source, path))
+      return await this.save({ profile: { ...args.profile, file, schema: 'main' } })
     } finally {
       this.restoring = false
     }
   }
   private async nativeBackup(p: Profile, db: Bridge, stamp: string) {
     const choose = this.opts.chooseDump
-    if (p.engine === 'sqlite' || this.opts.mode !== 'desktop' || !choose || !this.opts.saveFile)
+    if (!hasNativeDump(p.engine) || this.opts.mode !== 'desktop' || !choose || !this.opts.saveFile)
       throw new Error('此类数据库备份仅支持桌面版。')
     const problem = dumpIssue(p)
     if (problem) throw new Error(problem)
@@ -471,10 +526,20 @@ export class Service {
     }
   }
   private async backup(id: string) {
-    const db = this.get(id)
     const profile = this.saved(id).profile
-    if (db.busy) throw new Error('请等待当前操作完成')
     const stamp = new Date().toISOString().slice(0, 19).replaceAll(':', '-').replace('T', '_')
+    if (profile.engine === 'duckdb') {
+      if (this.sessions.has(id) && !profile.readOnly) throw new Error('请先断开 DuckDB 写连接再备份。')
+      const source = this.duckFile(profile)
+      return this.bulk.run([id], 'backup', undefined, (task) =>
+        this.files.create(profile.name + '_' + stamp + 'Z', 'duckdb', task, async (path) => {
+          await this.copyDatabase('duckdb', source, path, task)
+          return undefined
+        }),
+      )
+    }
+    const db = this.get(id)
+    if (db.busy) throw new Error('请等待当前操作完成')
     if (profile.engine !== 'sqlite') return this.nativeBackup(profile, db, stamp)
     return this.bulk.run([id], 'backup', undefined, (task) =>
       this.files.create(profile.name + '_' + stamp + 'Z', 'db', task, async (path) => {
@@ -539,15 +604,16 @@ export class Service {
   private async transfer(args: Params<'transfer'>) {
     const from = this.saved(args.source).profile,
       to = this.saved(args.target).profile
-    const sameDb =
-      from.engine === 'sqlite'
-        ? to.engine === 'sqlite' && realpathSync(from.file) === realpathSync(to.file)
-        : from.ssh?.host === to.ssh?.host &&
-          from.ssh?.port === to.ssh?.port &&
-          from.host === to.host &&
-          from.port === to.port &&
-          from.database === to.database &&
-          from.schema === to.schema
+    const sameDb = isFileEngine(from.engine)
+      ? isFileEngine(to.engine) &&
+        realpathSync(from.file) === realpathSync(to.file) &&
+        from.schema === to.schema
+      : from.ssh?.host === to.ssh?.host &&
+        from.ssh?.port === to.ssh?.port &&
+        from.host === to.host &&
+        from.port === to.port &&
+        from.database === to.database &&
+        from.schema === to.schema
     if (sameDb && args.table === args.destination) throw new Error('源表和目标表不能相同')
     const source = this.get(args.source),
       dest = this.get(args.target)
@@ -607,7 +673,9 @@ export class Service {
         password?: string
         sshSecret?: string
       }
-      const id = method === 'save' ? a.profile?.id : method === 'resetDemo' ? DEMO_ID : a?.id
+      // Testing a DuckDB profile may reuse its active worker and transaction.
+      const usesProfile = method === 'save' || (method === 'test' && a.profile?.engine === 'duckdb')
+      const id = usesProfile ? a.profile?.id : method === 'resetDemo' ? DEMO_ID : a?.id
       const usesPair = method === 'transfer' || method === 'compareRows'
       const web = this.opts.mode !== 'desktop'
       if (web && method !== 'deleteScript' && method !== 'saveScript') {
@@ -640,7 +708,7 @@ export class Service {
       if (beginning) this.transactions.claim(id, page)
       if (reserve) this.configuring.add(id)
       try {
-        const data = await this.route(method, args)
+        const data = await this.route(method, args, id)
         if (
           web &&
           id &&
@@ -672,7 +740,7 @@ export class Service {
       }
     }
   }
-  private async route(method: Method, a: any): Promise<unknown> {
+  private async route(method: Method, a: any, reservedId?: string): Promise<unknown> {
     if (method === 'progress') return this.bulk.status(a.id)
     if (method === 'cancel' && this.bulk.cancel(a.id, a.taskId)) {
       const info = this.bulk.status(a.id)
@@ -680,7 +748,6 @@ export class Service {
       if (info?.kind === 'dump' && info.phase === 'cancelling') this.dumping.get(a.id)?.abort.abort()
       return
     }
-    const reservedId = method === 'save' ? a.profile.id : method === 'resetDemo' ? DEMO_ID : a?.id
     if (reservedId && this.bulk.busy(reservedId))
       throw new Error('此连接正在处理数据，请稍候或先停止数据任务')
     switch (method) {
@@ -701,8 +768,12 @@ export class Service {
         return
       case 'connect':
         return this.connect(a.id, a.password, a.sshSecret)
-      case 'disconnect':
-        return this.sessions.get(a.id)?.close()
+      case 'disconnect': {
+        const session = this.sessions.get(a.id)
+        session?.close()
+        if (session?.engine === 'duckdb') await session.exited
+        return
+      }
       case 'resetDemo':
         if (this.sessions.get(DEMO_ID)?.busy) throw new Error('示例库正在运行查询')
         const current = this.sessions.get(DEMO_ID)

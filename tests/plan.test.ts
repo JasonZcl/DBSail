@@ -87,3 +87,99 @@ test('MySQL and MariaDB show table access order, estimated rows and Extra flags'
     assert.ok(needsReview(steps[1]))
   }
 })
+
+test('TiDB indented operators and CockroachDB text plans preserve scan depth and estimates', () => {
+  const ti = explainPlan(
+    'tidb',
+    grid(
+      ['id', 'estRows', 'task', 'access object', 'operator info'],
+      [
+        ['Limit_7', '1.00', 'root', '', 'offset:0, count:1'],
+        ['└─TableReader_11', '1.00', 'root', '', 'data:Limit_10'],
+        ['  └─Limit_10', '1.00', 'cop[tikv]', '', 'offset:0, count:1'],
+        ['    └─TableFullScan_9', '1.00', 'cop[tikv]', 'table:t', 'keep order:false, stats:pseudo'],
+      ],
+    ),
+  )
+  assert.deepEqual(
+    ti.steps.map((s) => s.depth),
+    [0, 1, 2, 3],
+  )
+  assert.equal(ti.steps[3].relation, 't')
+  assert.equal(ti.steps[3].kind, 'scan')
+  assert.equal(ti.steps[3].rows, 1)
+  assert.equal(visibleSteps(ti.steps, new Set(['1'])).length, 2)
+  const cr = explainPlan(
+    'cockroachdb',
+    grid(
+      ['info'],
+      [
+        'distribution: local',
+        'vectorized: true',
+        '',
+        '• limit',
+        '│ count: 1',
+        '│',
+        '└── • filter',
+        "    │ filter: name = 'test'",
+        '    │',
+        '    └── • scan',
+        '          estimated row count: 1,245 (100% of the table)',
+        '          table: orders@orders_pkey',
+        '          spans: FULL SCAN (SOFT LIMIT)',
+        'index recommendations: 1',
+        '1. type: index creation',
+      ].map((line) => [line]),
+    ),
+  )
+  assert.deepEqual(
+    cr.steps.map((s) => s.depth),
+    [0, 1, 2],
+  )
+  assert.equal(cr.steps[2].index, 'orders_pkey')
+  assert.equal(cr.steps[2].kind, 'scan')
+  assert.equal(cr.steps[2].rows, 1245)
+  assert.equal(visibleSteps(cr.steps, new Set(['0'])).length, 1)
+  const lookup = explainPlan(
+    'cockroachdb',
+    grid(['info'], [['• scan'], ['  table: orders@pkey'], ['  spans: [/2 - /2]']]),
+  )
+  assert.equal(lookup.steps[0].kind, 'index')
+})
+
+test('DuckDB and ClickHouse JSON plans map engine-specific scans, sorts and table names', () => {
+  const tree = [
+    {
+      name: 'ORDER_BY',
+      extra_info: {},
+      children: [
+        {
+          name: 'SEQ_SCAN',
+          extra_info: { Table: 'sales.main.orders', Type: 'Sequential Scan', 'Estimated Cardinality': '120' },
+          children: [],
+        },
+      ],
+    },
+  ]
+  const duck = explainPlan(
+    'duckdb',
+    grid(['explain_key', 'explain_value'], [['physical_plan', JSON.stringify(tree)]]),
+  )
+  assert.equal(duck.steps[0].kind, 'sort')
+  assert.equal(duck.steps[1].kind, 'scan')
+  assert.equal(duck.steps[1].relation, 'orders')
+  assert.equal(duck.steps[1].rows, 120)
+  const payload = [
+    {
+      Plan: {
+        'Node Type': 'Sorting',
+        Plans: [{ 'Node Type': 'ReadFromMergeTree', Description: 'default.orders' }],
+      },
+    },
+  ]
+  const ch = explainPlan('clickhouse', grid(['explain'], [[JSON.stringify(payload)]]))
+  assert.equal(ch.steps[1].parent, '0')
+  assert.equal(ch.steps[1].relation, 'default.orders')
+  assert.equal(ch.steps[1].kind, 'scan')
+  assert.deepEqual(explainPlan('duckdb', grid(['explain_value'], [['bad data']])).steps, [])
+})

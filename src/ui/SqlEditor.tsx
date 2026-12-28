@@ -37,7 +37,7 @@ import { linter, setDiagnostics, type Diagnostic } from '@codemirror/lint'
 import { sql } from '@codemirror/lang-sql'
 import { analyze, dialects } from './analysis'
 import { tags } from '@lezer/highlight'
-import { type Catalog, type Engine, type Table } from '../shared/model'
+import { isPg, type Catalog, type Engine, type Table } from '../shared/model'
 import { relations, joinCondition } from '../shared/joins'
 import { quote, splitSql, warning } from '../shared/sql'
 import { editor } from './editorBridge'
@@ -281,8 +281,9 @@ export async function formatSql() {
   try {
     const { format } = await import('sql-formatter')
     const formatted = format(text, {
-      language: engine === 'postgres' ? 'postgresql' : engine,
-      keywordCase: 'upper',
+      language: isPg(engine) ? 'postgresql' : engine,
+      // ClickHouse's keyword list includes valid case-sensitive identifiers such as name.
+      keywordCase: engine === 'clickhouse' ? 'preserve' : 'upper',
       tabWidth: 2,
       linesBetweenQueries: 1,
       paramTypes: { named: [':'] },

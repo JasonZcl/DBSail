@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Database, Plug, RefreshCw } from 'lucide-react'
-import { engineNames, environments, type Output } from '../shared/model'
+import { engineNames, environments, isPg, type Output } from '../shared/model'
 import { call, message } from './api'
 import { dismiss, get, profileBy } from './state'
 import { showProfile } from './workbench'
@@ -8,7 +8,7 @@ import { Button, EngineIcon, Field, IconButton, Modal, Toggle } from './primitiv
 
 export function SiblingDialog({ profile }: { profile: string }) {
   const p = profileBy(profile)!
-  const pg = p.engine === 'postgres'
+  const pg = isPg(p.engine)
   const [database, db] = useState(p.database)
   const [schema, ns] = useState(pg ? p.schema : '')
   const [available, list] = useState<Output<'test'>>()

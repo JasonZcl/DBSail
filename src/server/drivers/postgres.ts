@@ -14,6 +14,10 @@ const parsers = {
 export class PgDriver extends Driver {
   private db!: Client
   private pid = 0
+  private sessionId = ''
+  private get cockroach() {
+    return this.profile.engine === 'cockroachdb'
+  }
   private origins = new Map<string, { table: string; column: string }>()
   private broken = false
   private async options(): Promise<ClientConfig> {
@@ -25,7 +29,7 @@ export class PgDriver extends Driver {
       port: p.port,
       user: p.user,
       password: async () => this.password,
-      database: p.database || 'postgres',
+      database: p.database || (this.cockroach ? 'defaultdb' : 'postgres'),
       ssl: p.tls ? { rejectUnauthorized: true, ca: p.ca || undefined } : false,
       application_name: 'DBSail',
       connectionTimeoutMillis: 10000,
@@ -39,7 +43,12 @@ export class PgDriver extends Driver {
       this.broken = true
     })
     await this.db.connect()
-    this.pid = Number(await this.scalar('SELECT pg_backend_pid()'))
+    if (this.cockroach) {
+      this.sessionId = String(await this.scalar('SHOW session_id'))
+      // CockroachDB can commit an open transaction before CREATE TABLE.
+      // A failed import must roll back its newly created target as well.
+      await this.query('SET autocommit_before_ddl = off')
+    } else this.pid = Number(await this.scalar('SELECT pg_backend_pid()'))
     if (this.profile.readOnly) await this.query('SET default_transaction_read_only = on')
     if (!testOnly || this.profile.schema) {
       const schema = this.profile.schema || 'public'
@@ -57,12 +66,17 @@ export class PgDriver extends Driver {
     await this.db?.end()
   }
   async cancel() {
-    if (!this.pid || this.broken) return
+    if ((!this.pid && !this.sessionId) || this.broken) return
     const killer = new Client(await this.options())
     killer.on('error', () => {})
     try {
       await killer.connect()
-      await killer.query('SELECT pg_cancel_backend($1)', [this.pid])
+      if (this.cockroach)
+        await killer.query(
+          'CANCEL QUERIES SELECT query_id FROM [SHOW CLUSTER QUERIES] WHERE session_id = $1',
+          [this.sessionId],
+        )
+      else await killer.query('SELECT pg_cancel_backend($1)', [this.pid])
     } finally {
       await killer.end()
     }
@@ -118,9 +132,13 @@ export class PgDriver extends Driver {
       await cursor.close()
     }
   }
+  private async version() {
+    if (this.cockroach) return String(await this.scalar('SELECT version()')).split(' (')[0]
+    return 'PostgreSQL ' + (await this.scalar("SELECT current_setting('server_version')"))
+  }
   async probe() {
     return {
-      version: 'PostgreSQL ' + (await this.scalar("SELECT current_setting('server_version')")),
+      version: await this.version(),
       databases: (
         await this.rows(
           "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND has_database_privilege(datname,'CONNECT') ORDER BY datname",
@@ -130,7 +148,9 @@ export class PgDriver extends Driver {
         await this.rows(
           "SELECT nspname FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema' AND has_schema_privilege(oid,'USAGE') ORDER BY nspname",
         )
-      ).map((r) => String(r[0])),
+      )
+        .map((r) => String(r[0]))
+        .filter((name) => !this.cockroach || name !== 'crdb_internal'),
     }
   }
   async catalog() {
@@ -153,6 +173,12 @@ export class PgDriver extends Driver {
       FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid JOIN pg_attribute a ON a.attrelid=c.oid
       LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
       WHERE n.nspname=$1 AND a.attnum>0 AND NOT a.attisdropped AND c.relkind IN ('r','p','v','m','f')
+      ${
+        this.cockroach
+          ? `AND NOT EXISTS (SELECT 1 FROM information_schema.columns h
+        WHERE h.table_schema=n.nspname AND h.table_name=c.relname AND h.column_name=a.attname AND h.is_hidden='YES')`
+          : ''
+      }
       ORDER BY c.relname,a.attnum`,
       [schema],
     )
@@ -195,6 +221,7 @@ export class PgDriver extends Driver {
     for (const [t, n, c, unique, primary, sql] of indexes) {
       const tab = defs.get(String(t))
       if (!tab) continue
+      if (this.cockroach && c !== null && !tab.columns.some((field) => field.name === c)) continue
       let index = tab.indexes.find((i) => i.name === n)
       if (!index) {
         index = { name: String(n), columns: [], unique: !!unique, primary: !!primary, sql: String(sql) }
@@ -205,7 +232,7 @@ export class PgDriver extends Driver {
       if (primary && field) field.pk = true
     }
     return {
-      version: 'PostgreSQL ' + (await this.scalar('SHOW server_version')),
+      version: await this.version(),
       schema,
       database: this.profile.database,
       tables: [...defs.values()],
@@ -213,6 +240,7 @@ export class PgDriver extends Driver {
   }
   async ddl(t: Table) {
     const name = this.q(this.profile.schema || 'public') + '.' + this.q(t.name)
+    if (this.cockroach) return String((await this.rows('SHOW CREATE TABLE ' + name))[0][1])
     if (t.kind === 'view')
       return (
         'CREATE VIEW ' +

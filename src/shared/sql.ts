@@ -1,10 +1,11 @@
 import type { Engine, Table, Cell, Change, Browse, Column, ParamValue } from './model'
-import { operators } from './model'
+import { isMysql, isPg, operators } from './model'
+export { isMysql } from './model'
 
-export const isMysql = (e: Engine) => e === 'mysql' || e === 'mariadb'
 export function quote(e: Engine, name: string) {
   if (!name || name.includes('\0')) throw new Error('无效的数据库对象名称')
   const q = isMysql(e) ? '`' : '"'
+  if (e === 'clickhouse') name = name.replaceAll('\\', '\\\\')
   return q + name.replaceAll(q, q + q) + q
 }
 export function literal(e: Engine, v: Cell) {
@@ -15,7 +16,7 @@ export function literal(e: Engine, v: Cell) {
   }
   if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE'
   if (v.includes('\0')) throw new Error('文本中包含空字符，无法导出为 SQL')
-  return "'" + (isMysql(e) ? v.replaceAll('\\', '\\\\') : v).replaceAll("'", "''") + "'"
+  return "'" + (isMysql(e) || e === 'clickhouse' ? v.replaceAll('\\', '\\\\') : v).replaceAll("'", "''") + "'"
 }
 
 interface Parameter {
@@ -36,7 +37,8 @@ export interface Statement {
 export function splitSql(source: string, engine: Engine = 'sqlite'): Statement[] {
   const out: Statement[] = []
   const mysql = isMysql(engine)
-  const pg = engine === 'postgres'
+  const pg = isPg(engine) || engine === 'duckdb'
+  const clickhouse = engine === 'clickhouse'
   let start = 0,
     i = 0,
     depth = 0,
@@ -89,14 +91,14 @@ export function splitSql(source: string, engine: Engine = 'sqlite'): Statement[]
     }
     if (
       (c === '-' && n === '-' && (!mysql || !source[i + 2] || /\s/.test(source[i + 2]))) ||
-      (mysql && c === '#')
+      ((mysql || clickhouse) && c === '#')
     ) {
       const end = source.indexOf('\n', i + 1)
       i = end < 0 ? source.length : end + 1
       continue
     }
     if (c === '/' && n === '*') {
-      if (mysql && (source[i + 2] === '!' || source.slice(i + 2, i + 4) === 'M!')) {
+      if (mysql && (source[i + 2] === '!' || /^[MT]!$/i.test(source.slice(i + 2, i + 4)))) {
         content = true
         words.push('EXECUTABLE_COMMENT')
       }
@@ -117,6 +119,7 @@ export function splitSql(source: string, engine: Engine = 'sqlite'): Statement[]
     if (c === "'" || c === '"' || (c === '`' && !pg) || (c === '[' && engine === 'sqlite')) {
       const end = c === '[' ? ']' : c
       const escaped =
+        clickhouse ||
         (mysql && c !== '`') ||
         (pg && c === "'" && /[eE]/.test(source[i - 1] ?? '') && !/\w/.test(source[i - 2] ?? ''))
       i++
@@ -135,7 +138,7 @@ export function splitSql(source: string, engine: Engine = 'sqlite'): Statement[]
       }
       continue
     }
-    if (pg && c === '$') {
+    if ((pg || clickhouse) && c === '$') {
       const tag = /^\$(?:[a-zA-Z_]\w*)?\$/.exec(source.slice(i))?.[0]
       if (tag) {
         const end = source.indexOf(tag, i + tag.length)
@@ -183,14 +186,23 @@ export function verb(s: Statement) {
   return s.words[0] ?? ''
 }
 export function isRead(s: Statement) {
-  return (
-    ['SELECT', 'SHOW', 'EXPLAIN', 'DESCRIBE', 'DESC', 'VALUES', 'TABLE'].includes(verb(s)) &&
-    !s.words.includes('INTO')
+  const command = verb(s)
+  // EXPLAIN ANALYZE can execute the statement. MySQL-compatible servers
+  // may also execute the contents of version-specific block comments.
+  if (s.words.includes('EXECUTABLE_COMMENT') || s.words.includes('INTO')) return false
+  if (
+    command === 'EXPLAIN' &&
+    s.words.some((word) => ['INSERT', 'UPDATE', 'DELETE', 'REPLACE', 'MERGE'].includes(word))
   )
+    return false
+  return ['SELECT', 'SHOW', 'EXPLAIN', 'DESCRIBE', 'DESC', 'VALUES', 'TABLE'].includes(command)
 }
 export function warning(s: Statement, production: boolean): string | undefined {
   const cmd = verb(s)
-  if (['DROP', 'TRUNCATE', 'ALTER', 'REPLACE', 'ATTACH', 'DETACH', 'EXECUTABLE_COMMENT'].includes(cmd))
+  if (
+    s.words.includes('EXECUTABLE_COMMENT') ||
+    ['DROP', 'TRUNCATE', 'ALTER', 'REPLACE', 'ATTACH', 'DETACH'].includes(cmd)
+  )
     return '涉及对象或数据变更'
   if (['DELETE', 'UPDATE'].includes(cmd) && !s.words.includes('WHERE'))
     return '没有 WHERE 条件，可能影响整张表'
@@ -200,15 +212,16 @@ export function isDDL(s: Statement) {
   return ['CREATE', 'DROP', 'RENAME', 'ALTER', 'TRUNCATE', 'REINDEX', 'COMMENT'].includes(verb(s))
 }
 export function isNumeric(type: string) {
+  type = type.replace(/^LowCardinality\((.*)\)$/i, '$1').replace(/^Nullable\((.*)\)$/i, '$1')
   return (
-    !type.endsWith('[]') &&
-    /^(?:(?:tiny|small|medium|big)?int(?:eger|2|4|8)?|decimal|numeric|float(?:4|8)?|double|real|number|money|(?:big|small)?serial)\b/i.test(
+    !/\[\d*\]$/.test(type) &&
+    /^(?:u?(?:tiny|small|medium|big|huge)?int(?:eger|2|4|8|16|32|64|128|256)?|decimal(?:32|64|128|256)?|numeric|float(?:4|8|32|64)?|double|real|number|money|(?:big|small)?serial)\b/i.test(
       type,
     )
   )
 }
 export function isBinary(type: string) {
-  return /blob|binary|bytea|^image$/i.test(type)
+  return /blob|binary|bytea|^bytes$|^image$/i.test(type)
 }
 export function asCell(col: Column, input: string): Cell {
   if (isNumeric(col.type)) {
@@ -232,7 +245,20 @@ export class Binder {
   bind(v: Cell) {
     this.values.push(v)
     if (this.preview) return literal(this.engine, v)
-    return this.engine === 'postgres' ? '$' + this.values.length : '?'
+    if (this.engine === 'clickhouse') {
+      const type =
+        v === null
+          ? 'Nullable(String)'
+          : typeof v === 'boolean'
+            ? 'Bool'
+            : typeof v === 'number'
+              ? Number.isSafeInteger(v)
+                ? 'Int64'
+                : 'Float64'
+              : 'String'
+      return '{dbsail_' + this.values.length + ':' + type + '}'
+    }
+    return isPg(this.engine) || this.engine === 'duckdb' ? '$' + this.values.length : '?'
   }
   q(s: string) {
     return quote(this.engine, s)
@@ -248,8 +274,26 @@ export function bindStatement(engine: Engine, s: Statement, parameters: ParamVal
     numbers = new Map<string, string>()
   for (const p of s.params) {
     if (!values.has(p.name)) throw new Error('缺少 SQL 参数 :' + p.name)
-    const marker = numbers.get(p.name) ?? bind.bind(values.get(p.name)!)
-    if (engine === 'postgres') numbers.set(p.name, marker)
+    let marker = numbers.get(p.name)
+    if (!marker) {
+      const value = values.get(p.name)!
+      marker = bind.bind(value)
+      // CockroachDB cannot infer a standalone placeholder's type (SELECT :city).
+      // Type only user parameters. Generated predicates and writes can infer their
+      // types from the target column, including DECIMAL and UUID.
+      if (engine === 'cockroachdb') {
+        const type =
+          typeof value === 'boolean'
+            ? 'BOOL'
+            : typeof value === 'number'
+              ? Number.isSafeInteger(value)
+                ? 'INT8'
+                : 'FLOAT8'
+              : 'STRING'
+        marker = 'CAST(' + marker + ' AS ' + type + ')'
+      }
+    }
+    if (isPg(engine) || engine === 'duckdb' || engine === 'clickhouse') numbers.set(p.name, marker)
     sql += s.sql.slice(pos, p.from) + marker
     pos = p.to
   }
@@ -260,15 +304,25 @@ export function findColumn(table: Table, name: string) {
   if (!col) throw new Error(`表 ${table.name} 中找不到列 ${name}，请刷新结构`)
   return col
 }
+export function textMatch(
+  e: Engine,
+  key: string,
+  value: string,
+  start: boolean,
+  bind: (value: string) => string,
+) {
+  if (e === 'clickhouse')
+    return `positionCaseInsensitiveUTF8(toString(${key}), ${bind(value)}) ${start ? '= 1' : '> 0'}`
+  const type = isMysql(e) ? 'CHAR' : 'TEXT'
+  const expr = bind((start ? '' : '%') + value.replace(/[!_%]/g, '!$&') + '%')
+  return `LOWER(CAST(${key} AS ${type})) LIKE LOWER(${expr}) ESCAPE '!'`
+}
 export function pageSql(e: Engine, t: Table, p: Browse, preview = false) {
   const b = new Binder(e, preview),
     q = (s: string) => b.q(s)
   const clauses: string[] = []
-  const like = (col: string, value: string, start = false) => {
-    const type = isMysql(e) ? 'CHAR' : 'TEXT'
-    const expr = b.bind((start ? '' : '%') + value.replace(/[!_%]/g, '!$&') + '%')
-    return `LOWER(CAST(${q(col)} AS ${type})) LIKE LOWER(${expr}) ESCAPE '!'`
-  }
+  const like = (col: string, value: string, start = false) =>
+    textMatch(e, q(col), value, start, (v) => b.bind(v))
   if (p.search) {
     const matches = t.columns.filter((c) => !isBinary(c.type)).map((c) => like(c.name, p.search))
     if (matches.length) clauses.push('(' + matches.join(' OR ') + ')')
@@ -363,6 +417,10 @@ export function changeSql(e: Engine, table: Table, change: Change, preview = fal
               'CAST(CONVERT(' + key + ' USING utf8mb4) AS BINARY)',
               (v) => 'CAST(' + v + ' AS BINARY)',
             )
+          if (e === 'duckdb' && /^(?:text|varchar|char|json)\b/i.test(c.type))
+            return exact(`encode(CAST(${key} AS VARCHAR))`, (v) => `encode(${v})`)
+          if (e === 'cockroachdb' && /^(?:text|varchar|character varying|string)\b/i.test(c.type))
+            return exact(`CAST(${key} AS BYTES)`, (v) => `CAST(${v} AS STRING)::BYTES`)
           if (e === 'postgres' && /^(?:text|varchar|character varying|citext|xml|json)\b/i.test(c.type))
             return exact(q(c.name) + '::text COLLATE "C"')
         }

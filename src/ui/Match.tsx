@@ -10,7 +10,7 @@ import {
   Search,
   Table2,
 } from 'lucide-react'
-import { type Cell, type MatchSummary, type RowDelta, MAX_SQL } from '../shared/model'
+import { type Cell, type MatchSummary, type RowDelta, isPg, MAX_SQL } from '../shared/model'
 import { asChange, matchPlan } from '../shared/match'
 import { changeSql } from '../shared/sql'
 import { call, message } from './api'
@@ -413,8 +413,8 @@ export default function Match({ profile, initial }: { profile: string; initial?:
                 总数基于全部记录，每类展示最多 2,000 条且不超过 4 MB。写入后会刷新列表。
               </p>
             )}
-            {profileTo?.engine === 'postgres' && right?.columns.some((c) => c.auto && c.pk) && (
-              <p className="muted">新增时保留来源主键，PostgreSQL 序列需另行核对。</p>
+            {profileTo && isPg(profileTo.engine) && right?.columns.some((c) => c.auto && c.pk) && (
+              <p className="muted">新增时保留来源主键，请另行核对目标库的序列位置。</p>
             )}
           </>
         )}

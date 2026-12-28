@@ -3,7 +3,14 @@ import { constants, existsSync, mkdirSync, readdirSync, lstatSync } from 'node:f
 import { basename, dirname, join } from 'node:path'
 import { chmod, copyFile, link, mkdtemp, open, rm, stat } from 'node:fs/promises'
 import Papa from 'papaparse'
-import type { Cell, Engine, Params, TaskProgress, SavedFile } from '../shared/model'
+import {
+  engineNames,
+  type Cell,
+  type Engine,
+  type Params,
+  type TaskProgress,
+  type SavedFile,
+} from '../shared/model'
 import { csvOptions } from '../shared/exchange'
 import { insertScript } from '../shared/sql'
 import { ensureRunning } from './bulk'
@@ -28,7 +35,7 @@ function safeName(raw: string) {
   return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(value) ? '_' + value : value
 }
 const remove = (dir: string) => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
-async function publish(path: string, dest: string) {
+export async function publish(path: string, dest: string) {
   // A new hard link publishes the finished file in one operation and never
   // replaces an existing path. FAT and some network volumes require a copy.
   try {
@@ -43,9 +50,13 @@ async function publish(path: string, dest: string) {
 export async function restoreCopy(
   input: string | AsyncIterable<Buffer>,
   dest: string,
+  engine: 'sqlite' | 'duckdb',
   copy: (source: string, target: string) => Promise<void>,
 ) {
-  if (existsSync(dest)) throw new Error('目标数据库已存在，请使用新文件名。')
+  const duck = engine === 'duckdb'
+  const name = engineNames[engine]
+  if (existsSync(dest) || (duck && existsSync(dest + '.wal')))
+    throw new Error('目标数据库已存在，请使用新文件名。')
   const dir = await mkdtemp(join(dirname(dest), '.dbsail-'))
   try {
     const src = typeof input === 'string' ? input : join(dir, 'upload.db')
@@ -64,19 +75,20 @@ export async function restoreCopy(
     }
     const info = await stat(src)
     if (!info.isFile() || info.size < 512 || info.size > MAX_FILE_BYTES)
-      throw new Error('请选择有效的 SQLite 备份文件，最大 2 GiB。')
+      throw new Error('请选择有效的 ' + name + ' 备份文件，最大 2 GiB。')
     const f = await open(src, 'r')
     try {
       const head = Buffer.alloc(16)
       await f.read(head, 0, 16, 0)
-      if (head.toString() !== 'SQLite format 3\0')
-        throw new Error('无法识别 SQLite 文件，请选择未加密的备份。')
+      if (duck ? head.toString('ascii', 8, 12) !== 'DUCK' : head.toString() !== 'SQLite format 3\0')
+        throw new Error('无法识别 ' + name + ' 文件，请选择未加密的备份。')
     } finally {
       await f.close()
     }
     const temp = join(dir, 'restored.db')
     await copy(src, temp)
     await chmod(temp, 0o600)
+    if (duck && existsSync(dest + '.wal')) throw new Error('同名 DuckDB 日志已存在，请使用新文件名。')
     await publish(temp, dest)
   } finally {
     await remove(dir).catch(() => {})
@@ -132,6 +144,8 @@ export class FileStore {
       ensureRunning(task)
       task.phase = 'finishing'
       if (dest) {
+        if (ext === 'duckdb' && existsSync(dest + '.wal'))
+          throw new Error('同名 DuckDB 日志已存在，请使用新文件名。')
         await publish(path, dest)
         return { name: basename(dest), rows, bytes }
       }

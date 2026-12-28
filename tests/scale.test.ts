@@ -1,7 +1,8 @@
+import { external as servers } from './instances'
 import test from 'node:test'
 import { strict as assert } from 'node:assert'
 import { DatabaseSync } from 'node:sqlite'
-import { createReadStream, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createReadStream, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -12,7 +13,6 @@ import {
   blankProfile,
   DEMO_ID,
   MAX_TRANSFER,
-  type Credentials,
   type CopyColumn,
   type Params,
   type Output,
@@ -22,7 +22,7 @@ import { quote } from '../src/shared/sql'
 
 // Opt-in release test. Use only disposable database accounts supplied for this purpose.
 if (process.env.DBSAIL_SCALE === '1')
-  test('Release scale verification with 1,000,000 SQLite rows and 120,003 per server', async (t) => {
+  test('Release scale verification with 1,000,000 SQLite rows and 120,003 per writable destination', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'dbsail-scale-'))
     const svc = new Service({
       mode: 'local',
@@ -141,33 +141,29 @@ if (process.env.DBSAIL_SCALE === '1')
         db.close()
         await copy.dispose()
       }
-      const servers: Credentials[] = process.env.DBSAIL_TEST_CONFIG
-        ? JSON.parse(readFileSync(process.env.DBSAIL_TEST_CONFIG, 'utf8'))
-        : []
-      if (servers.length) {
-        await sql(target, 'DELETE FROM ' + table + ' WHERE id>' + segment)
-        let previous = target
-        for (const entry of servers) {
-          const { id, engine } = await run('save', entry)
-          await run('connect', { id })
-          const q = quote(engine, table)
-          const real = { ...args, source: previous, target: id, create: fields, expected: segment }
-          assert.equal(
-            await measure('Transfer ' + engine + ' ' + segment, () => run('transfer', real)),
-            segment,
-          )
-          cleanup.push({ id, sql: 'DROP TABLE ' + q })
-          await run('catalog', { id })
-          const match = await measure('Verify ' + engine, () => run('compareRows', real))
-          assert.equal(match.count.same, segment)
-          const tail = await sql(id, 'SELECT * FROM ' + q + ' ORDER BY id DESC LIMIT 1')
-          assert.deepEqual(tail[0].slice(1), [
-            String(segment).padStart(13, '0'),
-            segment % 13 ? '库帆，订单 🚢 ' + segment : null,
-            (9007199254740993000n + BigInt(segment)).toString() + '.0001',
-          ])
-          previous = id
-        }
+      await sql(target, 'DELETE FROM ' + table + ' WHERE id>' + segment)
+      let previous = target
+      const duck = { profile: { ...blankProfile('duckdb'), file: 'scale.duckdb' }, create: true }
+      for (const entry of [duck, ...servers]) {
+        const { id, engine } = await run('save', entry)
+        await run('connect', { id })
+        const q = quote(engine, table)
+        const real = { ...args, source: previous, target: id, create: fields, expected: segment }
+        assert.equal(
+          await measure('Transfer ' + engine + ' ' + segment, () => run('transfer', real)),
+          segment,
+        )
+        cleanup.push({ id, sql: 'DROP TABLE ' + q })
+        await run('catalog', { id })
+        const match = await measure('Verify ' + engine, () => run('compareRows', real))
+        assert.equal(match.count.same, segment)
+        const tail = await sql(id, 'SELECT * FROM ' + q + ' ORDER BY id DESC LIMIT 1')
+        assert.deepEqual(tail[0].slice(1), [
+          String(segment).padStart(13, '0'),
+          segment % 13 ? '库帆，订单 🚢 ' + segment : null,
+          (9007199254740993000n + BigInt(segment)).toString() + '.0001',
+        ])
+        previous = id
       }
     } finally {
       try {

@@ -116,7 +116,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
     )
   const ref = relation !== undefined ? columns[relation] : undefined
   const row = (c: DraftColumn, i: number) => {
-    const autoOK = /^(INTEGER|INT|BIGINT|SMALLINT)$/.test(c.type)
+    const autoOK = e !== 'duckdb' && /^(INTEGER|INT|BIGINT|SMALLINT)$/.test(c.type)
     return (
       <div key={i} className={cx('design-row', edit && 'alter')}>
         <input
@@ -157,7 +157,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
           type="checkbox"
           aria-label={'非空 ' + (i + 1)}
           checked={c.required}
-          disabled={c.primary}
+          disabled={c.primary || (edit && e === 'duckdb')}
           onChange={(ev) => patch(i, { required: ev.target.checked })}
         />
         {!edit && (
@@ -179,7 +179,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
           type="checkbox"
           aria-label={'唯一 ' + (i + 1)}
           checked={c.unique || c.primary}
-          disabled={c.primary || (edit && e === 'sqlite')}
+          disabled={c.primary || (edit && (e === 'sqlite' || e === 'duckdb'))}
           onChange={(ev) => patch(i, { unique: ev.target.checked })}
         />
         <input

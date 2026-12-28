@@ -43,7 +43,16 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react'
-import { DEMO_ID, environments, engineNames, type Profile, type Script, type Table } from '../shared/model'
+import { backupTitle, hasNativeDump } from '../shared/backup'
+import {
+  isFileEngine,
+  DEMO_ID,
+  environments,
+  engineNames,
+  type Profile,
+  type Script,
+  type Table,
+} from '../shared/model'
 import { recipes } from '../shared/demo'
 import { call, native, prettyMs } from './api'
 import { quote } from '../shared/sql'
@@ -148,7 +157,7 @@ export function profileMenu(p: Profile): MenuEntry[] {
       run: () => (cat ? disconnect(p.id) : connect(p.id)),
     },
     { text: '新建查询', icon: SquareTerminal, run: () => openSql('', p.id) },
-    ...(p.engine !== 'sqlite'
+    ...(!isFileEngine(p.engine)
       ? [
           {
             text: '打开其他数据库…',
@@ -176,12 +185,12 @@ export function profileMenu(p: Profile): MenuEntry[] {
     { text: '结构比对…', icon: GitCompareArrows, run: () => openModal({ kind: 'compare', profile: p.id }) },
     { text: '表数据比对…', icon: GitCompareArrows, run: () => openModal({ kind: 'match', profile: p.id }) },
     { text: '数据传输…', icon: ArrowRightLeft, run: () => openModal({ kind: 'transfer', profile: p.id }) },
-    ...(p.engine === 'sqlite' || native
+    ...(isFileEngine(p.engine) || (native && hasNativeDump(p.engine))
       ? [
           {
-            text: p.engine === 'sqlite' ? '备份 SQLite…' : '备份数据库…',
+            text: backupTitle(p.engine) + '…',
             icon: HardDriveDownload,
-            disabled: !cat,
+            disabled: !cat && p.engine !== 'duckdb',
             run: () => openModal({ kind: 'backup', profile: p.id }),
           },
         ]

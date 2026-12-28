@@ -3,7 +3,7 @@ import { lstat, open, realpath, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { rootCertificates } from 'node:tls'
 import type { Profile, TaskProgress } from '../shared/model'
-import { dumpIssue, dumps } from '../shared/backup'
+import { dumpIssue, dumps, hasNativeDump } from '../shared/backup'
 import { ensureRunning } from './bulk'
 import { MAX_FILE_BYTES } from './files'
 
@@ -49,7 +49,7 @@ export async function runNativeDump(
   task: TaskProgress,
   signal: AbortSignal,
 ) {
-  if (p.engine === 'sqlite') throw new Error('SQLite 使用内置备份。')
+  if (!hasNativeDump(p.engine)) throw new Error('当前数据库不支持原生备份工具。')
   const problem = dumpIssue(p)
   if (problem) throw new Error(problem)
   if (password.includes('\0')) throw new Error('密码包含原生备份工具无法使用的字符。')

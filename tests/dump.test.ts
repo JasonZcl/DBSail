@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto'
 import { Service } from '../src/server/service'
 import { spawnNode } from '../src/server/bridge'
 import { clientName, validateClient } from '../src/server/nativeDump'
-import { dumpIssue, dumps } from '../src/shared/backup'
+import { dumpIssue, dumps, hasNativeDump } from '../src/shared/backup'
 import {
   blankProfile,
   type Credentials,
@@ -35,7 +35,7 @@ test('Native backups are desktop-only, refuse other tools, tunnel bypass and amb
   await assert.rejects(validateClient('pg_dump', join(root, clientName('pg_dump'))), /本机文件/)
 })
 
-type Tools = Record<Exclude<Profile['engine'], 'sqlite'>, { dump: string; load: string }>
+type Tools = Record<keyof typeof dumps, { dump: string; load: string }>
 // Explicit opt-in only. Use two disposable, empty, loopback labs. Never
 // restore a file supplied from outside this test.
 const read = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8'))
@@ -44,7 +44,7 @@ if (process.env.DBSAIL_DUMP_TOOLS && process.env.DBSAIL_TEST_CONFIG && process.e
   const target = read<Credentials[]>(process.env.DBSAIL_RESTORE_CONFIG)
   for (const source of read<Credentials[]>(process.env.DBSAIL_TEST_CONFIG)) {
     const e = source.profile.engine
-    if (e === 'sqlite') continue
+    if (!hasNativeDump(e)) continue
     test(
       e + ' logical backup round-trips a view, Unicode, bytes, NULL and exact decimals in a second lab',
       async (t) => {

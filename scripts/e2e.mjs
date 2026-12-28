@@ -54,13 +54,31 @@ async function receiveGenerated(label, name) {
     await dialog().getByRole('button', { name: label, exact: true }).click()
     await expect(page.locator('.dialog')).toHaveCount(0)
   } else {
-    const pending = page.waitForEvent('download', { timeout: 9000 })
-    await dialog().getByRole('button', { name: label, exact: true }).click()
-    const item = await pending
+    const [item] = await Promise.all([
+      page.waitForEvent('download', { timeout: 20000 }),
+      dialog().getByRole('button', { name: label, exact: true }).click(),
+    ])
     await item.saveAs(dest)
   }
   assert.ok(statSync(dest).size > 50)
   return dest
+}
+async function chooseBackup(backup, name) {
+  if (app) {
+    await app.evaluate(({ dialog }, file) => {
+      const old = dialog.showOpenDialog
+      dialog.showOpenDialog = async () => {
+        dialog.showOpenDialog = old
+        return { canceled: false, filePaths: [file] }
+      }
+    }, backup)
+    await dialog().locator('.file-input').click()
+    await dialog().getByLabel('恢复到新文件').fill(join(dir, name))
+  } else {
+    const choose = page.waitForEvent('filechooser')
+    await dialog().locator('.file-input').click()
+    await (await choose).setFiles(backup)
+  }
 }
 async function testBackup() {
   stage('在线备份、恢复副本并核对订单')
@@ -80,21 +98,7 @@ async function testBackup() {
   await title('新建连接').click()
   await dialog().getByText('SQLite', { exact: true }).click()
   await btn('从备份恢复').click()
-  if (app) {
-    await app.evaluate(({ dialog }, file) => {
-      const old = dialog.showOpenDialog
-      dialog.showOpenDialog = async () => {
-        dialog.showOpenDialog = old
-        return { canceled: false, filePaths: [file] }
-      }
-    }, backup)
-    await dialog().locator('.file-input').click()
-    await dialog().getByLabel('恢复到新文件').fill(join(dir, 'copy.db'))
-  } else {
-    const choose = page.waitForEvent('filechooser')
-    await dialog().locator('.file-input').click()
-    await (await choose).setFiles(backup)
-  }
+  await chooseBackup(backup, 'copy.db')
   await dialog().getByLabel('连接名称', { exact: true }).fill('已还原快照')
   await snap('14-restore')
   await btn('恢复并连接').click()
@@ -247,7 +251,7 @@ async function testExport(demoRoot) {
 }
 async function typeSql(sql) {
   await editor().click()
-  await page.keyboard.press('Control+a')
+  await page.keyboard.press('ControlOrMeta+a')
   await page.keyboard.insertText(sql)
   await expect(editor()).toContainText(sql.split('\n')[0])
 }
@@ -320,6 +324,62 @@ async function launch() {
   }
   page.setDefaultTimeout(6500)
 }
+async function testDuckDB() {
+  stage('DuckDB 新建文件、参数查询、执行计划与断开重连')
+  await title('新建连接').click()
+  const d = dialog()
+  await expect(d.locator('.engine-list button')).toHaveCount(8)
+  await d.getByRole('button', { name: 'ClickHouse' }).click()
+  await expect(d.getByLabel('端口', { exact: true })).toHaveValue('8123')
+  await expect(d.getByRole('switch', { name: /只读连接/ })).toBeDisabled()
+  await d.getByRole('switch', { name: /使用 TLS/ }).click()
+  await expect(d.getByLabel('端口', { exact: true })).toHaveValue('8443')
+  await snap('24-clickhouse')
+  await d.getByRole('button', { name: 'DuckDB' }).click()
+  await expect(d.getByText('从备份恢复')).toHaveCount(1)
+  await d.getByText('新建数据库', { exact: true }).click()
+  await d.getByLabel('连接名称', { exact: true }).fill('分析库')
+  await d
+    .getByPlaceholder(desktop ? '选择新文件位置' : 'project.duckdb')
+    .fill(desktop ? join(dir, 'analytics.duckdb') : 'analytics.duckdb')
+  await snap('25-duckdb')
+  await btn('创建并连接').click()
+  await has(page.locator('.source-picker'), '分析库')
+  await typeSql("CREATE TABLE duck_orders AS SELECT 42 AS id, '库帆' AS name;")
+  await key('Control+Enter')
+  await has(page.locator('.tree-scroll'), 'duck_orders')
+  await page.locator('.tree-scroll').getByText('分析库', { exact: true }).click({ button: 'right' })
+  await expect(page.locator('.pop-menu button').filter({ hasText: /打开其他数据库/ })).toHaveCount(0)
+  await menu('断开连接').click()
+  await btn('连接').click()
+  await page.locator('.source-schema').waitFor()
+  await typeSql('SELECT name FROM duck_orders WHERE id = :id;')
+  await key('Control+Enter')
+  await dialog().getByLabel('参数 id').fill('42')
+  await btn('继续执行').click()
+  await has(row(), '库帆')
+  await typeSql('SELECT * FROM duck_orders ORDER BY name;')
+  await btn('解释').click()
+  await page.locator('.plan-node').first().waitFor()
+  await snap('26-duckdb-plan')
+  if (installed && desktop) return
+  stage('DuckDB 断开并备份、恢复新副本和数据验证')
+  await page.locator('.tree-scroll').getByText('分析库', { exact: true }).click({ button: 'right' })
+  await menu('备份 DuckDB').click()
+  await has(dialog(), '断开写连接')
+  const backup = await receiveGenerated('断开并备份', 'snapshot.duckdb')
+  assert.equal(readFileSync(backup).toString('ascii', 8, 12), 'DUCK')
+  await title('新建连接').click()
+  await dialog().getByRole('button', { name: 'DuckDB' }).click()
+  await btn('从备份恢复').click()
+  await chooseBackup(backup, 'analytics_copy.duckdb')
+  await dialog().getByLabel('连接名称', { exact: true }).fill('分析库副本')
+  await btn('恢复并连接').click()
+  await has(page.locator('.source-picker'), '分析库副本')
+  await typeSql('SELECT name FROM duck_orders WHERE id = 42;')
+  await key('Control+Enter')
+  await has(row(), '库帆')
+}
 async function testServerConnections() {
   if (!process.env.DBSAIL_E2E_CONFIG) return
   const configs = JSON.parse(readFileSync(process.env.DBSAIL_E2E_CONFIG, 'utf8'))
@@ -330,7 +390,14 @@ async function testServerConnections() {
     configs.push({ ...viaJump, ssh: jump.profile })
   }
   for (const { profile: p, password, ssh } of configs) {
-    const label = { postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB' }[p.engine]
+    const label = {
+      postgres: 'PostgreSQL',
+      mysql: 'MySQL',
+      mariadb: 'MariaDB',
+      cockroachdb: 'CockroachDB',
+      tidb: 'TiDB',
+      clickhouse: 'ClickHouse',
+    }[p.engine]
     if (!label) continue
     stage(label + ' 表单测试、保存、参数查询、重连与凭据检查')
     const name = (ssh ? 'SSH ' : 'UI ') + label
@@ -343,7 +410,8 @@ async function testServerConnections() {
     await d.getByLabel('用户名', { exact: true }).fill(p.user)
     await d.getByPlaceholder('输入密码', { exact: true }).fill(password ?? '')
     await d.locator('input[list="databases"]').fill(p.database)
-    if (p.engine === 'postgres') await d.locator('input[list="schemas"]').fill(p.schema || 'public')
+    const pg = p.engine === 'postgres' || p.engine === 'cockroachdb'
+    if (pg) await d.locator('input[list="schemas"]').fill(p.schema || 'public')
     if (p.tls) await d.getByRole('switch', { name: /使用 TLS/ }).click()
     else if (p.serverKey) await d.locator('.advanced-link').click()
     if (p.ca) await d.getByPlaceholder('-----BEGIN CERTIFICATE-----').fill(p.ca)
@@ -408,7 +476,7 @@ async function testServerConnections() {
       await has(page.locator('.log-entry.has-warning'), '数据库返回 1 条警告或提示')
       await has(page.locator('.run-stat'), '执行有警告')
     }
-    if (desktop && !ssh) {
+    if (desktop && !ssh && ['postgres', 'mysql', 'mariadb'].includes(p.engine)) {
       stage(label + ' 原生备份入口')
       await page.locator('.tree-scroll').getByText(name, { exact: true }).click({ button: 'right' })
       await menu('备份数据库').click()
@@ -434,8 +502,7 @@ async function testServerConnections() {
     }
     if (!ssh && process.env.DBSAIL_SCOPE_TEST === '1' && p.host === '127.0.0.1') {
       stage(label + ' 同实例打开新库并核对当前数据库')
-      const pg = p.engine === 'postgres'
-      const next = pg ? 'postgres' : 'information_schema'
+      const next = pg ? 'postgres' : p.engine === 'tidb' ? 'INFORMATION_SCHEMA' : 'information_schema'
       const caption = '独立连接 ' + label
       await page.locator('button.source-schema').click()
       await has(dialog(), '打开其他数据库')
@@ -447,7 +514,13 @@ async function testServerConnections() {
       await btn('添加并连接').click()
       await has(page.locator('.source-picker'), caption)
       await has(page.locator('.source-schema'), next)
-      await typeSql(pg ? 'SELECT current_database();' : 'SELECT DATABASE();')
+      await typeSql(
+        pg
+          ? 'SELECT current_database();'
+          : p.engine === 'clickhouse'
+            ? 'SELECT currentDatabase();'
+            : 'SELECT DATABASE();',
+      )
       await key('Control+Enter')
       await expect(cell(0)).toHaveText(next)
     }
@@ -710,9 +783,10 @@ async function run() {
     ]) {
       await btn('导出').click()
       await dialog().getByText(fmt, { exact: true }).click()
-      const dl = page.waitForEvent('download')
-      await dialog().getByText('导出', { exact: true }).click()
-      const item = await dl
+      const [item] = await Promise.all([
+        page.waitForEvent('download', { timeout: 20000 }),
+        dialog().getByRole('button', { name: '导出', exact: true }).click(),
+      ])
       const path = join(out, 'export.' + ext)
       await item.saveAs(path)
       assert.ok(statSync(path).size > 0)
@@ -800,12 +874,18 @@ async function run() {
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
   await has(page.locator('.tabs'), 'DBSail UI Test')
   await has(page.locator('.tab.pinned'), 'DBSail UI Test')
+  await testDuckDB()
   await testServerConnections()
   assert.deepEqual(failures, [])
 }
 try {
   await launch()
-  await run()
+  if (process.argv.includes('--engines')) {
+    await has(row(), '林知夏')
+    await testDuckDB()
+    await testServerConnections()
+    assert.deepEqual(failures, [])
+  } else await run()
   if (!desktop) await logout(page)
 } catch (e) {
   console.error('FAILED', step, e.message?.replace(/http[s]?:\/\/\S+/g, '<local>').slice(0, 950))

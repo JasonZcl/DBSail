@@ -1,10 +1,30 @@
 import type { SyntaxNode } from '@lezer/common'
-import { MariaSQL, MySQL, PostgreSQL, SQLite } from '@codemirror/lang-sql'
+import { MariaSQL, MySQL, PostgreSQL, SQLite, SQLDialect } from '@codemirror/lang-sql'
 import type { Diagnostic } from '@codemirror/lint'
 import type { Engine, Table } from '../shared/model'
 import { quote } from '../shared/sql'
 
-export const dialects = { postgres: PostgreSQL, sqlite: SQLite, mysql: MySQL, mariadb: MariaSQL }
+export const dialects: Record<Engine, SQLDialect> = {
+  postgres: PostgreSQL,
+  sqlite: SQLite,
+  mysql: MySQL,
+  mariadb: MariaSQL,
+  tidb: MySQL,
+  cockroachdb: PostgreSQL,
+  duckdb: SQLDialect.define({
+    ...PostgreSQL.spec,
+    keywords: PostgreSQL.spec.keywords + ' anti asof exclude ilike pivot qualify replace sample semi unpivot',
+  }),
+  clickhouse: SQLDialect.define({
+    keywords: MySQL.spec.keywords + ' array asof final format global prewhere sample settings totals',
+    types:
+      'bool date date32 datetime datetime64 decimal fixedstring float32 float64 int8 int16 int32 int64 int128 int256 lowcardinality map nullable string tuple uint8 uint16 uint32 uint64 uint128 uint256 uuid',
+    identifierQuotes: '"`',
+    backslashEscapes: true,
+    hashComments: true,
+    doubleDollarQuotedStrings: true,
+  }),
+}
 function distance(a: string, b: string) {
   if (Math.abs(a.length - b.length) > 3) return 4
   let prev = Array.from({ length: b.length + 1 }, (_, n) => n)

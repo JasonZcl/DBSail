@@ -115,7 +115,7 @@ export const validators: Record<Method, z.ZodType> = {
   }),
   backup: identity,
   restore: z.object({
-    profile: creds.shape.profile.extend({ id: z.literal(''), engine: z.literal('sqlite') }),
+    profile: creds.shape.profile.extend({ id: z.literal(''), engine: z.enum(['sqlite', 'duckdb']) }),
     source: file.optional(),
   }),
   compareRows: z.object({ source: id, table: nonempty, target: id, destination: nonempty }),

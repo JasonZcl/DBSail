@@ -1,21 +1,19 @@
+import { external } from './instances'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { Session } from '../src/server/session'
 import { seedDemo } from '../src/server/demo'
-import { blankProfile, type Profile, type Credentials } from '../src/shared/model'
+import { isPg, blankProfile, type Profile } from '../src/shared/model'
 import { recipes } from '../src/shared/demo'
 import { relationQuery, relations, resultOrigin } from '../src/shared/joins'
 import { copyColumns } from '../src/shared/copy'
 import { quote } from '../src/shared/sql'
 import { blankSelection, queryText, relatedTables } from '../src/shared/select'
 
-const external: Credentials[] = process.env.DBSAIL_TEST_CONFIG
-  ? JSON.parse(readFileSync(process.env.DBSAIL_TEST_CONFIG, 'utf8'))
-  : []
 for (const input of [{ profile: blankProfile('sqlite'), password: '' }, ...external]) {
   const engine = input.profile.engine
   test(
@@ -63,7 +61,7 @@ for (const input of [{ profile: blankProfile('sqlite'), password: '' }, ...exter
       const collation =
         engine === 'sqlite'
           ? ' COLLATE NOCASE'
-          : engine === 'postgres'
+          : isPg(engine)
             ? ''
             : ' CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci'
       await query(`CREATE TABLE ${q(parent)} (id INTEGER PRIMARY KEY, name VARCHAR(150)${collation} NOT NULL UNIQUE, val DECIMAL(12,2), txt VARCHAR(20));
@@ -91,10 +89,14 @@ for (const input of [{ profile: blankProfile('sqlite'), password: '' }, ...exter
         `SELECT a.id AS code,a.name AS display_name,a.id+9 AS id FROM ${q(parent)} AS a WHERE a.id=2`,
       )
       const base = resultOrigin(cat.tables, aliased.fields, aliased.rows[0], 1)
-      assert.equal(base?.table.name, parent)
-      assert.equal(base?.column.name, 'name')
-      assert.deepEqual(base?.primary, [{ column: 'id', op: 'eq', value: '2' }])
-      assert.deepEqual(base?.same, [{ column: 'name', op: 'eq', value: '中文 %_!' }])
+      // CockroachDB may omit table OIDs for projected expressions.
+      if (engine === 'cockroachdb' && !aliased.fields[1].origin) assert.equal(base, undefined)
+      else {
+        assert.equal(base?.table.name, parent)
+        assert.equal(base?.column.name, 'name')
+        assert.deepEqual(base?.primary, [{ column: 'id', op: 'eq', value: '2' }])
+        assert.deepEqual(base?.same, [{ column: 'name', op: 'eq', value: '中文 %_!' }])
+      }
       assert.equal(resultOrigin(cat.tables, aliased.fields, aliased.rows[0], 2), undefined)
       const browse = { id: p.id, table: parent, search: '', filters: [], size: 20, offset: 0 }
       assert.equal((await db.browse({ ...browse, search: '%_!' })).count, 1)
@@ -119,7 +121,7 @@ for (const input of [{ profile: blankProfile('sqlite'), password: '' }, ...exter
       } finally {
         await writer.close()
       }
-      if (engine !== 'postgres')
+      if (!isPg(engine))
         assert.equal(Number((await query(`SELECT COUNT(*) FROM ${q(parent)} WHERE name='b'`)).rows[0][0]), 1)
       await assert.rejects(
         () =>
@@ -277,7 +279,10 @@ for (const input of [{ profile: blankProfile('sqlite'), password: '' }, ...exter
       assert.equal(composite.length, 1)
       assert.equal(composite[0].pairs.length, 2)
       const joined = await query(relationQuery(engine, composite[0]))
-      assert.deepEqual(joined.rows, [[1, 2, 1, 2]])
+      assert.deepEqual(
+        joined.rows.map((row) => row.map(Number)),
+        [[1, 2, 1, 2]],
+      )
       const tables = (await db.refresh()).tables
       const spec = blankSelection(multiChild)
       spec.joins = relatedTables(tables, [multiChild])

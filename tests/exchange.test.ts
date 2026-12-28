@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { external } from './instances'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomBytes } from 'node:crypto'
@@ -8,14 +9,7 @@ import { unzipSync, strFromU8 } from 'fflate'
 import { parseFile, serialize, workbook } from '../src/shared/exchange'
 import { copySql, fileColumns } from '../src/shared/copy'
 import { newColumn, createSql, alterSql } from '../src/shared/design'
-import {
-  DEMO_ID,
-  engines,
-  type Credentials,
-  type Method,
-  type Output,
-  type Params,
-} from '../src/shared/model'
+import { DEMO_ID, engines, type Method, type Output, type Params } from '../src/shared/model'
 import { quote } from '../src/shared/sql'
 import { Service } from '../src/server/service'
 import { spawnNode } from '../src/server/bridge'
@@ -42,10 +36,23 @@ test('Designers generate dialect-specific identifiers, constraints and indexes',
   for (const e of engines) {
     const pk = newColumn(e, true)
     const text = { ...newColumn(e), name: 'name', value: "O'Reilly" }
+    if (e === 'clickhouse') {
+      assert.throws(() => createSql(e, 'order', [pk, text]), /只读/)
+      continue
+    }
     const ddl = createSql(e, 'order', [pk, text])
     assert.match(ddl, /PRIMARY KEY/)
     assert.match(ddl, /O''Reilly/)
-    assert.match(ddl, e === 'postgres' ? /AS IDENTITY/ : e === 'sqlite' ? /AUTOINCREMENT/ : /AUTO_INCREMENT/)
+    if (e === 'duckdb') assert.doesNotMatch(ddl, /AUTO_INCREMENT|IDENTITY/)
+    else
+      assert.match(
+        ddl,
+        e === 'postgres' || e === 'cockroachdb'
+          ? /AS IDENTITY/
+          : e === 'sqlite'
+            ? /AUTOINCREMENT/
+            : /AUTO_INCREMENT/,
+      )
     assert.throws(() => createSql(e, 'bad', [text, text]), /重复/)
     assert.match(alterSql(e, 'order', 'index', text, ['name'], 'index_name', true), /^CREATE UNIQUE INDEX/)
   }
@@ -70,11 +77,8 @@ test('New destination schemas validate identifiers and types, preserving leading
   )
   assert.throws(() => copySql('postgres', '中'.repeat(22), columns), /长度/)
 })
-const external: Credentials[] = process.env.DBSAIL_TEST_CONFIG
-  ? JSON.parse(readFileSync(process.env.DBSAIL_TEST_CONFIG, 'utf8'))
-  : []
 if (external.length)
-  test('Real worker IPC and SQLite → PostgreSQL → MySQL → MariaDB cross-engine transfer', async (t) => {
+  test('Real worker IPC and cross-engine transfer from SQLite through configured servers', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'dbsail-cross-'))
     const svc = new Service({
       root,

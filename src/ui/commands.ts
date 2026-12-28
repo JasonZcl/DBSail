@@ -54,6 +54,8 @@ import {
 } from './workbench'
 import { formatSql, jumpToTable } from './SqlEditor'
 import { editor } from './editorBridge'
+import { backupTitle, hasNativeDump } from '../shared/backup'
+import { isFileEngine } from '../shared/model'
 import { native } from './api'
 import { changePane } from './Navigator'
 
@@ -163,7 +165,7 @@ export function menus(): Record<string, MenuEntry[]> {
       {
         text: '打开其他数据库…',
         icon: Database,
-        disabled: !p || p.engine === 'sqlite' || !s.catalogs[id] || !!s.jobs[id],
+        disabled: !p || isFileEngine(p.engine) || !s.catalogs[id] || !!s.jobs[id],
         run: () => openModal({ kind: 'sibling', profile: id }),
       },
       { text: '刷新数据库结构', key: 'F5', icon: RefreshCw, run: () => refresh() },
@@ -203,9 +205,12 @@ export function menus(): Record<string, MenuEntry[]> {
           }),
       },
       {
-        text: p?.engine === 'sqlite' ? '备份 SQLite…' : '备份数据库…',
+        text: p ? backupTitle(p.engine) + '…' : '备份数据库…',
         icon: HardDriveDownload,
-        disabled: (p?.engine !== 'sqlite' && !native) || !s.catalogs[id],
+        disabled:
+          !p ||
+          (!isFileEngine(p.engine) && !(native && hasNativeDump(p.engine))) ||
+          (p.engine !== 'duckdb' && !s.catalogs[id]),
         run: () => openModal({ kind: 'backup', profile: id }),
       },
     ],

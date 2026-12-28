@@ -1,7 +1,8 @@
+import { external } from './instances'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -14,7 +15,6 @@ import {
   type Params,
   type Output,
   type Method,
-  type Credentials,
   type Transfer,
   type Browse,
 } from '../src/shared/model'
@@ -139,9 +139,6 @@ test('Cancelling a running task rolls back the full batch and leaves both connec
   assert.deepEqual(await sql(target, 'SELECT COUNT(*) FROM bulk_dst'), [[0]])
   assert.deepEqual(await sql(source, 'SELECT COUNT(*) FROM bulk_src'), [[55000]])
 })
-const external: Credentials[] = process.env.DBSAIL_TEST_CONFIG
-  ? JSON.parse(readFileSync(process.env.DBSAIL_TEST_CONFIG, 'utf8'))
-  : []
 if (external.length)
   test('Multi-batch filtered cursors, transactional failures, and cancellation across real database engines', async (t) => {
     const ctx = await workspace(t)
@@ -243,7 +240,7 @@ test('Row comparison handles composite keys, preserves target-only records and r
   assert.deepEqual(await sql(target, "SELECT note FROM bulk_dst WHERE code='old'"), [['保留']])
   assert.equal((await svc.request('compareRows', { ...args, source: target, table: 'bulk_dst' })).ok, false)
 })
-for (const db of external.filter((db) => db.profile.engine === 'mysql' || db.profile.engine === 'mariadb'))
+for (const db of external.filter((db) => ['mysql', 'mariadb', 'tidb'].includes(db.profile.engine)))
   test(
     db.profile.engine + ' rolls back non-strict truncation warnings for imports, transfers and grid changes',
     async (t) => {

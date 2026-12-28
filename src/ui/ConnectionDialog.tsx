@@ -17,6 +17,11 @@ import {
   engineNames,
   environments,
   engines,
+  isFileEngine,
+  isMysql,
+  isPg,
+  ports,
+  queryOnly,
   type Engine,
   type Profile,
   type Credentials,
@@ -35,7 +40,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
   const [password, pass] = useState<string | undefined>()
   const [remember, memory] = useState(!!profile?.remembered && info.canSavePassword)
   const [peek, setPeek] = useState(false),
-    [creating, create] = useState(false)
+    [creating, create] = useState(!profile && isFileEngine(p.engine) && !native)
   const [recover, restore] = useState(false)
   const [source, setSource] = useState<File | string>()
   const [upload, setUpload] = useState(0)
@@ -45,14 +50,28 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
   const [test, setTest] = useState<Output<'test'>>()
   const [error, setError] = useState('')
   const sqlite = p.engine === 'sqlite',
-    pg = p.engine === 'postgres'
+    local = isFileEngine(p.engine),
+    pg = isPg(p.engine),
+    clickhouse = p.engine === 'clickhouse'
   const edit = !!profile?.id
   const patch = (part: Partial<Profile>) => {
     change((prev) => ({ ...prev, ...part }))
     setError('')
     if (
       Object.keys(part).some((k) =>
-        ['host', 'port', 'user', 'file', 'tls', 'ca', 'serverKey', 'ssh', 'database', 'schema'].includes(k),
+        [
+          'host',
+          'port',
+          'user',
+          'file',
+          'tls',
+          'ca',
+          'serverKey',
+          'ssh',
+          'database',
+          'schema',
+          'readOnly',
+        ].includes(k),
       )
     )
       setTest(undefined)
@@ -65,21 +84,23 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
   }
   function engineChange(engine: Engine) {
     if (edit || engine === p.engine) return
-    change({ ...blankProfile(engine), name: p.name, env: engine === 'sqlite' ? 'local' : 'dev' })
+    change({ ...blankProfile(engine), name: p.name })
     pass(undefined)
     sshPass(undefined)
     setTest(undefined)
     setError('')
-    create(engine === 'sqlite' && !native)
+    create(isFileEngine(engine) && !native)
     restore(false)
     setSource(undefined)
     advancedSet(false)
   }
   async function chooseBackup() {
-    const f = native ? await native.action('choose-file') : await readFile('.db,.db3,.sqlite,.sqlite3')
+    const f = native
+      ? await native.action(sqlite ? 'choose-file' : 'choose-duckdb')
+      : await readFile(sqlite ? '.db,.db3,.sqlite,.sqlite3' : '.duckdb,.ddb')
     if (!f) return
     if (typeof f !== 'string' && (f.size < 512 || f.size > 2 * 1024 * 1024 * 1024)) {
-      setError('请选择有效的 SQLite 备份文件，最大 2 GiB。')
+      setError('请选择有效的 ' + engineNames[p.engine] + ' 备份文件，最大 2 GiB。')
       return
     }
     setSource(f)
@@ -87,7 +108,10 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
       .split(/[\\/]/)
       .pop()!
       .replace(/\.[^.]+$/, '')
-    patch({ file: native ? '' : base + '_restored.db', name: p.name || base + ' 恢复副本' })
+    patch({
+      file: native ? '' : base + (sqlite ? '_restored.db' : '_restored.duckdb'),
+      name: p.name || base + ' 恢复副本',
+    })
   }
   const run = async (action: 'test' | 'save') => {
     if (busy) return
@@ -98,10 +122,10 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
       password,
       sshSecret: ssh ? sshSecret : undefined,
       remember,
-      create: sqlite && creating,
+      create: local && creating,
     }
     try {
-      if (recover && sqlite) {
+      if (recover && local) {
         if (!source || !p.file.trim()) throw new Error('请选择备份文件和恢复位置')
         const abort = new AbortController()
         controller.current = abort
@@ -115,8 +139,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
         const res = await call('test', data)
         setTest(res)
       } else {
-        if (!sqlite && p.database.trim()) await call('test', data)
-        else if (sqlite && !creating) await call('test', data)
+        if (local ? !creating : p.database.trim() || pg || clickhouse) await call('test', data)
         await saveProfile(data)
       }
     } catch (e) {
@@ -140,7 +163,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
             <Button
               icon={PlugZap}
               busy={busy === 'test'}
-              disabled={!!busy || (sqlite && creating)}
+              disabled={!!busy || (local && creating)}
               onClick={() => run('test')}
             >
               测试连接
@@ -159,7 +182,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
             {busy && recover && !native && upload < 100 ? '取消上传' : '取消'}
           </Button>
           <Button tone="primary" busy={busy === 'save'} disabled={!!busy} onClick={() => run('save')}>
-            {recover ? '恢复并连接' : creating && sqlite ? '创建并连接' : '保存并连接'}
+            {recover ? '恢复并连接' : creating && local ? '创建并连接' : '保存并连接'}
           </Button>
         </>
       }
@@ -169,6 +192,8 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
           {engines.map((engine) => (
             <button
               key={engine}
+              aria-pressed={p.engine === engine}
+              aria-label={engineNames[engine]}
               disabled={edit && engine !== p.engine}
               className={cx(p.engine === engine && 'active')}
               onClick={() => engineChange(engine)}
@@ -185,7 +210,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
               value={p.name}
               autoFocus
               onChange={(e) => patch({ name: e.target.value })}
-              placeholder={sqlite ? '例如 本地项目' : '例如 开发环境 · 订单服务'}
+              placeholder={local ? '例如 本地项目' : '例如 开发环境 · 订单服务'}
             />
           </Field>
           <Field label="环境">
@@ -205,7 +230,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
               ))}
             </select>
           </Field>
-          {sqlite ? (
+          {local ? (
             <div className="full column">
               {!edit && (
                 <div className="segment">
@@ -213,7 +238,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                     onClick={() => {
                       create(false)
                       restore(false)
-                      patch({ file: '' })
+                      patch({ file: '', schema: 'main' })
                     }}
                     className={cx(!creating && 'active')}
                   >
@@ -223,7 +248,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                     onClick={() => {
                       create(true)
                       restore(false)
-                      patch({ file: '', readOnly: false })
+                      patch({ file: '', schema: 'main', readOnly: false })
                     }}
                     className={cx(creating && !recover && 'active')}
                   >
@@ -235,7 +260,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                       create(true)
                       restore(true)
                       setSource(undefined)
-                      patch({ file: '', readOnly: false })
+                      patch({ file: '', schema: 'main', readOnly: false })
                     }}
                   >
                     从备份恢复
@@ -246,18 +271,28 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                 <button className="file-input" onClick={chooseBackup}>
                   <HardDriveUpload size={20} />
                   <span>
-                    {source ? (typeof source === 'string' ? source : source.name) : '选择 SQLite 备份文件'}
-                    <small>只读取备份，校验后生成独立新库。支持未加密的 SQLite 文件，最大 2 GiB。</small>
+                    {source
+                      ? typeof source === 'string'
+                        ? source
+                        : source.name
+                      : '选择 ' + engineNames[p.engine] + ' 备份文件'}
+                    <small>
+                      {sqlite
+                        ? '只读取备份，校验后生成独立新库。支持未加密的 SQLite 文件，最大 2 GiB。'
+                        : '请选已正常关闭的可信 DuckDB 文件，最大 2 GiB。校验后会创建独立副本。'}
+                    </small>
                   </span>
                 </button>
               )}
               <Field
-                label={recover ? '恢复到新文件' : native ? 'SQLite 文件' : '工作区文件名'}
+                label={recover ? '恢复到新文件' : native ? engineNames[p.engine] + ' 文件' : '工作区文件名'}
                 hint={
                   !native
                     ? recover
                       ? '备份会上传到当前账号的工作区。同名数据库不会被覆盖。'
-                      : '浏览器版使用服务端独立工作区中的 .db 或 .sqlite 文件。'
+                      : sqlite
+                        ? '浏览器版使用服务端独立工作区中的 .db 或 .sqlite 文件。'
+                        : '浏览器版使用服务端独立工作区中的 .duckdb 或 .ddb 文件。'
                     : creating
                       ? '创建新文件，不会覆盖现有数据库。'
                       : ''
@@ -268,13 +303,29 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                     className="grow"
                     value={p.file}
                     onChange={(e) => patch({ file: e.target.value })}
-                    placeholder={native ? (creating ? '选择新文件位置' : '选择本机数据库文件') : 'project.db'}
+                    placeholder={
+                      native
+                        ? creating
+                          ? '选择新文件位置'
+                          : '选择本机数据库文件'
+                        : sqlite
+                          ? 'project.db'
+                          : 'project.duckdb'
+                    }
                   />
                   {native && (
                     <Button
                       icon={creating ? FilePlus : FolderOpen}
                       onClick={async () => {
-                        const file = await native?.action(creating ? 'create-file' : 'choose-file')
+                        const file = await native?.action(
+                          sqlite
+                            ? creating
+                              ? 'create-file'
+                              : 'choose-file'
+                            : creating
+                              ? 'create-duckdb'
+                              : 'choose-duckdb',
+                        )
                         if (file) patch({ file })
                       }}
                     >
@@ -283,6 +334,21 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                   )}
                 </div>
               </Field>
+              {!sqlite && !creating && (
+                <Field label="架构" hint="默认为 main。测试连接后可选择已有架构。">
+                  <input
+                    list="schemas"
+                    value={p.schema}
+                    placeholder="main"
+                    onChange={(e) => patch({ schema: e.target.value })}
+                  />
+                  <datalist id="schemas">
+                    {test?.schemas.map((name) => (
+                      <option key={name} value={name} />
+                    ))}
+                  </datalist>
+                </Field>
+              )}
             </div>
           ) : (
             <>
@@ -329,13 +395,19 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
               <Field
                 label="数据库"
                 className={pg ? 'span2' : 'full'}
-                hint={pg ? '切换数据库后重新测试可更新架构列表。' : '测试连接后可从下拉列表选择数据库。'}
+                hint={
+                  pg
+                    ? '切换数据库后重新测试可更新架构列表。'
+                    : clickhouse
+                      ? '请使用 HTTP 端口（通常为 8123）或 HTTPS 端口（通常为 8443）。'
+                      : '测试连接后可从下拉列表选择数据库。'
+                }
               >
                 <input
                   list="databases"
                   value={p.database}
                   onChange={(e) => patch({ database: e.target.value })}
-                  placeholder={pg ? 'postgres' : '输入数据库名'}
+                  placeholder={blankProfile(p.engine).database || '输入数据库名'}
                 />
                 <datalist id="databases">
                   {test?.databases.map((d) => (
@@ -365,11 +437,21 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
           <Toggle
             label="只读连接"
             checked={p.readOnly}
-            disabled={sqlite && creating}
+            disabled={(local && creating) || queryOnly(p.engine)}
             onChange={(v) => patch({ readOnly: v })}
-            description={p.env === 'prod' ? '建议使用仅有查询权限的生产账号。' : undefined}
+            description={
+              clickhouse
+                ? '支持查询、浏览、导出和作为传输来源。'
+                : p.engine === 'duckdb'
+                  ? '同一文件有写连接时不能另开连接。多个只读连接可共享文件。'
+                  : p.engine === 'tidb' && p.readOnly
+                    ? '工作台限制写入。请同时使用仅有查询权限的 TiDB 账号。'
+                    : p.env === 'prod'
+                      ? '建议使用仅有查询权限的生产账号。'
+                      : undefined
+            }
           />
-          {!sqlite && (
+          {!local && (
             <>
               <Toggle
                 label="记住密码"
@@ -384,7 +466,13 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                 label="使用 TLS 加密连接"
                 checked={p.tls}
                 onChange={(v) => {
-                  patch({ tls: v })
+                  const port =
+                    clickhouse && p.port === (v ? ports.clickhouse : 8443)
+                      ? v
+                        ? 8443
+                        : ports.clickhouse
+                      : p.port
+                  patch({ tls: v, port })
                   if (v) advancedSet(true)
                 }}
               />
@@ -504,7 +592,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
               )}
               <button className="link advanced-link" onClick={() => advancedSet(!advanced)}>
                 <ShieldCheck size={14} />
-                {advanced ? '收起' : '配置'}证书{pg ? '' : '与公钥'}
+                {advanced ? '收起' : '配置'}证书{isMysql(p.engine) ? '与公钥' : ''}
               </button>
               {advanced && (
                 <div className="column">
@@ -517,7 +605,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                       />
                     </Field>
                   )}
-                  {!pg && (
+                  {isMysql(p.engine) && (
                     <Field label="服务器公钥 · PEM" hint="仅填写已核对的公钥，请勿粘贴私钥。">
                       <textarea
                         value={p.serverKey || ''}
@@ -526,7 +614,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                       />
                     </Field>
                   )}
-                  {pg && !p.tls && <small>启用 TLS 后可配置 CA 证书。</small>}
+                  {!isMysql(p.engine) && !p.tls && <small>启用 TLS 后可配置 CA 证书。</small>}
                 </div>
               )}
             </>

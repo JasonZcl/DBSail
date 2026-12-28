@@ -81,7 +81,16 @@ export function MenuButton({
   )
 }
 export function EngineIcon({ engine, size = 18 }: { engine: Engine; size?: number }) {
-  const color = { mysql: '#0879a9', mariadb: '#287b84', postgres: '#336791', sqlite: '#2294d1' }[engine]
+  const color = {
+    mysql: '#0879a9',
+    mariadb: '#287b84',
+    postgres: '#336791',
+    sqlite: '#2294d1',
+    tidb: '#d23c40',
+    cockroachdb: '#6d52d7',
+    clickhouse: '#ca8806',
+    duckdb: '#db9f03',
+  }[engine]
   return (
     <span
       className={'engine ' + engine}
@@ -94,6 +103,21 @@ export function EngineIcon({ engine, size = 18 }: { engine: Engine; size?: numbe
           <path d="M3.7 4.1h10.7l-7 13.2H3.7Z" fill="#78cbf6" />
           <path d="M8 22C10 12 13 1 22 1c-2 2-3 4-3.2 6L16 8.4l2.4-.4C16 15 12 15 9 20" fill="currentColor" />
           <path d="M8.8 21C10 13 16 6 20 3" stroke="#073d67" strokeWidth="1.1" />
+        </svg>
+      ) : engine === 'clickhouse' ? (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <rect x="2" y="3" width="3" height="18" rx="1" />
+          <rect x="7.5" y="3" width="3" height="18" rx="1" />
+          <rect x="13" y="3" width="3" height="18" rx="1" />
+          <rect x="18.5" y="10" width="3" height="6" rx="1" />
+        </svg>
+      ) : engine === 'duckdb' ? (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path
+            fillRule="evenodd"
+            d="M1 10a8.5 8.5 0 0 1 16.9-1H21a2.5 2.5 0 0 1 0 5h-4A8.5 8.5 0 0 1 1 10Zm9.5-3a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0Z"
+            transform="translate(0 2)"
+          />
         </svg>
       ) : (
         <Database size={size} fill={color + '15'} />

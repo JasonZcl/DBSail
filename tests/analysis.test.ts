@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { analyze } from '../src/ui/analysis'
+import { analyze, dialects } from '../src/ui/analysis'
 import { col, obj } from '../src/server/drivers/base'
 import { sampleQuery } from '../src/shared/demo'
 const tables = [
@@ -30,4 +30,18 @@ test('No warnings for nested aliases, CTEs, schema names, comments or freshly cr
     'SELECT amount AS value FROM orders o JOIN customers c ON o.customer_id=c.id',
   ])
     assert.deepEqual(analyze(sql, 'postgres', tables), [])
+})
+
+test('Additional dialects keep common SQL keywords, column diagnostics and dialect syntax', () => {
+  for (const e of ['tidb', 'duckdb', 'cockroachdb', 'clickhouse'] as const) {
+    const tree = dialects[e].language.parser.parse('SELECT id FROM orders')
+    assert.equal(tree.topNode.firstChild?.firstChild?.name, 'Keyword', e)
+    assert.equal(analyze('SELECT amout FROM orders', e, tables)[0].actions?.[0].name, '替换为 amount')
+    assert.deepEqual(analyze('SELECT o.amount FROM orders AS o', e, tables), [])
+  }
+  for (const [e, keyword] of [
+    ['clickhouse', 'PREWHERE'],
+    ['duckdb', 'QUALIFY'],
+  ] as const)
+    assert.equal(dialects[e].language.parser.parse(keyword).topNode.firstChild?.firstChild?.name, 'Keyword')
 })

@@ -69,14 +69,17 @@ async function exercise(file, seed) {
     const editor = () => page.locator('.cm-content')
     const type = async (text) => {
       await editor().click()
-      await key('Control+a')
+      await key('ControlOrMeta+a')
       await page.keyboard.insertText(text)
       await expect(editor()).toContainText(text)
     }
     const save = async (title) => {
       await key('Control+s')
-      await dialog().locator('input').first().fill(title)
-      await dialog().getByText('保存', { exact: true }).click()
+      const field = input('脚本名称')
+      await field.fill(title)
+      await expect(field).toHaveValue(title)
+      await field.press('Enter')
+      await expect(dialog()).toHaveCount(0)
       await expect(page.locator('.tab.active')).toContainText(title)
     }
     if (seed) {
@@ -99,6 +102,8 @@ async function exercise(file, seed) {
         vault = await remember.isEnabled()
         if (vault) await remember.click()
         await button('保存并连接').click()
+        // The sample SQLite tab already has a visible schema during connection.
+        await expect(page.locator('.source-picker')).toContainText('旧版凭据')
         await expect(page.locator('.source-schema')).toBeVisible()
         await type('SELECT 42002 AS migrated;')
         await save('旧版登录测试')
@@ -144,7 +149,12 @@ async function exercise(file, seed) {
         await expect(page.locator('.grid-row').first()).toContainText('42002')
       }
     }
-    await title('退出').click()
+    // The native window can close before CDP acknowledges the Enter keyup.
+    await title('退出')
+      .press('Enter')
+      .catch((error) => {
+        if (!page.isClosed()) throw error
+      })
     for (let i = 0; i < 65 && proc.exitCode === null; i++) await pause(90)
     assert.equal(proc.exitCode, 0, 'Application must exit normally')
   } finally {

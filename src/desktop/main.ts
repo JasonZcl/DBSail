@@ -68,7 +68,7 @@ async function ready() {
       if (!win) return
       const ext = suggested.split('.').pop()!
       const choice = await dialog.showSaveDialog(win, {
-        title: ext === 'db' ? '另存 SQLite 备份' : '保存到新文件',
+        title: ext === 'db' ? '另存 SQLite 备份' : ext === 'duckdb' ? '另存 DuckDB 备份' : '保存到新文件',
         defaultPath: suggested,
         filters: [{ name: ext === 'db' ? 'SQLite' : ext.toUpperCase(), extensions: [ext] }],
         buttonLabel: '保存为新文件',
@@ -130,23 +130,27 @@ async function ready() {
         return (await dialog.showOpenDialog(win, { title: '选择 SSH 私钥', properties: ['openFile'] }))
           .filePaths[0]
       case 'choose-file':
+      case 'choose-duckdb':
+      case 'create-duckdb':
       case 'create-file': {
+        const duck = a === 'choose-duckdb' || a === 'create-duckdb'
+        const name = duck ? 'DuckDB' : 'SQLite'
         const filters = [
-          { name: 'SQLite', extensions: ['db', 'sqlite', 'sqlite3', 'db3'] },
+          { name, extensions: duck ? ['duckdb', 'ddb'] : ['db', 'sqlite', 'sqlite3', 'db3'] },
           { name: '所有文件', extensions: ['*'] },
         ]
-        if (a === 'choose-file')
+        if (a === 'choose-file' || a === 'choose-duckdb')
           return (
             await dialog.showOpenDialog(win, {
-              title: '打开 SQLite 数据库',
+              title: '打开 ' + name + ' 数据库',
               filters,
               properties: ['openFile'],
             })
           ).filePaths[0]
         return (
           await dialog.showSaveDialog(win, {
-            title: '新建 SQLite 数据库',
-            defaultPath: 'project.db',
+            title: '新建 ' + name + ' 数据库',
+            defaultPath: duck ? 'project.duckdb' : 'project.db',
             filters,
           })
         ).filePath

@@ -1,13 +1,16 @@
-import type { Engine, Profile } from './model'
+import { engineNames, isFileEngine, type Engine, type Profile } from './model'
 
 export const dumps = {
   postgres: { tool: 'pg_dump', ext: 'dump' },
   mysql: { tool: 'mysqldump', ext: 'sql' },
   mariadb: { tool: 'mariadb-dump', ext: 'sql' },
 } as const
-export const backupTitle = (engine: Engine) => (engine === 'sqlite' ? '备份 SQLite' : '备份数据库')
+export const hasNativeDump = (engine: Engine): engine is keyof typeof dumps => Object.hasOwn(dumps, engine)
+export const backupTitle = (engine: Engine) =>
+  isFileEngine(engine) ? '备份 ' + engineNames[engine] : '备份数据库'
 export function dumpIssue(p: Profile) {
-  if (p.engine === 'sqlite') return
+  if (isFileEngine(p.engine)) return
+  if (!hasNativeDump(p.engine)) return '当前引擎没有内置备份工具，请使用表数据导出。'
   if (p.ssh) return '原生备份工具不能复用当前 SSH 隧道。请使用可信直连配置，或改用表数据导出。'
   if (
     /[\0\r\n]/.test(p.user + p.host + p.database) ||

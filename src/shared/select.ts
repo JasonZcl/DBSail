@@ -1,5 +1,5 @@
 import type { Column, Engine, Operator, Table } from './model'
-import { asCell, findColumn, isBinary, isMysql, isNumeric, literal, quote } from './sql'
+import { asCell, findColumn, isBinary, isNumeric, literal, quote, textMatch } from './sql'
 import { relations } from './joins'
 
 export type Join = {
@@ -45,9 +45,7 @@ function filterSql(e: Engine, f: Criterion, c: Column, key: string) {
   if (f.op === 'isnull') return key + ' IS NULL'
   if (f.op === 'notnull') return key + ' IS NOT NULL'
   if (f.op === 'starts' || f.op === 'contains') {
-    const type = isMysql(e) ? 'CHAR' : 'TEXT'
-    const search = (f.op === 'starts' ? '' : '%') + f.value.replace(/[!%_]/g, (s) => '!' + s) + '%'
-    return `LOWER(CAST(${key} AS ${type})) LIKE LOWER(${literal(e, search)}) ESCAPE '!'`
+    return textMatch(e, key, f.value, f.op === 'starts', (v) => literal(e, v))
   }
   const operator = { eq: '=', ne: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=' }[f.op]
   if (!operator) throw new Error('请选择有效的筛选条件')

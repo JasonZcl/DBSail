@@ -33,7 +33,7 @@ export const nodeBuild = {
       },
     },
   ],
-  external: ['electron', 'pg-native', 'cloudflare:sockets'],
+  external: ['electron', 'pg-native', 'cloudflare:sockets', '@duckdb/node-bindings-*'],
   logLevel: 'info',
 }
 

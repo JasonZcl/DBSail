@@ -1,15 +1,22 @@
 import { createSql, newColumn, allowedType } from './design'
-import type { Cell, Column, CopyColumn, Engine } from './model'
+import { isPg, type Cell, type Column, type CopyColumn, type Engine } from './model'
 import { isBinary, isMysql } from './sql'
 
 // Only emit the target engine's known types. Unknown source types and time
 // zones are carried as text instead of interpolating DB metadata into DDL.
 function mapType(e: Engine, c: Column) {
-  const t = c.type.toUpperCase().trim()
+  const t = c.type
+    .toUpperCase()
+    .trim()
+    .replace(/^LOWCARDINALITY\((.*)\)$/, '$1')
+    .replace(/^NULLABLE\((.*)\)$/, '$1')
   const mysql = isMysql(e)
   const text = mysql ? (c.pk ? 'VARCHAR(255)' : 'LONGTEXT') : 'TEXT'
   const integer = e === 'sqlite' ? 'INTEGER' : 'BIGINT'
-  if (isBinary(t)) return text
+  if (isBinary(t) || /\[\d*\]$/.test(t)) return text
+  if (/^(?:U?HUGEINT|U?INT(?:128|256))$/.test(t)) return text
+  if (/^(?:UBIGINT|UINT64)$/.test(t)) return e === 'sqlite' ? 'TEXT' : 'DECIMAL(20,0)'
+  if (/^(?:U?INT(?:8|16|32|64)|U(?:TINYINT|SMALLINT|INTEGER))$/.test(t)) return integer
   if (/^(?:BIGINT|INT8)\b.*UNSIGNED/.test(t)) return e === 'sqlite' ? 'TEXT' : 'DECIMAL(20,0)'
   if (/^(?:INT|INTEGER|BIGINT|SMALLINT|MEDIUMINT|TINYINT|INT[248]|SERIAL|BIGSERIAL)\b/.test(t)) return integer
   if (/^BOOL(?:EAN)?$/.test(t)) return 'BOOLEAN'
@@ -18,16 +25,17 @@ function mapType(e: Engine, c: Column) {
     if (e === 'sqlite') return 'TEXT'
     const precise = t.replace(/\s/g, '').replace(/^NUMERIC/, 'DECIMAL')
     if (allowedType(e, precise)) return precise
-    return e === 'postgres' ? 'NUMERIC' : text
+    return isPg(e) ? 'NUMERIC' : text
   }
   if (/^(?:CHARACTER VARYING|VARCHAR)\(\d+\)$/.test(t)) {
     const size = t.replace('CHARACTER VARYING', 'VARCHAR')
     if (allowedType(e, size)) return size
   }
   if (t === 'DATE') return 'DATE'
-  if (t === 'UUID') return e === 'postgres' ? 'UUID' : 'VARCHAR(64)'
-  if (e === 'postgres' && /^(?:DATETIME|TIMESTAMP(?: WITHOUT TIME ZONE)?)$/.test(t)) return 'TIMESTAMP'
-  if (e === 'postgres' && t === 'TIMESTAMP WITH TIME ZONE') return 'TIMESTAMPTZ'
+  if (t === 'UUID') return isPg(e) || e === 'duckdb' ? 'UUID' : 'VARCHAR(64)'
+  if ((isPg(e) || e === 'duckdb') && /^(?:DATETIME|TIMESTAMP(?: WITHOUT TIME ZONE)?)$/.test(t))
+    return 'TIMESTAMP'
+  if ((isPg(e) || e === 'duckdb') && t === 'TIMESTAMP WITH TIME ZONE') return 'TIMESTAMPTZ'
   return text
 }
 export function copyColumns(e: Engine, columns: Column[], source?: Engine): CopyColumn[] {

@@ -142,7 +142,7 @@ try {
   // Closing the confirmation must leave the same session and transaction alive.
   const sql = async (text) => {
     await alice.locator('.cm-content').click()
-    await alice.keyboard.press('Control+a')
+    await alice.keyboard.press('ControlOrMeta+a')
     await alice.keyboard.insertText(text)
   }
   await alice.getByTitle('新建查询  Ctrl+T', { exact: true }).click()
@@ -183,7 +183,7 @@ try {
   await expect(alice.locator('.logs')).toContainText('执行成功')
   const otherQuery = async () => {
     await other.locator('.cm-content').click()
-    await other.keyboard.press('Control+a')
+    await other.keyboard.press('ControlOrMeta+a')
     await other.keyboard.insertText(query)
     await other.keyboard.press('Control+Enter')
   }
@@ -216,7 +216,7 @@ try {
   await other.getByText('开启手动事务', { exact: true }).click()
   await expect(other.getByRole('button', { name: '回滚', exact: true })).toBeVisible()
   await other.locator('.cm-content').click()
-  await other.keyboard.press('Control+a')
+  await other.keyboard.press('ControlOrMeta+a')
   await other.keyboard.insertText('SELECT no_such_column_for_dbsail;')
   await other.keyboard.press('Control+Enter')
   await expect(other.locator('.tx-actions')).toContainText('需回滚')
