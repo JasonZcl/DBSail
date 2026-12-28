@@ -1,0 +1,17 @@
+node_modules/
+dist/
+release/
+out/
+artifacts/
+work/
+*.log
+*.tsbuildinfo
+.env*
+!.env.example
+*.sqlite*
+*.db
+.DS_Store
+.vscode/
+.idea/
+playwright-report/
+test-results/

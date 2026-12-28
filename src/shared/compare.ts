@@ -1,0 +1,120 @@
+import type { Catalog, Column, Engine, Table } from './model'
+import { alterSql, newColumn } from './design'
+import { copyColumns, copySql } from './copy'
+import { isBinary } from './sql'
+import { relations } from './joins'
+
+export type Difference = {
+  table: string
+  object: string
+  source: string
+  target: string
+  status: 'missing' | 'extra' | 'different'
+  sql?: string
+}
+export const labels = { missing: '目标缺少', extra: '目标独有', different: '定义不同' }
+
+function summary(t: Table) {
+  return (t.kind === 'view' ? '视图' : '表') + ' · ' + t.columns.length + ' 列'
+}
+function description(c: Column) {
+  return [
+    c.type,
+    c.pk ? '主键' : '',
+    c.nullable ? '可空' : '非空',
+    c.auto ? '自动编号' : '',
+    c.generated ? '生成列' : '',
+    c.default === null ? '' : '默认 ' + c.default,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+function newTable(e: Engine, t: Table, source?: Engine) {
+  if (t.kind !== 'table' || t.columns.some((c) => isBinary(c.type))) return
+  try {
+    return copySql(e, t.name, copyColumns(e, t.columns, source))
+  } catch {
+    return
+  }
+}
+function newField(e: Engine, name: string, c: Column, source?: Engine) {
+  if (c.pk || c.auto || c.generated || isBinary(c.type)) return
+  const def = copyColumns(e, [c], source)[0]
+  try {
+    // Adding columns with NOT NULL or untrusted default expressions to
+    // existing tables is deliberately left to the operator.
+    copySql(e, name, [def])
+    return alterSql(e, name, 'add', { ...newColumn(e), name: c.name, type: def.type }, [], '', false)
+  } catch {
+    return
+  }
+}
+export function differences(left: Catalog, right: Catalog, e: Engine, source?: Engine) {
+  const a = new Map(left.tables.map((t) => [t.name, t]))
+  const b = new Map(right.tables.map((t) => [t.name, t]))
+  const list: Difference[] = []
+  function add(table: string, object: string, source = '', target = '', sql?: string) {
+    if (source === target) return
+    list.push({
+      table,
+      object,
+      source,
+      target,
+      status: !target ? 'missing' : !source ? 'extra' : 'different',
+      sql,
+    })
+  }
+  for (const [name, t] of a) {
+    const other = b.get(name)
+    if (!other || t.kind !== other.kind) {
+      add(name, name, summary(t), other ? summary(other) : '', !other ? newTable(e, t, source) : undefined)
+      continue
+    }
+    const cols = new Map(other.columns.map((c) => [c.name, c]))
+    for (const c of t.columns) {
+      const found = cols.get(c.name)
+      add(
+        name,
+        '列 · ' + c.name,
+        description(c),
+        found ? description(found) : '',
+        !found && other.kind === 'table' ? newField(e, name, c, source) : undefined,
+      )
+      cols.delete(c.name)
+    }
+    for (const c of cols.values()) add(name, '列 · ' + c.name, '', description(c))
+    const keys = (o: Table) =>
+      o.indexes
+        .map(
+          (idx) =>
+            (idx.primary ? '主键' : idx.unique ? '唯一' : '普通') + ' (' + idx.columns.join(', ') + ')',
+        )
+        .sort()
+        .join('，')
+    add(name, '索引列', keys(t), keys(other))
+  }
+  for (const [name, t] of b) if (!a.has(name)) add(name, name, '', summary(t))
+  function refs(c: Catalog) {
+    const map = new Map<string, string[]>()
+    for (const link of relations(c.tables)) {
+      const group = map.get(link.from) ?? []
+      group.push(
+        link.pairs.map((p) => p.column).join(', ') +
+          ' → ' +
+          link.to +
+          ' (' +
+          link.pairs.map((p) => p.target).join(', ') +
+          ')',
+      )
+      map.set(link.from, group)
+    }
+    return map
+  }
+  const r1 = refs(left),
+    r2 = refs(right)
+  for (const name of new Set([...r1.keys(), ...r2.keys()])) {
+    if (a.has(name) && b.has(name))
+      add(name, '外键', r1.get(name)?.sort().join('，'), r2.get(name)?.sort().join('，'))
+  }
+  return list.sort((x, y) => x.table.localeCompare(y.table))
+}

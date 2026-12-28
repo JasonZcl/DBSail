@@ -1,0 +1,420 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type ReactNode,
+  type CSSProperties,
+  type PointerEvent,
+} from 'react'
+import {
+  Check,
+  ChevronDown,
+  CircleAlert,
+  CircleCheck,
+  CircleHelp,
+  Database,
+  Info,
+  LoaderCircle,
+  X,
+  type LucideIcon,
+} from 'lucide-react'
+import type { Engine } from '../shared/model'
+import { engineNames } from '../shared/model'
+import { dismiss, get, popup, report, respond, set, useApp, type MenuEntry } from './state'
+import sail from '../../assets/sail.svg'
+
+export const cx = (...a: (string | false | null | undefined | 0)[]) => a.filter(Boolean).join(' ')
+export function Logo({ size = 27 }: { size?: number }) {
+  return <img src={sail} alt="" width={size} height={size} draggable={false} />
+}
+type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+  icon?: LucideIcon
+  tone?: 'primary' | 'danger' | 'subtle' | 'ghost' | 'soft'
+  small?: boolean
+  busy?: boolean
+  size?: number
+}
+export function Button({
+  children,
+  icon: Icon,
+  tone,
+  small,
+  busy,
+  size = 16,
+  className,
+  disabled,
+  title,
+  type,
+  ...rest
+}: ButtonProps) {
+  return (
+    <button
+      type={type || 'button'}
+      className={cx('btn', tone, small && 'small', !children && 'icon-btn', className)}
+      title={title}
+      aria-label={!children ? title : undefined}
+      disabled={disabled || busy}
+      {...rest}
+    >
+      {busy ? <LoaderCircle size={size} className="spin" /> : Icon ? <Icon size={size} /> : null}
+      {children}
+    </button>
+  )
+}
+export const IconButton = (p: ButtonProps) => <Button tone="ghost" {...p} />
+export function MenuButton({
+  items,
+  align,
+  ...props
+}: ButtonProps & { items: MenuEntry[]; align?: 'right' | 'left' }) {
+  return (
+    <Button {...props} onClick={(e) => popup(e.currentTarget, items, align)}>
+      {props.children ? (
+        <>
+          {props.children}
+          <ChevronDown size={13} />
+        </>
+      ) : undefined}
+    </Button>
+  )
+}
+export function EngineIcon({ engine, size = 18 }: { engine: Engine; size?: number }) {
+  const color = { mysql: '#0879a9', mariadb: '#287b84', postgres: '#336791', sqlite: '#2294d1' }[engine]
+  return (
+    <span
+      className={'engine ' + engine}
+      title={engineNames[engine]}
+      style={{ color, width: size, height: size }}
+    >
+      {engine === 'sqlite' ? (
+        <svg viewBox="0 0 24 24" fill="none">
+          <path d="M2 3.8A1.8 1.8 0 014 2h12L8 21H4a2 2 0 01-2-2Z" fill="#1576ad" />
+          <path d="M3.7 4.1h10.7l-7 13.2H3.7Z" fill="#78cbf6" />
+          <path d="M8 22C10 12 13 1 22 1c-2 2-3 4-3.2 6L16 8.4l2.4-.4C16 15 12 15 9 20" fill="currentColor" />
+          <path d="M8.8 21C10 13 16 6 20 3" stroke="#073d67" strokeWidth="1.1" />
+        </svg>
+      ) : (
+        <Database size={size} fill={color + '15'} />
+      )}
+    </span>
+  )
+}
+export function Spinner({ text = '加载中…' }: { text?: string }) {
+  return (
+    <div className="center muted">
+      <LoaderCircle size={18} className="spin" /> {text}
+    </div>
+  )
+}
+export function Empty({
+  icon: Icon = Database,
+  title,
+  description,
+  children,
+}: {
+  icon?: LucideIcon
+  title: string
+  description?: string
+  children?: ReactNode
+}) {
+  return (
+    <div className="empty">
+      <Icon size={30} strokeWidth={1.4} />
+      <strong>{title}</strong>
+      {description && <p>{description}</p>}
+      {children}
+    </div>
+  )
+}
+export function Field({
+  label,
+  children,
+  hint,
+  className,
+}: {
+  label: string
+  children: ReactNode
+  hint?: string
+  className?: string
+}) {
+  return (
+    <label className={cx('field', className)}>
+      <span>{label}</span>
+      {children}
+      {hint && <small>{hint}</small>}
+    </label>
+  )
+}
+export function Toggle({
+  label,
+  checked,
+  onChange,
+  disabled,
+  description,
+}: {
+  label: string
+  checked: boolean
+  onChange: (value: boolean) => void
+  disabled?: boolean
+  description?: string
+}) {
+  return (
+    <label className={cx('toggle', disabled && 'disabled')}>
+      <span>
+        {label}
+        {description && <small>{description}</small>}
+      </span>
+      <input
+        type="checkbox"
+        role="switch"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+    </label>
+  )
+}
+export function Modal({
+  title,
+  icon: Icon,
+  width = 510,
+  children,
+  footer,
+  onClose = dismiss,
+  prompt = false,
+  css,
+}: {
+  title: string
+  icon?: LucideIcon
+  width?: number
+  children: ReactNode
+  footer?: ReactNode
+  onClose?: () => void
+  prompt?: boolean
+  css?: string
+}) {
+  const el = useRef<HTMLDivElement>(null)
+  const ref = useRef(onClose)
+  ref.current = onClose
+  const prev = useRef(document.activeElement as HTMLElement | null)
+  useLayoutEffect(() => {
+    const dialog = el.current!
+    if (!dialog.contains(document.activeElement)) dialog.focus()
+    function keyboard(e: KeyboardEvent) {
+      if (get().menu || (!prompt && get().prompt)) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        ref.current()
+      }
+      if (e.key === 'Tab') {
+        const list = Array.from(
+          dialog.querySelectorAll<HTMLElement>(
+            'button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),[tabindex="0"]',
+          ),
+        ).filter((x) => x.offsetParent)
+        if (!list.length) return
+        const first = list[0],
+          last = list.at(-1)!
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+          e.preventDefault()
+          last.focus()
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault()
+          first.focus()
+        }
+      }
+    }
+    window.addEventListener('keydown', keyboard, true)
+    return () => {
+      window.removeEventListener('keydown', keyboard, true)
+      prev.current?.focus?.({ preventScroll: true })
+    }
+  }, [prompt])
+  return (
+    <div
+      className={cx('backdrop', prompt && 'confirm')}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !prompt && !get().menu) onClose()
+      }}
+    >
+      <div
+        className={cx('dialog', css)}
+        style={{ width }}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        ref={el}
+        tabIndex={-1}
+      >
+        <header>
+          {Icon && <Icon size={19} />}
+          <h2>{title}</h2>
+          <IconButton title="关闭" icon={X} onClick={onClose} />
+        </header>
+        <div className="dialog-body">{children}</div>
+        {footer && <footer>{footer}</footer>}
+      </div>
+    </div>
+  )
+}
+function Decision() {
+  const p = useApp((s) => s.prompt)!
+  const [value, setValue] = useState('')
+  const ok = () => respond(p.placeholder ? value : 'yes')
+  return (
+    <Modal
+      title={p.title}
+      icon={p.danger ? CircleAlert : CircleHelp}
+      width={p.code ? 570 : 425}
+      prompt
+      onClose={() => respond()}
+      css={p.danger ? 'danger-dialog' : ''}
+      footer={
+        <>
+          <Button onClick={() => respond()}>取消</Button>
+          <Button autoFocus={!p.danger && !p.placeholder} tone={p.danger ? 'danger' : 'primary'} onClick={ok}>
+            {p.accept || '确定'}
+          </Button>
+        </>
+      }
+    >
+      {p.description && <p className="explain">{p.description}</p>}
+      {p.code && <pre className="preview">{p.code}</pre>}
+      {p.placeholder && (
+        <input
+          type={p.password ? 'password' : 'text'}
+          autoComplete="off"
+          autoFocus
+          placeholder={p.placeholder}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) ok()
+          }}
+        />
+      )}
+    </Modal>
+  )
+}
+function PopupMenu() {
+  const p = useApp((s) => s.menu)!
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = ref.current!,
+      box = el.getBoundingClientRect()
+    el.style.left =
+      Math.max(6, Math.min(innerWidth - box.width - 6, p.x - (p.align === 'right' ? box.width : 0))) + 'px'
+    el.style.top = Math.max(6, Math.min(innerHeight - box.height - 6, p.y)) + 'px'
+    const hide = (e: MouseEvent) => {
+      if (!el.contains(e.target as Node)) set({ menu: undefined })
+    }
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        set({ menu: undefined })
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        const items = Array.from(el.querySelectorAll('button:not(:disabled)')) as HTMLButtonElement[]
+        const index = items.indexOf(document.activeElement as HTMLButtonElement)
+        items[(index + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus()
+      }
+    }
+    document.addEventListener('mousedown', hide, true)
+    window.addEventListener('keydown', key, true)
+    return () => {
+      document.removeEventListener('mousedown', hide, true)
+      window.removeEventListener('keydown', key, true)
+    }
+  }, [p])
+  return (
+    <div ref={ref} role="menu" className="pop-menu">
+      {p.items.map((m, i) => {
+        if (!m) return <hr key={i} />
+        const Icon = m.checked ? Check : m.icon
+        return (
+          <button
+            role="menuitem"
+            key={i}
+            disabled={m.disabled}
+            className={m.danger ? 'danger-text' : ''}
+            onClick={() => {
+              set({ menu: undefined })
+              try {
+                Promise.resolve(m.run?.()).catch(report)
+              } catch (e) {
+                report(e)
+              }
+            }}
+          >
+            {Icon ? <Icon size={15} /> : <span style={{ width: 15 }} />}
+            <span className="grow truncate">{m.text}</span>
+            {m.key && <kbd>{m.key}</kbd>}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+export function Overlays() {
+  const t = useApp((s) => s.toast),
+    p = useApp((s) => s.prompt),
+    m = useApp((s) => s.menu)
+  return (
+    <>
+      {p && <Decision />}
+      {m && <PopupMenu />}
+      {t && (
+        <div key={t.key} className={cx('toast', t.tone)} role="status">
+          {t.tone === 'ok' ? (
+            <CircleCheck size={17} />
+          ) : t.tone === 'error' ? (
+            <CircleAlert size={17} />
+          ) : (
+            <Info size={17} />
+          )}
+          <span>{t.text}</span>
+          <IconButton title="关闭提示" icon={X} small size={14} onClick={() => set({ toast: undefined })} />
+        </div>
+      )}
+    </>
+  )
+}
+export function drag(
+  e: PointerEvent,
+  move: (dx: number, dy: number) => void,
+  done?: () => void,
+  cursor = 'col-resize',
+) {
+  e.preventDefault()
+  e.stopPropagation()
+  const x = e.clientX,
+    y = e.clientY
+  const onMove = (p: globalThis.PointerEvent) => move(p.clientX - x, p.clientY - y)
+  const finish = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', finish)
+    window.removeEventListener('pointercancel', finish)
+    document.body.style.removeProperty('cursor')
+    document.body.classList.remove('dragging')
+    done?.()
+  }
+  document.body.style.cursor = cursor
+  document.body.classList.add('dragging')
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', finish)
+  window.addEventListener('pointercancel', finish)
+}
+export function Elapsed({ start }: { start: number }) {
+  const [, tick] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => tick((t) => t + 1), 100)
+    return () => clearInterval(timer)
+  }, [])
+  return <span>{((Date.now() - start) / 1000).toFixed(1)} s</span>
+}
+export const vars = (o: Record<string, string | number>) => o as CSSProperties

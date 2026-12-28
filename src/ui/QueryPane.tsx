@@ -1,0 +1,553 @@
+import { PlanPane } from './PlanPane'
+import { useEffect, useRef, useState } from 'react'
+import {
+  AlignLeft,
+  ChartColumn,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  CircleAlert,
+  CircleX,
+  Clock3,
+  Copy,
+  Database,
+  Ellipsis,
+  FileCode2,
+  FileOutput,
+  History,
+  KeyRound,
+  ListTree,
+  LockKeyhole,
+  Maximize2,
+  Minimize2,
+  Play,
+  Plug,
+  Save,
+  Search,
+  Square,
+  SquareTerminal,
+  Table2,
+  TableProperties,
+  Timer,
+  Undo2,
+} from 'lucide-react'
+import type { Profile, QueryResult } from '../shared/model'
+import { engineNames, environments } from '../shared/model'
+import { isNumeric } from '../shared/sql'
+import { Button, cx, drag, Elapsed, Empty, EngineIcon, IconButton, MenuButton } from './primitives'
+import { copyText, get, patchTab, popup, prefs, profileBy, set, type ScriptTab, useApp } from './state'
+import { cancel, connect, downloadScript, runQuery, saveScript, switchSource, transaction } from './workbench'
+import { prettyMs } from './api'
+import { formatSql } from './SqlEditor'
+import SqlEditor from './SqlEditor'
+import DataGrid from './DataGrid'
+import { editor } from './editorBridge'
+import { openSearchPanel } from '@codemirror/search'
+
+export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
+  const profiles = useApp((s) => s.profiles),
+    cats = useApp((s) => s.catalogs)
+  const connected = !!cats[p.id]
+  const btn = (
+    <>
+      <EngineIcon engine={p.engine} size={16} />
+      <span className="truncate">{p.name}</span>
+      <i className={cx('dot', connected && 'online')} />
+    </>
+  )
+  const title =
+    engineNames[p.engine] +
+    ' · ' +
+    environments[p.env] +
+    ' / ' +
+    (p.database || '') +
+    (connected ? '' : ' · 未连接')
+  return (
+    <div className="source-picker">
+      {tab ? (
+        <MenuButton
+          title={'选择连接 · ' + title}
+          tone="ghost"
+          items={[
+            ...profiles.map((x) => ({
+              text: x.name,
+              checked: x.id === p.id,
+              icon: Database,
+              key: engineNames[x.engine],
+              run: () => switchSource(tab, x.id),
+            })),
+            null,
+            { text: '新建连接…', icon: Plug, run: () => set({ modal: { kind: 'connection' } }) },
+          ]}
+        >
+          {btn}
+        </MenuButton>
+      ) : (
+        <div className="source-label" title={title}>
+          {btn}
+        </div>
+      )}
+      {p.env === 'prod' && <b className="prod-tag">生产</b>}
+      {p.readOnly && <LockKeyhole size={14} />}
+      {connected && p.engine !== 'sqlite' && (
+        <button
+          className="source-schema truncate"
+          title={'打开其他数据库 · ' + p.database + (p.engine === 'postgres' ? ' / ' + p.schema : '')}
+          onClick={() => set({ modal: { kind: 'sibling', profile: p.id } })}
+        >
+          <span>/</span>
+          {p.database}
+          {p.engine === 'postgres' ? ' / ' + p.schema : ''} <ChevronDown size={12} />
+        </button>
+      )}
+      {connected && p.engine === 'sqlite' && (
+        <span className="source-schema truncate" title={cats[p.id]?.schema}>
+          <span>/</span>
+          {cats[p.id]?.schema}
+        </span>
+      )}
+      {!connected && (
+        <Button tone="soft" small onClick={() => connect(p.id)}>
+          连接
+        </Button>
+      )}
+    </div>
+  )
+}
+export function TxButtons({ p }: { p: Profile }) {
+  const tx = useApp((s) => s.tx[p.id]),
+    failed = useApp((s) => s.catalogs[p.id]?.needsRollback),
+    busy = useApp((s) => !!s.jobs[p.id]),
+    connected = useApp((s) => !!s.catalogs[p.id])
+  if (p.readOnly) return <span className="muted toolbar-caption">只读模式</span>
+  if (!connected) return null
+  if (tx)
+    return (
+      <div className="tx-actions">
+        <span className="warning">
+          <KeyRound size={13} />
+          {failed ? '需回滚' : '事务中'}
+        </span>
+        <Button
+          small
+          tone="soft"
+          disabled={busy || failed}
+          icon={Check}
+          onClick={() => transaction(p.id, 'commit')}
+        >
+          提交事务
+        </Button>
+        <Button small tone="ghost" disabled={busy} icon={Undo2} onClick={() => transaction(p.id, 'rollback')}>
+          回滚
+        </Button>
+      </div>
+    )
+  return (
+    <MenuButton
+      small
+      tone="ghost"
+      className="tx-menu"
+      align="right"
+      title="事务模式"
+      disabled={busy}
+      items={[
+        { text: '自动提交', checked: true },
+        { text: '开启手动事务', icon: KeyRound, run: () => transaction(p.id, 'begin') },
+      ]}
+    >
+      自动提交
+    </MenuButton>
+  )
+}
+function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
+  const job = useApp((s) => s.jobs[p.id]),
+    mode = useApp((s) => s.mode)
+  return (
+    <div className="toolbar sql-toolbar">
+      <div className="run-button">
+        <Button
+          icon={Play}
+          tone="primary"
+          disabled={!!job}
+          title="执行当前语句或选中片段  Ctrl+Enter"
+          onClick={() => runQuery()}
+        >
+          运行
+        </Button>
+        <Button
+          tone="primary"
+          disabled={!!job}
+          icon={ChevronDown}
+          size={13}
+          title="执行选项"
+          onClick={(e) =>
+            popup(e.currentTarget, [
+              { text: '运行当前或选中 SQL', key: 'Ctrl Enter', icon: Play, run: () => runQuery() },
+              { text: '运行全部语句', key: 'Ctrl Shift Enter', icon: FileCode2, run: () => runQuery('all') },
+              { text: '查看执行计划', key: 'Ctrl Alt E', icon: ListTree, run: () => runQuery('explain') },
+            ])
+          }
+        />
+      </div>
+      <IconButton
+        icon={Square}
+        disabled={!job}
+        title="停止执行  Ctrl+Break"
+        className="stop-btn"
+        onClick={() => cancel(p.id)}
+      />
+      <span className="sep" />
+      <Button
+        icon={ListTree}
+        className="adaptive"
+        tone="ghost"
+        title="查看执行计划  Ctrl+Alt+E"
+        disabled={!!job}
+        onClick={() => runQuery('explain')}
+      >
+        <span>解释</span>
+      </Button>
+      <Button
+        icon={AlignLeft}
+        className="adaptive"
+        tone="ghost"
+        title="格式化 SQL  Ctrl+Alt+L"
+        onClick={formatSql}
+      >
+        <span>格式化</span>
+      </Button>
+      <IconButton icon={Save} title="保存到脚本库  Ctrl+S" onClick={() => saveScript(tab)} />
+      <span className="sep" />
+      <SourcePicker p={p} tab={tab} />
+      <span className="grow" />
+      <TxButtons p={p} />
+      <IconButton
+        icon={mode === 'editor' ? Minimize2 : Maximize2}
+        title={mode === 'editor' ? '恢复分栏' : '最大化编辑区'}
+        onClick={() => set({ mode: mode === 'editor' ? 'split' : 'editor' })}
+      />
+      <MenuButton
+        tone="ghost"
+        icon={Ellipsis}
+        title="更多编辑器操作"
+        align="right"
+        items={[
+          { text: '运行所有语句', icon: Play, run: () => runQuery('all') },
+          {
+            text: '查找与替换',
+            icon: Search,
+            key: 'Ctrl F',
+            run: () => editor.current && openSearchPanel(editor.current),
+          },
+          { text: '自动换行', checked: get().prefs.wrap, run: () => prefs({ wrap: !get().prefs.wrap }) },
+          null,
+          { text: '另存为脚本…', icon: Save, run: () => saveScript(tab, true) },
+          { text: '下载 .sql 文件', icon: FileOutput, run: () => downloadScript(tab) },
+          null,
+          { text: '查询历史', icon: History, run: () => set({ pane: 'history', hideSide: false }) },
+          { text: '执行偏好…', icon: Timer, run: () => set({ modal: { kind: 'settings' } }) },
+        ]}
+      />
+    </div>
+  )
+}
+function Logs({ tab }: { tab: ScriptTab }) {
+  return (
+    <div className="logs">
+      {tab.result?.map((r, i) => (
+        <div className={cx('log-entry', !!r.error && 'error', !!r.warningCount && 'has-warning')} key={i}>
+          <div>
+            {r.error ? (
+              <CircleX size={16} />
+            ) : r.warningCount ? (
+              <CircleAlert size={16} />
+            ) : (
+              <CheckCircle2 size={16} />
+            )}
+            <strong>
+              {i + 1}.{' '}
+              {r.error
+                ? '执行失败'
+                : r.fields.length
+                  ? '返回 ' + r.rows.length + ' 行'
+                  : '执行成功，影响 ' + r.affected + ' 行'}
+            </strong>
+            <span>{prettyMs(r.duration)}</span>
+            <span className="grow" />
+            {r.fields.length > 0 && (
+              <Button
+                small
+                tone="ghost"
+                icon={Table2}
+                onClick={() => patchTab(tab.id, { show: 'data', resultIndex: i })}
+              >
+                查看结果
+              </Button>
+            )}
+            <IconButton small title="复制 SQL" icon={Copy} onClick={() => copyText(r.sql)} />
+          </div>
+          {r.error && <p>{r.error}</p>}
+          {!!r.warningCount && (
+            <p className="warning">
+              数据库返回 {r.warningCount} 条警告或提示。请核对写入结果。
+              {i === tab.result!.length - 1 && '可在当前连接立即执行 SHOW WARNINGS 查看详情。'}
+            </p>
+          )}
+          <pre>{r.sql}</pre>
+        </div>
+      ))}
+    </div>
+  )
+}
+function Chart({ grid }: { grid: QueryResult }) {
+  const numeric = grid.fields
+    .map((f, i) => ({ f, i }))
+    .filter(({ f, i }) => isNumeric(f.type) || typeof grid.rows[0]?.[i] === 'number')
+  const [x, setX] = useState(
+    Math.max(
+      0,
+      grid.fields.findIndex((f) => !isNumeric(f.type)),
+    ),
+  )
+  const [y, setY] = useState(numeric.at(-1)?.i ?? 0)
+  const [group, groupBy] = useState<'none' | 'sum' | 'count'>('none')
+  const data: { name: string; v: number }[] = []
+  const map = new Map<string, number>()
+  grid.rows.forEach((row) => {
+    const name = String(row[x] ?? 'NULL'),
+      v = Number(row[y])
+    if (group === 'none') {
+      if (Number.isFinite(v) && data.length < 60) data.push({ name, v })
+    } else map.set(name, (map.get(name) || 0) + (group === 'sum' ? (Number.isFinite(v) ? v : 0) : 1))
+  })
+  if (group !== 'none')
+    data.push(
+      ...[...map.entries()]
+        .map(([name, v]) => ({ name, v }))
+        .sort((a, b) => b.v - a.v)
+        .slice(0, 60),
+    )
+  const max = Math.max(...data.map((d) => Math.abs(d.v)), 1)
+  return (
+    <div className="chart-pane">
+      <div className="chart-options">
+        <label>
+          分类
+          <select aria-label="分类" value={x} onChange={(e) => setX(+e.target.value)}>
+            {grid.fields.map((f, i) => (
+              <option value={i} key={i}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          数值
+          <select
+            aria-label="数值"
+            value={y}
+            disabled={group === 'count'}
+            onChange={(e) => setY(+e.target.value)}
+          >
+            {numeric.map(({ f, i }) => (
+              <option key={i} value={i}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          汇总
+          <select aria-label="汇总" value={group} onChange={(e) => groupBy(e.target.value as typeof group)}>
+            <option value="none">原始值</option>
+            <option value="sum">按分类求和</option>
+            <option value="count">按分类计数</option>
+          </select>
+        </label>
+        <span className="muted">最多显示 60 项</span>
+      </div>
+      {data.length ? (
+        <div className="bars">
+          {data.map((d, i) => (
+            <div className="bar" key={i}>
+              <span className="truncate" title={d.name}>
+                {d.name}
+              </span>
+              <span>
+                <i
+                  style={{
+                    width: (Math.abs(d.v) / max) * 100 + '%',
+                    background: d.v < 0 ? 'var(--red)' : undefined,
+                  }}
+                />
+              </span>
+              <b>{d.v.toLocaleString('zh-CN', { maximumFractionDigits: 4 })}</b>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <Empty icon={ChartColumn} title="没有数值列" description="选择按分类计数，或运行含数值列的查询。" />
+      )}
+    </div>
+  )
+}
+function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
+  const mode = useApp((s) => s.mode),
+    job = useApp((s) => s.jobs[p.id])
+  const data = tab.result?.[tab.resultIndex]
+  const running = job?.tab === tab.id
+  const warnings = tab.result?.reduce((n, r) => n + (r.warningCount ?? 0), 0) ?? 0
+  const grids = tab.result?.filter((r) => r.fields.length) ?? []
+  const sqlTable = data?.sql.match(/\bFROM\s+["`]?([\p{L}\w$]+)/iu)?.[1] || 'query_result'
+  return (
+    <div className="results">
+      <div className="result-tabs">
+        <div className="result-nav">
+          {data?.explained && (
+            <button
+              className={cx(tab.show === 'plan' && 'active')}
+              onClick={() => patchTab(tab.id, { show: 'plan' })}
+            >
+              <ListTree size={15} />
+              执行计划
+            </button>
+          )}
+          {(grids.length ? tab.result! : [undefined]).map((r, i) => {
+            if (r && !r.fields.length) return null
+            return (
+              <button
+                key={i}
+                className={cx(tab.show === 'data' && (!r || tab.resultIndex === i) && 'active')}
+                onClick={() => patchTab(tab.id, { show: 'data', resultIndex: i })}
+              >
+                <Table2 size={15} />
+                {grids.length > 1 ? '结果 ' + (i + 1) : '结果集'}
+                {r && (
+                  <b>
+                    {r.rows.length}
+                    {r.more ? '+' : ''}
+                  </b>
+                )}
+              </button>
+            )
+          })}
+          <button
+            className={cx(tab.show === 'chart' && 'active')}
+            disabled={!grids.length}
+            onClick={() =>
+              patchTab(tab.id, {
+                show: 'chart',
+                resultIndex: data?.fields.length
+                  ? tab.resultIndex
+                  : tab.result!.findIndex((r) => r.fields.length > 0),
+              })
+            }
+          >
+            <ChartColumn size={15} />
+            图表
+          </button>
+          <button
+            className={cx(tab.show === 'log' && 'active')}
+            onClick={() => patchTab(tab.id, { show: 'log' })}
+          >
+            <SquareTerminal size={15} />
+            执行日志{tab.result?.some((r) => r.error) && <i className="dot fail" />}
+            {warnings > 0 && (
+              <span className="warning" title="数据库警告或提示">
+                <CircleAlert size={13} /> {warnings}
+              </span>
+            )}
+          </button>
+        </div>
+        <span className="grow" />
+        {running ? (
+          <span className="run-stat">
+            <Timer size={14} />
+            {job.action} <Elapsed start={job.start} />
+          </span>
+        ) : (
+          data && (
+            <span className="run-stat">
+              {data.error ? (
+                <CircleAlert size={14} className="danger-text" />
+              ) : data.warningCount ? (
+                <CircleAlert size={14} className="warning" />
+              ) : (
+                <CheckCircle2 size={14} className="green" />
+              )}
+              {data.error ? '执行失败' : data.warningCount ? '执行有警告' : '执行成功'}
+              <i /> <Clock3 size={13} />
+              {prettyMs(data.duration)}
+            </span>
+          )
+        )}
+        <IconButton
+          small
+          icon={mode === 'result' ? Minimize2 : Maximize2}
+          title={mode === 'result' ? '恢复分栏' : '最大化结果集'}
+          onClick={() => set({ mode: mode === 'result' ? 'split' : 'result' })}
+        />
+      </div>
+      {!data ? (
+        <Empty
+          title={running ? '正在执行查询…' : '运行 SQL 查看结果'}
+          icon={TableProperties}
+          description={running ? '' : 'Ctrl + Enter 执行当前语句，Ctrl + Shift + Enter 执行全部'}
+        />
+      ) : tab.show === 'log' || !data.fields.length ? (
+        <Logs tab={tab} />
+      ) : tab.show === 'plan' && data.explained ? (
+        <PlanPane key={tab.time} grid={data} engine={p.engine} profile={p.id} />
+      ) : tab.show === 'chart' ? (
+        <Chart grid={data} key={tab.time + '-' + tab.resultIndex} />
+      ) : (
+        <DataGrid key={tab.time + '-' + tab.resultIndex} grid={data} profile={tab.profile} name={sqlTable} />
+      )}
+      {running && <div className="loading-line" />}
+    </div>
+  )
+}
+export function QueryPane({ tab }: { tab: ScriptTab }) {
+  const p = profileBy(tab.profile)!
+  const mode = useApp((s) => s.mode),
+    split = useApp((s) => s.prefs.split)
+  const area = useRef<HTMLDivElement>(null)
+  const [ratio, setRatio] = useState(split)
+  useEffect(() => setRatio(split), [split])
+  return (
+    <div className="query-pane">
+      {mode !== 'result' && <Toolbar tab={tab} p={p} />}
+      <div className={'split-area ' + mode} ref={area}>
+        <div
+          className="editor-wrap"
+          style={{ height: mode === 'editor' ? '100%' : mode === 'result' ? 0 : ratio + '%' }}
+        >
+          <SqlEditor tab={tab} />
+        </div>
+        {mode === 'split' && (
+          <div
+            className="horizontal-splitter"
+            title="拖动调整区域高度，双击还原"
+            onDoubleClick={() => prefs({ split: 42 })}
+            onPointerDown={(e) => {
+              const h = area.current?.clientHeight || 650
+              let value = ratio
+              drag(
+                e,
+                (_, y) => {
+                  value = Math.max(18, Math.min(78, ratio + (y * 100) / h))
+                  setRatio(value)
+                },
+                () => prefs({ split: value }),
+                'row-resize',
+              )
+            }}
+          >
+            <i />
+          </div>
+        )}
+        {mode !== 'editor' && <Results tab={tab} p={p} />}
+      </div>
+    </div>
+  )
+}

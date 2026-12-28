@@ -1,0 +1,761 @@
+import { randomUUID, createHash } from 'node:crypto'
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
+import { join, isAbsolute, basename } from 'node:path'
+import {
+  blankProfile,
+  DEMO_ID,
+  VERSION,
+  type Profile,
+  type Credentials,
+  type Info,
+  type Method,
+  type ResponsePacket,
+  type Params,
+  type QueryReply,
+  type HistoryEntry,
+  type Catalog,
+  type Table,
+  type MatchSummary,
+} from '../shared/model'
+import { matchPlan } from '../shared/match'
+import { dumps, dumpIssue } from '../shared/backup'
+import { runNativeDump, validateClient, clientName, type ChooseDump } from './nativeDump'
+import { FileStore, MAX_FILE_BYTES, restoreCopy, writeExport, type SavePath } from './files'
+import { BulkJobs, ensureRunning, readBatches } from './bulk'
+import { AppError, Bridge, type Spawn } from './bridge'
+import { Store, type Saved, type Vault } from './store'
+import { validate } from './validation'
+import { WebTransactions, type PageTransactions } from './webTransactions'
+import { seedDemo } from './demo'
+
+export interface Options {
+  mode: Info['mode']
+  user: string
+  root: string
+  shared: string
+  vault?: Vault
+  spawn: Spawn
+  allowedHosts?: string[]
+  saveFile?: SavePath
+  chooseDump?: ChooseDump
+}
+
+export class Service {
+  private bulk = new BulkJobs()
+  private files: FileStore
+  private sessions = new Map<string, Bridge>()
+  private transactions = new WebTransactions()
+  private workers = new Set<Bridge>()
+  private dumping = new Map<string, { abort: AbortController; done: Promise<unknown> }>()
+  private configuring = new Set<string>()
+  private assertOpen() {
+    if (this.disposed) throw new Error('工作区已经关闭')
+  }
+  private createWorker(engine: Profile['engine'], onClose: () => void) {
+    this.assertOpen()
+    const bridge = new Bridge(this.opts.spawn, engine, onClose)
+    this.workers.add(bridge)
+    void bridge.exited.then(() => this.workers.delete(bridge))
+    return bridge
+  }
+  private passwords = new Map<string, string>()
+  private sshSecrets = new Map<string, string>()
+  private pending = new Set<Bridge>()
+  private store: Store
+  private demo: Profile
+  private opts: Options
+  private sqliteRoot: string
+  private disposed = false
+  private restoring = false
+  constructor(opts: Options) {
+    this.opts = opts
+    this.store = new Store(opts.root, opts.shared, opts.user)
+    this.files = new FileStore(opts.root, opts.saveFile)
+    this.sqliteRoot = join(opts.root, 'databases')
+    mkdirSync(this.sqliteRoot, { recursive: true, mode: 0o700 })
+    this.demo = {
+      ...blankProfile('sqlite'),
+      id: DEMO_ID,
+      name: 'Sail Demo',
+      demo: true,
+      env: 'local',
+      file: join(opts.root, 'sail-demo.db'),
+      database: 'sail-demo',
+      user: '',
+      color: '#0ca681',
+    }
+    seedDemo(this.demo.file)
+  }
+  private public(p: Profile, secret?: string) {
+    return {
+      ...p,
+      file: this.opts.mode === 'desktop' ? p.file : basename(p.file),
+      remembered: !!secret,
+      hasPassword: !!secret || this.passwords.has(p.id),
+    }
+  }
+  private saved(id: string): Saved {
+    if (id === DEMO_ID) return { profile: this.demo }
+    const record = this.store.profiles.find((x) => x.profile.id === id)
+    if (!record) throw new AppError('找不到这个连接，请刷新连接列表')
+    return record
+  }
+  private init(): Info {
+    const { mode, user, vault, root } = this.opts
+    return {
+      mode,
+      user,
+      canSavePassword: vault?.available() ?? false,
+      version: VERSION,
+      namespace: createHash('sha256').update(root).digest('hex').slice(0, 12),
+      profiles: [this.public(this.demo), ...this.store.profiles.map((x) => this.public(x.profile, x.secret))],
+    }
+  }
+  private sameTunnel(a: Profile, b: Profile) {
+    return (
+      a.ssh?.host === b.ssh?.host &&
+      a.ssh?.port === b.ssh?.port &&
+      a.ssh?.user === b.ssh?.user &&
+      a.ssh?.fingerprint === b.ssh?.fingerprint &&
+      a.ssh?.auth === b.ssh?.auth &&
+      a.ssh?.keyFile === b.ssh?.keyFile
+    )
+  }
+  private sshCredential(p: Profile, value?: string) {
+    if (!p.ssh || p.ssh.auth === 'agent') return
+    if (value !== undefined) return value
+    if (p.id && this.sameTunnel(this.saved(p.id).profile, p)) return this.sshSecrets.get(p.id)
+  }
+  private checkHost(p: Profile) {
+    if (p.ssh) {
+      const ssh = p.ssh
+      if (this.opts.mode !== 'desktop') throw new Error('仅桌面版支持 SSH 隧道。')
+      if (!ssh.host || /[\/\\\s\0]/.test(ssh.host) || !ssh.port || !ssh.user.trim())
+        throw new Error('请填写 SSH 地址、端口和用户名。')
+      if (!/^SHA256:[a-zA-Z0-9+/]{43}$/.test(ssh.fingerprint))
+        throw new Error('请填写经核对的 SSH 主机指纹，格式为 SHA256 加冒号和 43 位 Base64。')
+      if (ssh.auth === 'key' && (!ssh.keyFile || !isAbsolute(ssh.keyFile)))
+        throw new Error('请选择 SSH 私钥文件。')
+    }
+    if (!p.host || /[\/\\\s\0]/.test(p.host) || !p.port || !p.user.trim())
+      throw new Error('请填写主机、端口和用户名')
+    if (this.opts.mode === 'team' && !this.opts.allowedHosts?.includes(p.host + ':' + p.port))
+      throw new Error('此数据库地址不在团队服务器的允许列表内')
+    if (p.serverKey && !/^-----BEGIN (RSA )?PUBLIC KEY-----/.test(p.serverKey))
+      throw new Error('请填写 PEM 格式的服务器公钥')
+    if (p.ca && !p.ca.startsWith('-----BEGIN CERTIFICATE-----')) throw new Error('请填写 PEM 格式的 CA 证书')
+  }
+  private sqlitePath(file: string) {
+    if (this.opts.mode === 'desktop') {
+      if (!isAbsolute(file)) throw new Error('请指定 SQLite 文件的完整路径')
+    } else {
+      if (!/^[\p{L}\p{N} _.-]+\.(?:db|sqlite|sqlite3|db3)$/iu.test(file) || /^[. ]/.test(file))
+        throw new Error('浏览器版请填写工作区内的文件名，例如 project.db')
+      file = join(this.sqliteRoot, file)
+      if (
+        existsSync(file) &&
+        (lstatSync(file).isSymbolicLink() || !realpathSync(file).startsWith(realpathSync(this.sqliteRoot)))
+      )
+        throw new Error('不能连接外部文件')
+    }
+    return file
+  }
+  private sqliteFile(file: string, create: boolean) {
+    file = this.sqlitePath(file)
+    if (create) {
+      try {
+        closeSync(openSync(file, 'wx', 0o600))
+      } catch {
+        throw new Error('无法创建文件，请确认路径可写，且同名文件不存在。')
+      }
+    }
+    if (!existsSync(file) || !lstatSync(file).isFile())
+      throw new Error('找不到数据库文件，请选择已有文件或新建数据库')
+    if (realpathSync(file) === realpathSync(this.demo.file)) throw new Error('请直接使用内置的示例连接')
+    return file
+  }
+  private normalize(input: Credentials, test = false) {
+    const p = { ...input.profile }
+    if (p.id === DEMO_ID) throw new Error('示例连接不能更改')
+    if (p.id) this.saved(p.id)
+    p.host = p.host.trim()
+    p.database = p.database.trim()
+    p.schema = p.schema.trim()
+    if (p.engine === 'sqlite') {
+      if (p.ssh) throw new Error('SQLite 不支持 SSH 隧道。')
+      if (input.create && p.readOnly) throw new Error('无法以只读方式新建数据库')
+      if (!p.file.trim()) throw new Error('请选择数据库文件')
+      p.file = this.sqliteFile(p.file.trim(), !!input.create && !test)
+      p.database = basename(p.file)
+      p.host = ''
+      p.user = ''
+      p.schema = 'main'
+      p.tls = false
+      p.ca = ''
+      p.serverKey = ''
+    } else {
+      this.checkHost(p)
+      p.file = ''
+      if (p.engine === 'postgres') {
+        p.database ||= 'postgres'
+        if (!test) p.schema ||= 'public'
+      } else if (!test && !p.database) throw new Error('请填写要连接的数据库名，或使用测试连接获取数据库列表')
+    }
+    p.name = p.name.trim() || p.database || p.host
+    return p
+  }
+  private async password(p: Profile, provided?: string) {
+    if (p.engine === 'sqlite') return ''
+    if (provided !== undefined) return provided
+    if (!p.id) return ''
+    const saved = this.saved(p.id)
+    const orig = saved.profile
+    // A stored password must never follow an edited destination.
+    if (
+      !this.sameTunnel(orig, p) ||
+      orig.engine !== p.engine ||
+      orig.host !== p.host ||
+      orig.user !== p.user ||
+      orig.port !== p.port ||
+      orig.tls !== p.tls ||
+      orig.ca !== p.ca ||
+      orig.serverKey !== p.serverKey
+    )
+      return ''
+    if (this.passwords.has(p.id)) return this.passwords.get(p.id)!
+    if (saved.secret && this.opts.vault?.available()) {
+      try {
+        return await this.opts.vault.decrypt(saved.secret)
+      } catch {
+        throw new AppError('无法解密已保存的密码，请重新输入', 'PASSWORD')
+      }
+    }
+    return ''
+  }
+  private async sibling(args: Params<'sibling'>) {
+    const current = this.saved(args.id).profile
+    if (current.engine === 'sqlite') throw new Error('本地文件请使用新建连接。')
+    this.get(args.id)
+    if (this.sessions.size >= 16) throw new Error('最多同时打开 16 个连接，请先断开不用的连接')
+    const schema = current.engine === 'postgres' ? args.schema : ''
+    if (current.engine === 'postgres' && !schema) throw new Error('请选择目标架构。')
+    if (args.database === current.database && (current.engine !== 'postgres' || schema === current.schema))
+      throw new Error('所选目标就是当前连接。')
+    // Derive every endpoint, access, and trust setting from the stored
+    // profile. The client may only select a different database or schema.
+    const profile = { ...current, id: '', name: args.name, database: args.database, schema }
+    const input = {
+      profile,
+      password: await this.password(current),
+      sshSecret: this.sshCredential(current),
+      remember: args.remember,
+    }
+    await this.test(input)
+    this.assertOpen()
+    this.get(args.id)
+    return this.save(input)
+  }
+  private async save(input: Credentials) {
+    if (input.profile.id && this.sessions.get(input.profile.id)?.busy) throw new Error('该连接正在运行查询')
+    const p = this.normalize(input)
+    const sshSecret = this.sshCredential(p, input.sshSecret)
+    const pwd = await this.password(p, input.password)
+    p.id ||= randomUUID()
+    let secret: string | undefined
+    if (pwd && input.remember && this.opts.vault?.available()) secret = await this.opts.vault.encrypt(pwd)
+    this.assertOpen()
+    const entries = this.store.profiles
+    const index = entries.findIndex((x) => x.profile.id === p.id)
+    if (index >= 0) entries[index] = { profile: p, secret }
+    else entries.push({ profile: p, secret })
+    this.store.put(entries)
+    this.sessions.get(p.id)?.close()
+    this.passwords.delete(p.id)
+    this.sshSecrets.delete(p.id)
+    if (sshSecret !== undefined) this.sshSecrets.set(p.id, sshSecret)
+    if (pwd && !secret) this.passwords.set(p.id, pwd)
+    return this.public(p, secret)
+  }
+  private async test(args: Credentials) {
+    if (this.pending.size >= 3) throw new Error('请等待其他连接测试完成')
+    const profile = this.normalize(args, true)
+    const password = await this.password(profile, args.password)
+    if (this.pending.size >= 3) throw new Error('请等待其他连接测试完成')
+    let worker: Bridge
+    worker = this.createWorker(profile.engine, () => this.pending.delete(worker))
+    this.pending.add(worker)
+    try {
+      return await worker.request(
+        'test',
+        {},
+        { profile, password, sshSecret: this.sshCredential(profile, args.sshSecret) },
+        profile.ssh ? 35000 : 20000,
+      )
+    } finally {
+      worker.close()
+    }
+  }
+  private async connect(id: string, password?: string, secret?: string) {
+    const p = this.saved(id).profile
+    if (p.engine !== 'sqlite') this.checkHost(p)
+    const existing = this.sessions.get(id)
+    if (existing && password === undefined && secret === undefined)
+      return existing.request<Catalog>('catalog', {})
+    if (existing?.busy) throw new Error('该连接正在使用中')
+    if (existing) existing.close()
+    const sshSecret = this.sshCredential(p, secret)
+    if (p.ssh?.auth === 'password' && !sshSecret) throw new AppError('请输入 SSH 密码', 'SSH_PASSWORD')
+    const pw = await this.password(p, password)
+    if (this.sessions.size >= 16) throw new Error('最多同时打开 16 个连接，请先断开不用的连接')
+    const bridge: Bridge = this.createWorker(p.engine, () => {
+      if (this.sessions.get(id) === bridge) {
+        this.sessions.delete(id)
+        this.transactions.clear(id)
+      }
+    })
+    this.sessions.set(id, bridge)
+    try {
+      const data = await bridge.request<Catalog>(
+        'connect',
+        {},
+        { profile: p, password: pw, sshSecret },
+        p.ssh ? 45000 : 30000,
+      )
+      this.assertOpen()
+      if (sshSecret !== undefined) this.sshSecrets.set(id, sshSecret)
+      if (password !== undefined) this.passwords.set(id, password)
+      return data
+    } catch (err) {
+      bridge.close()
+      if (p.ssh && (err as Error).message.startsWith('SSH')) {
+        if (p.ssh.auth !== 'agent' && /身份验证失败|私钥解析失败/.test((err as Error).message))
+          throw new AppError((err as Error).message, 'SSH_PASSWORD')
+        throw err
+      }
+      if (/password|access denied|认证失败|口令|密码/.test((err as Error).message.toLowerCase()))
+        throw new AppError('数据库身份验证失败，请输入密码或检查用户名', 'PASSWORD')
+      throw err
+    }
+  }
+  private get(id: string) {
+    const bridge = this.sessions.get(id)
+    if (!bridge) throw new AppError('连接已断开，请重新连接', 'DISCONNECTED')
+    return bridge
+  }
+  private async execute(args: Params<'execute'>) {
+    const profile = this.saved(args.id).profile
+    const data = await this.get(args.id).request<QueryReply>(
+      'execute',
+      args,
+      undefined,
+      (args.timeout || 60) * 1000,
+    )
+    if (args.history !== false) {
+      const list: HistoryEntry[] = data.results.map((r) => ({
+        id: randomUUID(),
+        profile: profile.id,
+        name: profile.name,
+        time: Date.now(),
+        sql: r.sql,
+        error: r.error && args.parameters?.length ? '参数化语句执行失败' : r.error,
+        duration: r.duration,
+        count: r.fields.length ? r.rows.length : r.affected,
+      }))
+      // A history failure must not cause a successful SQL write to be retried.
+      try {
+        this.store.record(list.reverse())
+      } catch {
+        /* Non-critical cache. */
+      }
+    }
+    return data
+  }
+  takeDownload(token: string) {
+    return this.files.take(token)
+  }
+  private async exportTable(args: Params<'exportTable'>) {
+    const db = this.get(args.id)
+    const engine = this.saved(args.id).profile.engine
+    if (db.busy) throw new Error('请等待当前操作完成')
+    return this.bulk.run([args.id], 'export', args.expected, (task) =>
+      this.files.create(args.name, args.format, task, (path) =>
+        writeExport(
+          path,
+          args,
+          engine,
+          task,
+          readBatches(db, task, args.source.table, args.columns, args.source),
+        ),
+      ),
+    )
+  }
+  async restoreUpload(raw: unknown, upload: AsyncIterable<Buffer>): Promise<ResponsePacket> {
+    try {
+      if (this.opts.mode === 'desktop' || this.disposed) throw new Error('当前工作区无法上传文件。')
+      const data = validate('restore', raw) as Params<'restore'>
+      if (data.source !== undefined) throw new Error('请上传本地备份文件。')
+      return { ok: true, data: await this.restore(data, upload) }
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : '无法恢复备份' }
+    }
+  }
+  private async restore(args: Params<'restore'>, upload?: AsyncIterable<Buffer>) {
+    if (args.profile.ssh) throw new Error('SQLite 不支持 SSH 隧道。')
+    if (this.restoring) throw new Error('正在恢复数据库，请稍候')
+    const input =
+      upload ??
+      (this.opts.mode === 'desktop' && args.source && isAbsolute(args.source) ? args.source : undefined)
+    if (!input) throw new Error('请选择本机 SQLite 备份文件。')
+    const file = args.profile.file.trim()
+    const dest = this.sqlitePath(file)
+    this.restoring = true
+    try {
+      await restoreCopy(input, dest, async (source, path) => {
+        if (this.disposed) throw new Error('工作区已经关闭')
+        let worker: Bridge
+        worker = this.createWorker('sqlite', () => this.pending.delete(worker))
+        this.pending.add(worker)
+        try {
+          await worker.request(
+            'restore',
+            { path, maxBytes: MAX_FILE_BYTES },
+            {
+              profile: { ...blankProfile('sqlite'), file: source, readOnly: true },
+              password: '',
+            },
+            3600000,
+          )
+        } finally {
+          worker.close()
+          await worker.exited
+        }
+        if (this.disposed) throw new Error('工作区已经关闭')
+      })
+      return await this.save({ profile: { ...args.profile, file } })
+    } finally {
+      this.restoring = false
+    }
+  }
+  private async nativeBackup(p: Profile, db: Bridge, stamp: string) {
+    const choose = this.opts.chooseDump
+    if (p.engine === 'sqlite' || this.opts.mode !== 'desktop' || !choose || !this.opts.saveFile)
+      throw new Error('此类数据库备份仅支持桌面版。')
+    const problem = dumpIssue(p)
+    if (problem) throw new Error(problem)
+    const spec = dumps[p.engine]
+    const abort = new AbortController()
+    const done = this.bulk.run([p.id], 'dump', undefined, async (task) => {
+      await db.request('checkDump', {})
+      this.assertOpen()
+      ensureRunning(task)
+      const selected = await choose(clientName(spec.tool))
+      if (!selected) return null
+      await validateClient(spec.tool, selected)
+      this.assertOpen()
+      ensureRunning(task)
+      let warned = false
+      const result = await this.files.create(p.database + '_' + stamp + 'Z', spec.ext, task, async (path) => {
+        const password = await this.password(p)
+        this.assertOpen()
+        warned = await runNativeDump(p, password, selected, path, task, abort.signal)
+        return undefined
+      })
+      if (warned && result) result.notice = '备份工具返回了提示，请在隔离库中还原核对后再使用备份。'
+      return result
+    })
+    this.dumping.set(p.id, { abort, done })
+    try {
+      return await done
+    } finally {
+      this.dumping.delete(p.id)
+    }
+  }
+  private async backup(id: string) {
+    const db = this.get(id)
+    const profile = this.saved(id).profile
+    if (db.busy) throw new Error('请等待当前操作完成')
+    const stamp = new Date().toISOString().slice(0, 19).replaceAll(':', '-').replace('T', '_')
+    if (profile.engine !== 'sqlite') return this.nativeBackup(profile, db, stamp)
+    return this.bulk.run([id], 'backup', undefined, (task) =>
+      this.files.create(profile.name + '_' + stamp + 'Z', 'db', task, async (path) => {
+        await db.request('backup', { path, maxBytes: MAX_FILE_BYTES }, undefined, 3600000, {
+          report: (done, total) => {
+            task.done = done
+            task.total = total
+            if (task.phase !== 'cancelling' && total > 0 && done === total) task.phase = 'finishing'
+          },
+        })
+        return undefined
+      }),
+    )
+  }
+  private async compareRows(args: Params<'compareRows'>) {
+    const { source, table, target, destination } = args
+    if (source === target && table === destination) throw new Error('请选择两张不同的表')
+    const from = this.get(source),
+      to = this.get(target)
+    if (from.busy || to.busy) throw new Error('请先等待所选连接完成当前操作')
+    if (this.pending.size >= 3) throw new Error('比对任务较多，请稍后重试')
+    return this.bulk.run([source, target], 'compare', undefined, async (task) => {
+      const left = await from.request<Table>('describe', { table })
+      const right = await to.request<Table>('describe', { table: destination })
+      const plan = matchPlan(left, right)
+      const readers = [
+        readBatches(from, task, table, plan.fields),
+        readBatches(to, task, destination, plan.columns),
+      ]
+      let i = 0
+      const pull = async (done: number) => {
+        task.done = done
+        ensureRunning(task)
+        if (i >= readers.length) return []
+        const part = await readers[i].next()
+        if (part.done) {
+          i++
+          return []
+        }
+        return part.value
+      }
+      let worker: Bridge
+      worker = this.createWorker('sqlite', () => this.pending.delete(worker))
+      this.pending.add(worker)
+      try {
+        const summary = await worker.request<MatchSummary>(
+          'compareRows',
+          { left, right },
+          { profile: blankProfile('sqlite'), password: '' },
+          3600000,
+          { pull },
+        )
+        ensureRunning(task)
+        task.phase = 'finishing'
+        return summary
+      } finally {
+        worker.close()
+        await Promise.all(readers.map((reader) => reader.return(undefined)))
+      }
+    })
+  }
+  private async transfer(args: Params<'transfer'>) {
+    const from = this.saved(args.source).profile,
+      to = this.saved(args.target).profile
+    const sameDb =
+      from.engine === 'sqlite'
+        ? to.engine === 'sqlite' && realpathSync(from.file) === realpathSync(to.file)
+        : from.ssh?.host === to.ssh?.host &&
+          from.ssh?.port === to.ssh?.port &&
+          from.host === to.host &&
+          from.port === to.port &&
+          from.database === to.database &&
+          from.schema === to.schema
+    if (sameDb && args.table === args.destination) throw new Error('源表和目标表不能相同')
+    const source = this.get(args.source),
+      dest = this.get(args.target)
+    if (source.busy || dest.busy) throw new Error('请等待所选连接上的操作完成')
+    return this.bulk.run([args.source, args.target], 'transfer', args.expected, async (task) => {
+      const stream =
+        source === dest
+          ? undefined
+          : readBatches(
+              source,
+              task,
+              args.table,
+              args.mapping.map((p) => p.from),
+              args.sourceView,
+            )
+      const pull = async (done: number) => {
+        task.done = done
+        ensureRunning(task)
+        const chunk = await stream?.next()
+        ensureRunning(task)
+        if (!chunk || chunk.done) {
+          task.phase = 'finishing'
+          return []
+        }
+        if (done + chunk.value.length > args.limit) throw new Error('来源行数超过传输上限')
+        return chunk.value
+      }
+      try {
+        return await dest.request<number>('receive', args, undefined, 3600000, { pull })
+      } finally {
+        await stream?.return(undefined)
+      }
+    })
+  }
+  closePage(page: PageTransactions) {
+    const owned = this.transactions.ownedIfShared(page)
+    if (!owned) return
+    return Promise.all(
+      owned.map((id) => {
+        const session = this.sessions.get(id)
+        session?.close()
+        return session?.exited
+      }),
+    )
+  }
+  async request(method: Method, payload?: unknown, page?: PageTransactions): Promise<ResponsePacket> {
+    try {
+      this.assertOpen()
+      const args = validate(method, payload)
+      const a = args as {
+        id?: string
+        profile?: Profile
+        source?: string
+        target?: string
+        action?: string
+        resume?: string
+        password?: string
+        sshSecret?: string
+      }
+      const id = method === 'save' ? a.profile?.id : method === 'resetDemo' ? DEMO_ID : a?.id
+      const usesPair = method === 'transfer' || method === 'compareRows'
+      const web = this.opts.mode !== 'desktop'
+      if (web && method !== 'deleteScript' && method !== 'saveScript') {
+        const reconnect = method === 'connect' && a.password === undefined && a.sshSecret === undefined
+        for (const key of usesPair ? [a.source, a.target] : [id]) {
+          if (!key) continue
+          const rejected = this.transactions.check(key, page, reconnect, a?.resume)
+          if (rejected) return rejected
+        }
+      }
+      const configuring = (key?: string) => key && this.configuring.has(key)
+      if (
+        method !== 'cancel' &&
+        method !== 'progress' &&
+        (configuring(id) || (usesPair && (configuring(a.source) || configuring(a.target))))
+      )
+        throw new Error('正在连接或保存配置，请稍候')
+      // A concurrent window must not replace the session while credentials
+      // are loading, a transaction is changing state or a page is resuming it.
+      const reserve =
+        id &&
+        (method === 'connect' ||
+          method === 'resetDemo' ||
+          method === 'save' ||
+          method === 'sibling' ||
+          method === 'transaction')
+      const beginning = web && id && method === 'transaction' && a.action === 'begin'
+      // Register the claim before BEGIN so logout from another page
+      // cannot close the connection between BEGIN and its reply.
+      if (beginning) this.transactions.claim(id, page)
+      if (reserve) this.configuring.add(id)
+      try {
+        const data = await this.route(method, args)
+        if (
+          web &&
+          id &&
+          ['connect', 'transaction', 'disconnect', 'resetDemo', 'save', 'remove'].includes(method)
+        ) {
+          if (method === 'transaction' && data === false) this.transactions.clear(id)
+          else if (
+            method === 'connect' &&
+            a.resume &&
+            (data as Catalog).transaction &&
+            this.sessions.has(id)
+          ) {
+            this.transactions.claim(id, page, true)
+          }
+          return { ok: true, data, ...this.transactions.state(id) }
+        }
+        return { ok: true, data }
+      } catch (error) {
+        if (beginning) this.transactions.clear(id)
+        throw error
+      } finally {
+        if (reserve) this.configuring.delete(id)
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : '请求未完成',
+        code: (error as AppError)?.code,
+      }
+    }
+  }
+  private async route(method: Method, a: any): Promise<unknown> {
+    if (method === 'progress') return this.bulk.status(a.id)
+    if (method === 'cancel' && this.bulk.cancel(a.id, a.taskId)) {
+      const info = this.bulk.status(a.id)
+      if (info?.kind === 'backup' && info.phase === 'cancelling') this.sessions.get(a.id)?.stopBackup()
+      if (info?.kind === 'dump' && info.phase === 'cancelling') this.dumping.get(a.id)?.abort.abort()
+      return
+    }
+    const reservedId = method === 'save' ? a.profile.id : method === 'resetDemo' ? DEMO_ID : a?.id
+    if (reservedId && this.bulk.busy(reservedId))
+      throw new Error('此连接正在处理数据，请稍候或先停止数据任务')
+    switch (method) {
+      case 'init':
+        return this.init()
+      case 'save':
+        return this.save(a)
+      case 'sibling':
+        return this.sibling(a)
+      case 'test':
+        return this.test(a)
+      case 'remove':
+        if (a.id === DEMO_ID) throw new Error('示例连接不能删除')
+        this.sessions.get(a.id)?.close()
+        this.passwords.delete(a.id)
+        this.sshSecrets.delete(a.id)
+        this.store.put(this.store.profiles.filter((x) => x.profile.id !== a.id))
+        return
+      case 'connect':
+        return this.connect(a.id, a.password, a.sshSecret)
+      case 'disconnect':
+        return this.sessions.get(a.id)?.close()
+      case 'resetDemo':
+        if (this.sessions.get(DEMO_ID)?.busy) throw new Error('示例库正在运行查询')
+        const current = this.sessions.get(DEMO_ID)
+        current?.close()
+        await current?.exited
+        this.assertOpen()
+        seedDemo(this.demo.file, true)
+        return this.connect(DEMO_ID)
+      case 'execute':
+        return this.execute(a)
+      case 'cancel':
+        return this.sessions.get(a.id)?.cancel()
+      case 'restore':
+        return this.restore(a)
+      case 'backup':
+        return this.backup(a.id)
+      case 'exportTable':
+        return this.exportTable(a)
+      case 'compareRows':
+        return this.compareRows(a)
+      case 'transfer':
+        return this.transfer(a)
+      case 'library':
+        return this.store.library()
+      case 'saveScript':
+        return this.store.saveScript(a)
+      case 'deleteScript':
+        return this.store.deleteScript(a)
+      case 'history':
+        return this.store.history()
+      case 'clearHistory':
+        return this.store.clearHistory()
+      case 'apply':
+      case 'import':
+      case 'catalog':
+      case 'ddl':
+      case 'transaction':
+      case 'browse':
+        return this.get(a.id).request(method, a, undefined, method === 'import' ? 180000 : 60000)
+      default:
+        throw new Error('不支持的操作')
+    }
+  }
+  close() {
+    this.disposed = true
+    const active = [...this.workers]
+    for (const bridge of active) bridge.close()
+    this.passwords.clear()
+    this.sshSecrets.clear()
+    const dumps = Array.from(this.dumping.values(), (job) => {
+      job.abort.abort()
+      return job.done.catch(() => {})
+    })
+    return Promise.all([this.files.close(), ...active.map((bridge) => bridge.exited), ...dumps])
+  }
+}

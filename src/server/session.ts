@@ -1,0 +1,518 @@
+import { randomBytes } from 'node:crypto'
+import { compareTables } from './match'
+import { copySql } from '../shared/copy'
+import {
+  type Catalog,
+  type Cell,
+  type Transfer,
+  type Browse,
+  type Profile,
+  type Table,
+  type Params,
+  type TxOp,
+  type QueryReply,
+  type ExecArgs,
+  MAX_BATCH,
+  MAX_BYTES,
+  MAX_QUERY,
+  MAX_SQL,
+} from '../shared/model'
+import {
+  Binder,
+  bindStatement,
+  changeSql,
+  findColumn,
+  isDDL,
+  isMysql,
+  isRead,
+  pageSql,
+  quote,
+  splitSql,
+  verb,
+  warning,
+  isBinary,
+} from '../shared/sql'
+import type { PullRows } from './bridge'
+import { Tunnel } from './ssh'
+import { Driver, EMPTY, rowCost, cell } from './drivers/base'
+import { MyDriver } from './drivers/mysql'
+import { PgDriver } from './drivers/postgres'
+import { SqliteDriver } from './drivers/sqlite'
+
+const elapsed = (start: number) => Math.round((performance.now() - start) * 10) / 10
+export function errorText(err: unknown) {
+  const text = err instanceof Error ? err.message : String(err)
+  if (text.includes('allowPublicKeyRetrieval'))
+    return 'MySQL 要求验证服务器身份。请在连接设置中启用 TLS 或提供可信的服务器公钥。'
+  if (text.includes('ECONNREFUSED'))
+    return '连接被拒绝，请确认数据库已启动，主机和端口正确。' + text.replace(/^connect /, '')
+  if (text.includes('ENOTFOUND')) return '找不到主机，请检查主机地址。'
+  if (/self.signed certificate/i.test(text)) return '服务器证书不受信任，请在连接设置里配置 CA 证书。'
+  return text.slice(0, 3000)
+}
+export class Session {
+  readonly db: Driver
+  private tunnel?: Tunnel
+  private schema?: Catalog
+  private reader?: AsyncGenerator<unknown[]>
+  private tx = false
+  private canceled = false
+  private failedTx = false
+  get needsRollback() {
+    return this.tx && this.failedTx
+  }
+  constructor(
+    private readonly p: Profile,
+    password = '',
+    sshSecret?: string,
+  ) {
+    const DriverType = p.engine === 'sqlite' ? SqliteDriver : p.engine === 'postgres' ? PgDriver : MyDriver
+    if (p.ssh) this.tunnel = new Tunnel(p, sshSecret)
+    this.db = new DriverType(p, password, this.tunnel)
+  }
+  async connect() {
+    await this.db.open()
+    return this.refresh()
+  }
+  async test() {
+    await this.db.open(true)
+    return this.db.probe()
+  }
+  async close() {
+    try {
+      await this.stopRead()
+    } finally {
+      try {
+        await this.db.close()
+      } finally {
+        this.tunnel?.close()
+      }
+    }
+  }
+  async refresh() {
+    // Failed transactions on PostgreSQL reject catalog queries until
+    // rollback. A resumed page still needs the transaction controls.
+    if (this.needsRollback && this.schema) return { ...this.schema, transaction: true, needsRollback: true }
+    return (this.schema = { ...(await this.readInSession(() => this.db.catalog())), transaction: this.tx })
+  }
+  private async readInSession<T>(query: () => Promise<T>) {
+    try {
+      return await query()
+    } catch (error) {
+      // PostgreSQL aborts a transaction on errors from generated queries
+      // as well as SQL the user typed. Keep rollback accessible in either case.
+      if (
+        this.tx &&
+        this.p.engine === 'postgres' &&
+        /^[0-9A-Z]{5}$/.test((error as { code?: string })?.code ?? '')
+      )
+        this.failedTx = true
+      throw error
+    }
+  }
+  async cancel() {
+    this.canceled = true
+    await this.db.cancel()
+  }
+  private table(name: string): Table {
+    const t = this.schema?.tables.find((t) => t.name === name)
+    if (!t) throw new Error('对象不存在，请刷新数据库结构')
+    return t
+  }
+  private assertWrite() {
+    if (this.p.readOnly) throw new Error('此连接为只读，不能写入数据')
+    if (this.failedTx) throw new Error('当前事务已出错，请先回滚')
+  }
+  private checkCanceled() {
+    if (this.canceled) throw new Error('操作已取消')
+  }
+  async execute(args: ExecArgs) {
+    this.canceled = false
+    if (!args.sql?.trim() || args.sql.length > MAX_SQL) throw new Error('SQL 为空或超过长度上限')
+    if (!Number.isSafeInteger(args.maxRows) || args.maxRows < 1 || args.maxRows > MAX_QUERY)
+      throw new Error('结果行数限制无效')
+    const statements = splitSql(args.sql, this.p.engine)
+    if (!statements.length) throw new Error('没有可执行的 SQL')
+    if (statements.length > 300) throw new Error('一次最多运行 300 条语句。批量写入请使用导入工具。')
+    if (
+      args.explain &&
+      (statements.length !== 1 ||
+        !['SELECT', 'DELETE', 'UPDATE', 'INSERT', 'MERGE'].includes(verb(statements[0])))
+    )
+      throw new Error('请选择一条可以分析执行计划的语句')
+    for (const s of statements) {
+      const cmd = verb(s)
+      if (
+        ['BEGIN', 'START', 'COMMIT', 'END', 'ROLLBACK', 'ABORT', 'SAVEPOINT', 'RELEASE', 'XA'].includes(
+          cmd,
+        ) ||
+        (cmd === 'SET' &&
+          s.words.some((w) => ['AUTOCOMMIT', 'TRANSACTION', 'SEARCH_PATH', 'NAMES'].includes(w)))
+      )
+        throw new Error('请使用工具栏中的事务或连接设置，保持会话状态一致')
+      if (cmd === 'USE') throw new Error('请在连接配置里切换数据库，再重新连接')
+      if (this.p.readOnly && (!isRead(s) || s.words.includes('EXECUTABLE_COMMENT')))
+        throw new Error('此连接为只读，仅支持查询')
+      if (this.failedTx) throw new Error('当前事务已出错，请先回滚')
+      if (
+        this.tx &&
+        isMysql(this.p.engine) &&
+        ![
+          'SELECT',
+          'UPDATE',
+          'INSERT',
+          'DELETE',
+          'REPLACE',
+          'EXPLAIN',
+          'SHOW',
+          'DESC',
+          'DESCRIBE',
+          'VALUES',
+        ].includes(cmd)
+      )
+        throw new Error('此操作可能隐式提交 MySQL 事务，请先提交或回滚')
+      if (!args.approved && !args.explain && warning(s, this.p.env === 'prod'))
+        throw new Error('请确认高风险语句后再执行')
+    }
+    const prepared = statements.map((s) => bindStatement(this.p.engine, s, args.parameters))
+    const reply: QueryReply = { results: [], transaction: this.tx, schemaChanged: false }
+    let bytes = 0
+    for (const [i, s] of statements.entries()) {
+      const prefix = args.explain
+        ? this.p.engine === 'sqlite'
+          ? 'EXPLAIN QUERY PLAN '
+          : this.p.engine === 'postgres'
+            ? 'EXPLAIN (FORMAT JSON) '
+            : 'EXPLAIN '
+        : ''
+      const sql = prefix + s.sql
+      const start = performance.now()
+      try {
+        this.checkCanceled()
+        const res = await this.db.query(
+          prefix + prepared[i].sql,
+          prepared[i].values,
+          args.explain ? 5000 : args.maxRows,
+        )
+        this.checkCanceled()
+        if (isDDL(s) && !args.explain) reply.schemaChanged = true
+        bytes += res.rows.reduce((n, r) => n + rowCost(r), 0)
+        if (bytes > MAX_BYTES && reply.results.length)
+          throw new Error('多个结果集的总大小超过 24 MB，后续语句未执行。请减少查询行数。')
+        reply.results.push({ ...res, sql, explained: args.explain, duration: elapsed(start) })
+      } catch (err) {
+        // A deadlock or ON CONFLICT ROLLBACK can end a manual transaction
+        // inside the engine. Never continue in autocommit after a failed write.
+        if (this.tx) this.failedTx = true
+        const pos = Number((err as { position?: string })?.position)
+        reply.results.push({
+          ...EMPTY(),
+          sql,
+          error: errorText(err),
+          duration: elapsed(start),
+          position: s.from + (pos > 0 && !s.params.length ? Math.max(0, pos - prefix.length - 1) : 0),
+        })
+        break
+      }
+    }
+    return reply
+  }
+  async transaction(action: TxOp) {
+    if (action === 'begin') {
+      if (this.tx) throw new Error('事务已开启')
+      this.assertWrite()
+      await this.db.query(isMysql(this.p.engine) ? 'START TRANSACTION' : 'BEGIN')
+      this.tx = true
+    } else {
+      if (!this.tx) throw new Error('没有正在进行的事务')
+      if (action === 'commit' && this.failedTx) throw new Error('事务发生过错误，请回滚后重试')
+      try {
+        if (action !== 'rollback' || !(this.db instanceof SqliteDriver) || this.db.inTransaction)
+          await this.db.query(action === 'commit' ? 'COMMIT' : 'ROLLBACK')
+      } catch (error) {
+        // A deferred constraint can fail on COMMIT. SQLite may keep
+        // the transaction, while PostgreSQL may already be in autocommit.
+        // Pin the UI to recovery until rollback succeeds or it disconnects.
+        this.failedTx = true
+        throw new Error(errorText(error) + '。事务未正常结束，请先回滚并核对数据。')
+      }
+      this.tx = false
+      this.failedTx = false
+    }
+    return this.tx
+  }
+  private async atomic<T>(work: () => Promise<T>) {
+    this.assertWrite()
+    this.canceled = false
+    const nested = this.tx
+    const run = (s: string) => this.db.query(s)
+    await run(nested ? 'SAVEPOINT dbsail_batch' : isMysql(this.p.engine) ? 'START TRANSACTION' : 'BEGIN')
+    try {
+      const result = await work()
+      this.checkCanceled()
+      await run(nested ? 'RELEASE SAVEPOINT dbsail_batch' : 'COMMIT')
+      return result
+    } catch (err) {
+      try {
+        await run(nested ? 'ROLLBACK TO SAVEPOINT dbsail_batch' : 'ROLLBACK')
+        if (nested) await run('RELEASE SAVEPOINT dbsail_batch')
+      } catch {
+        this.failedTx = nested
+        throw new Error(errorText(err) + '。回滚失败，请断开连接并核对数据。')
+      }
+      throw err
+    }
+  }
+  async ddl(name: string) {
+    return this.db.ddl(this.table(name))
+  }
+  async browse(args: Params<'browse'>) {
+    const table = this.table(args.table)
+    const start = performance.now()
+    const query = pageSql(this.p.engine, table, args)
+    const count = Number((await this.db.query(query.count, query.params)).rows[0][0])
+    const grid = await this.db.query(query.sql, query.params, args.size)
+    if (grid.more) throw new Error('本页数据过大，请减小每页行数')
+    grid.fields = table.columns.map((c, i) => ({
+      name: c.name,
+      type: c.type,
+      binary: !!grid.fields[i]?.binary || isBinary(c.type),
+    }))
+    return { ...grid, count, sql: pageSql(this.p.engine, table, args, true).sql, duration: elapsed(start) }
+  }
+  async apply(args: Params<'apply'>) {
+    const table = this.table(args.table)
+    if (table.transactional === false) throw new Error('目标表不支持事务，无法安全提交表格变更')
+    if (!args.changes.length || args.changes.length > 1000) throw new Error('每次可提交 1 至 1000 条变更')
+    return this.atomic(async () => {
+      for (const [i, change] of args.changes.entries()) {
+        this.checkCanceled()
+        const { sql, params } = changeSql(this.p.engine, table, change)
+        const result = await this.db.query(sql, params)
+        if (result.warningCount) throw new Error('数据库报告写入警告，已停止以避免数据截断。请检查字段定义。')
+        if (result.affected !== 1)
+          throw new Error(`第 ${i + 1} 项没有匹配到唯一的原始记录，可能已被修改。请刷新后重试。`)
+      }
+      return args.changes.length
+    })
+  }
+  private readSql(tableName: string, columns: string[], view?: Browse) {
+    if (this.failedTx) throw new Error('请先回滚当前事务')
+    const table = this.table(tableName)
+    for (const name of columns)
+      if (isBinary(findColumn(table, name).type)) throw new Error('请排除二进制字段 ' + name)
+    const plan = pageSql(this.p.engine, table, {
+      table: tableName,
+      offset: 0,
+      size: 1,
+      filters: view?.filters ?? [],
+      sort: view?.sort,
+      search: view?.search ?? '',
+    })
+    return { sql: plan.all(columns), params: plan.params }
+  }
+  async startRead({ table, columns, view }: { table: string; columns: string[]; view?: Browse }) {
+    if (this.reader) throw new Error('已有读取任务')
+    const { sql, params } = this.readSql(table, columns, view)
+    this.reader = this.db.stream(sql, params)
+  }
+  async readNext() {
+    if (!this.reader) return []
+    const rows: Cell[][] = []
+    let bytes = 0
+    try {
+      while (bytes < 2 * 1024 * 1024 && rows.length < 1000) {
+        const r = await this.reader.next()
+        if (r.done) {
+          this.reader = undefined
+          break
+        }
+        if (r.value.some((v) => v instanceof Uint8Array))
+          throw new Error('结果含二进制值，请排除该列或将其转成文本。')
+        const data = r.value.map(cell)
+        const size = rowCost(data)
+        if (size > MAX_BYTES) throw new Error('单行超过 24 MB，请排除超大列')
+        rows.push(data)
+        bytes += size
+      }
+      return rows
+    } catch (err) {
+      if (this.tx && this.p.engine === 'postgres') this.failedTx = true
+      await this.stopRead()
+      throw err
+    }
+  }
+  async stopRead() {
+    const reader = this.reader
+    this.reader = undefined
+    await reader?.return(undefined)
+  }
+  async importRows(args: Params<'import'>) {
+    const { rows } = args
+    if (rows.length < 1 || rows.length > MAX_BATCH) throw new Error(`一次可导入 1 至 ${MAX_BATCH} 行`)
+    return this.writeRows(args, async (n) => (n ? [] : rows))
+  }
+  async receive(args: Transfer, pull: PullRows) {
+    const direct = args.source === args.target
+    const columns = args.mapping.map((pair) => pair.to)
+    const local = direct
+      ? this.readSql(
+          args.table,
+          args.mapping.map((pair) => pair.from),
+          args.sourceView,
+        )
+      : undefined
+    return this.writeRows({ table: args.destination, columns, create: args.create }, pull, args, local)
+  }
+  private async writeRows(
+    args: Pick<Params<'import'>, 'table' | 'columns' | 'create'>,
+    pull: PullRows,
+    transfer?: Transfer,
+    local?: { sql: string; params: Cell[] },
+  ) {
+    this.assertWrite()
+    const e = this.p.engine
+    const { columns, create } = args
+    const table = create ? undefined : this.table(args.table)
+    if (table?.transactional === false) throw new Error('目标表不支持事务，无法安全导入')
+    if ((table && table.kind !== 'table') || !columns.length || new Set(columns).size !== columns.length)
+      throw new Error('请选择有效的目标表和字段')
+    if (create) {
+      if (this.schema?.tables.some((t) => t.name === args.table))
+        throw new Error('目标对象已存在，请更换表名')
+      if (create.length !== columns.length || create.some((c, i) => c.name !== columns[i]))
+        throw new Error('新表结构和导入列不匹配')
+      if (this.tx && isMysql(e)) throw new Error('新建表会隐式提交事务，请先提交或回滚')
+      copySql(e, args.table, create)
+    }
+    if (table)
+      for (const name of columns) {
+        const c = findColumn(table, name)
+        if (c.generated || isBinary(c.type)) throw new Error(`不能导入 ${name} 列`)
+      }
+    const batchSize = Math.max(1, Math.min(250, Math.floor(900 / columns.length)))
+    // MySQL implicitly commits CREATE TABLE. Load a private staging table
+    // first and publish it with RENAME only after the data has committed.
+    const staging = !!create && isMysql(e)
+    const destination = staging ? 'dbsail_load_' + randomBytes(12).toString('hex') : args.table
+    const prefix = `INSERT INTO ${quote(e, destination)} (${columns.map((n) => quote(e, n)).join(', ')}) `
+    const write = () =>
+      this.atomic(async () => {
+        if (create && !staging) await this.db.query(copySql(e, destination, create))
+        const checkWarning = (n?: number) => {
+          if (n)
+            throw new Error('数据库报告 ' + n + ' 条写入警告，已停止以避免数据丢失。请核对字段类型和长度。')
+        }
+        let tally = 0
+        if (local) {
+          const r = await this.db.query(prefix + local.sql + ' LIMIT ' + (transfer!.limit + 1), local.params)
+          checkWarning(r.warningCount)
+          tally = r.affected
+          await pull(tally)
+        } else {
+          while (true) {
+            this.checkCanceled()
+            const rows = await pull(tally)
+            if (!rows.length) break
+            if (transfer && tally + rows.length > transfer.limit) throw new Error('来源行数超过传输上限')
+            for (let start = 0; start < rows.length; start += batchSize) {
+              this.checkCanceled()
+              const slice = rows.slice(start, start + batchSize)
+              const b = new Binder(e)
+              const sql =
+                prefix +
+                'VALUES ' +
+                slice
+                  .map((row) => {
+                    if (row.length !== columns.length) throw new Error('列数与数据不匹配')
+                    return '(' + row.map((v) => b.bind(v)).join(', ') + ')'
+                  })
+                  .join(', ')
+              try {
+                const r = await this.db.query(sql, b.values)
+                checkWarning(r.warningCount)
+                if (r.affected !== slice.length) throw new Error(`实际写入 ${r.affected} 行，与预期不符`)
+                tally += r.affected
+              } catch (err) {
+                throw new Error(`第 ${tally + 1}–${tally + slice.length} 行：${errorText(err)}`)
+              }
+            }
+          }
+        }
+        if (transfer) {
+          if (!tally) throw new Error('来源表没有数据')
+          if (tally > transfer.limit || (transfer.expected !== undefined && tally !== transfer.expected))
+            throw new Error('来源行数与预览不同或超出上限，已停止传输。请刷新后重试。')
+        }
+        return tally
+      })
+    if (!create || !staging) return write()
+    await this.db.query(copySql(e, destination, create))
+    try {
+      const count = await write()
+      this.checkCanceled()
+      await this.db.query('RENAME TABLE ' + quote(e, destination) + ' TO ' + quote(e, args.table))
+      return count
+    } catch (error) {
+      try {
+        await this.db.query('DROP TABLE ' + quote(e, destination))
+      } catch {
+        throw new Error(errorText(error) + '。请检查中间表 ' + destination)
+      }
+      throw error
+    }
+  }
+  async dispatch(method: string, args: any, pull: PullRows, report: (done: number, total: number) => void) {
+    if (this.needsRollback && !['catalog', 'transaction', 'stopRead'].includes(method))
+      throw new Error('当前事务已出错，请先回滚')
+    switch (method) {
+      case 'connect':
+        return this.connect()
+      case 'test':
+        return this.test()
+      case 'catalog':
+        return this.refresh()
+      case 'execute':
+        return this.execute(args)
+      case 'transaction':
+        return this.transaction(args.action)
+      case 'browse':
+        return this.readInSession(() => this.browse(args))
+      case 'ddl':
+        return this.readInSession(() => this.ddl(args.table))
+      case 'apply':
+        return this.apply(args)
+      case 'restore':
+        if (!(this.db instanceof SqliteDriver)) throw new Error('仅支持 SQLite 文件')
+        await this.db.open()
+        return this.db.backup(args.path, args.maxBytes, () => {})
+      case 'checkDump':
+        if (this.tx) throw new Error('备份前请先提交或回滚当前事务')
+        return
+      case 'backup':
+        if (!(this.db instanceof SqliteDriver)) throw new Error('仅支持备份 SQLite 数据库')
+        if (this.tx) throw new Error('备份前请先提交或回滚当前事务')
+        this.canceled = false
+        return this.db.backup(args.path, args.maxBytes, (done, total) => {
+          this.checkCanceled()
+          report(done, total)
+        })
+      case 'compareRows':
+        return compareTables(args.left, args.right, pull)
+      case 'describe':
+        return this.table(args.table)
+      case 'startRead':
+        return this.startRead(args)
+      case 'readNext':
+        return this.readNext()
+      case 'stopRead':
+        return this.stopRead()
+      case 'receive':
+        return this.receive(args, pull)
+      case 'import':
+        return this.importRows(args)
+      default:
+        throw new Error('不支持的数据库操作')
+    }
+  }
+}

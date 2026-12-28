@@ -1,0 +1,759 @@
+import { call, message, native, logout, readFile, RequestError, safeParse, uid, download } from './api'
+import {
+  activeTab,
+  ask,
+  defaults,
+  dismiss,
+  get,
+  loadPrefs,
+  ns,
+  openModal,
+  patchTab,
+  profileBy,
+  report,
+  set,
+  sqlTab,
+  storeItem,
+  tabWithChanges,
+  toast,
+  type ScriptTab,
+  type Tab,
+  type TableSection,
+  type TableTab,
+} from './state'
+import {
+  DEMO_ID,
+  MAX_SQL,
+  type Browse,
+  type Catalog,
+  type Change,
+  type Credentials,
+  type Profile,
+  type ParamValue,
+  type Script,
+  type TxOp,
+} from '../shared/model'
+import { nextEdits, stepEdits, type Edits } from './gridEdits'
+import { sampleQuery } from '../shared/demo'
+import { currentStatement, isRead, quote, splitSql, warning } from '../shared/sql'
+import { editor } from './editorBridge'
+
+type Draft = {
+  pinned?: boolean
+  title: string
+  profile: string
+  sql: string
+  saved?: string
+  scriptId?: string
+}
+type Workspace = { drafts: Draft[]; active: number }
+export function saveWorkspace() {
+  const { prefs, info, tabs, active } = get()
+  if (!info || !prefs.restore || info.mode === 'team') return
+  const queries = tabs.filter((t): t is ScriptTab => t.kind === 'sql')
+  const drafts = queries.map((t) => ({
+    profile: t.profile,
+    title: t.title,
+    sql: t.sql,
+    scriptId: t.script?.id,
+    pinned: t.pinned,
+    saved: t.saved === t.sql ? undefined : t.saved,
+  }))
+  return storeItem('workspace', { drafts, active: queries.findIndex((t) => t.id === active) })
+}
+let booting = false
+export async function boot() {
+  if (booting) return
+  booting = true
+  try {
+    set({ auth: false, startupError: undefined })
+    const info = await call('init')
+    const [history, library] = await Promise.all([call('history'), call('library')])
+    set({ info, profiles: info.profiles, history, library })
+    const pref = loadPrefs()
+    const cached =
+      pref.restore && info.mode !== 'team' ? safeParse<Workspace | null>(ns('workspace'), null) : null
+    const restored = (Array.isArray(cached?.drafts) ? cached.drafts : [])
+      .filter((d) => d && typeof d.title === 'string' && typeof d.sql === 'string' && profileBy(d.profile))
+      .map((d) => ({
+        ...sqlTab(
+          d.profile,
+          d.title,
+          d.sql,
+          library.find((s) => s.id === d.scriptId),
+        ),
+        saved: d.saved ?? d.sql,
+        pinned: !!d.pinned,
+      }))
+    const demo = sqlTab(DEMO_ID, '订单查询.sql', sampleQuery)
+    const initial = !!restored?.length
+    const tabs: Tab[] = initial ? restored! : [demo, tableTab(DEMO_ID, 'orders', 'rows')]
+    const active = tabs[cached?.active ?? 0] ?? tabs[0]
+    set({
+      prefs: pref,
+      favorites: safeParse(ns('favorites'), []),
+      tabs,
+      active: active.id,
+      connection: active.profile,
+      focused: active.profile === DEMO_ID ? { profile: DEMO_ID, table: 'orders' } : undefined,
+    })
+    // No external connection and no saved user SQL runs automatically on launch.
+    if (!initial || tabs.some((t) => t.profile === DEMO_ID)) {
+      await connect(DEMO_ID, false)
+      const tab = activeTab()
+      if (
+        tab?.kind === 'sql' &&
+        tab.profile === DEMO_ID &&
+        tab.sql === sampleQuery &&
+        get().catalogs[DEMO_ID]
+      )
+        await runQuery('all', true)
+    }
+  } catch (e) {
+    set({ auth: e instanceof RequestError && e.code === 'AUTH', startupError: message(e) })
+  } finally {
+    booting = false
+  }
+}
+function exitWarnings(written?: boolean) {
+  const s = get()
+  const effects: string[] = []
+  if (written === false) effects.push('本地空间不足，草稿保存失败。请先将 SQL 另存为文件。')
+  else if (
+    (!s.prefs.restore || s.info?.mode === 'team') &&
+    s.tabs.some((t) => t.kind === 'sql' && tabWithChanges(t))
+  )
+    effects.push('未保存的 SQL 草稿会丢失。')
+  if (s.tabs.some((t) => t.kind === 'table' && tabWithChanges(t))) effects.push('表格中暂存的更改会丢失。')
+  if (Object.values(s.tx).some(Boolean)) effects.push('未提交的事务将回滚。')
+  if (Object.keys(s.jobs).length) effects.push('正在执行的操作会中断，已生效的更改请在重新连接后核对。')
+  return effects
+}
+export async function requestClose() {
+  if (get().prompt || get().signingOut) return
+  const effects = exitWarnings(saveWorkspace())
+  if (
+    effects.length &&
+    !(await ask({
+      title: native ? '退出 DBSail？' : '退出登录？',
+      description: effects.join(''),
+      accept: native ? '退出' : '确认退出',
+      danger: true,
+    }))
+  )
+    return
+  if (native) return native.action('quit')
+  // Confirm before invalidating the session. Do not present a second
+  // beforeunload dialog once the user has deliberately signed out.
+  set({ signingOut: true })
+  await logout()
+}
+export function hasRisk() {
+  return exitWarnings().length > 0
+}
+export function markDisconnected(id: string) {
+  set((s) => {
+    const catalogs = { ...s.catalogs },
+      tx = { ...s.tx }
+    delete catalogs[id]
+    delete tx[id]
+    return { catalogs, tx }
+  })
+}
+function requireRollback(id: string) {
+  const catalog = get().catalogs[id]
+  if (catalog && !catalog.needsRollback)
+    set((s) => ({ catalogs: { ...s.catalogs, [id]: { ...catalog, needsRollback: true } } }))
+}
+export async function job<T>(id: string, action: string, fn: () => Promise<T>, tab?: string) {
+  if (get().jobs[id]) throw new Error('当前连接正在执行操作，请稍候')
+  set((s) => ({ jobs: { ...s.jobs, [id]: { action, start: Date.now(), tab } } }))
+  try {
+    return await fn()
+  } catch (e) {
+    if (e instanceof RequestError && e.code === 'DISCONNECTED') markDisconnected(id)
+    if (e instanceof RequestError && e.code === 'TX_FAILED') requireRollback(id)
+    if (e instanceof RequestError && e.connection && (e.code === 'TX_BUSY' || e.code === 'TX_CHANGED')) {
+      markDisconnected(e.connection)
+      invalidatePages(e.connection)
+    }
+    throw e
+  } finally {
+    set((s) => {
+      const jobs = { ...s.jobs }
+      delete jobs[id]
+      return { jobs }
+    })
+  }
+}
+export function invalidatePages(profile: string, only?: string, except?: string) {
+  set((s) => ({
+    tabs: s.tabs.map((t) =>
+      t.kind === 'table' &&
+      t.profile === profile &&
+      t.id !== except &&
+      (!only || only === t.table) &&
+      !tabWithChanges(t)
+        ? { ...t, page: undefined, ddl: undefined, error: undefined }
+        : t,
+    ),
+  }))
+}
+function setCatalog(id: string, catalog: Catalog) {
+  const old = get().catalogs[id]
+  if (old && JSON.stringify(old.tables) !== JSON.stringify(catalog.tables)) invalidatePages(id)
+  set((s) => ({
+    catalogs: { ...s.catalogs, [id]: catalog },
+    tx: { ...s.tx, [id]: !!catalog.transaction },
+    refreshTick: s.refreshTick + 1,
+  }))
+}
+const connecting = new Map<string, Promise<Catalog | undefined>>()
+export async function connect(id: string, select = true, password?: string) {
+  if (select) set({ connection: id, pane: 'objects' })
+  if (get().catalogs[id]) return get().catalogs[id]
+  if (connecting.has(id)) return connecting.get(id)
+  const promise = (async () => {
+    try {
+      let result: Catalog
+      let sshSecret: string | undefined
+      let resume: string | undefined
+      const asked = new Set<string>()
+      while (true) {
+        try {
+          result = await job(id, '连接中', () => call('connect', { id, password, sshSecret, resume }))
+          break
+        } catch (e) {
+          if (select && !resume && e instanceof RequestError && e.code === 'TX_BUSY' && e.resume) {
+            if (
+              !(await ask({
+                title: '接管手动事务？',
+                description:
+                  (profileBy(id)?.name ?? '当前连接') +
+                  ' 在同一账号的其他页面中有未提交的事务。接管会保留已有修改，原页面将无法继续操作该事务。请先核对数据，再提交或回滚。',
+                accept: '接管事务',
+                danger: true,
+              }))
+            )
+              return
+            resume = e.resume
+            continue
+          }
+          if (
+            !(e instanceof RequestError) ||
+            !e.code ||
+            !['PASSWORD', 'SSH_PASSWORD'].includes(e.code) ||
+            asked.has(e.code)
+          )
+            throw e
+          asked.add(e.code)
+          const ssh = e.code === 'SSH_PASSWORD' ? profileBy(id)?.ssh : undefined
+          const credential = await ask({
+            title: ssh ? (ssh.auth === 'key' ? '输入 SSH 私钥口令' : '输入 SSH 密码') : '输入连接密码',
+            description: ssh ? ssh.user + '@' + ssh.host + ' · ' + profileBy(id)?.name : profileBy(id)?.name,
+            password: true,
+            placeholder: '仅在本次会话中使用',
+            accept: '连接',
+          })
+          if (credential === undefined) return
+          if (ssh) sshSecret = credential
+          else password = credential
+        }
+      }
+      setCatalog(id, result)
+      if (result.needsRollback) toast('该事务已出错，请先回滚。', 'error')
+      else if (resume) toast('已接管手动事务，请先核对未提交的修改。', 'info')
+      return result
+    } catch (e) {
+      report(e)
+    }
+  })()
+  connecting.set(id, promise)
+  try {
+    return await promise
+  } finally {
+    connecting.delete(id)
+  }
+}
+export async function refresh(id = get().connection, quiet = false) {
+  try {
+    if (!get().catalogs[id]) return await connect(id)
+    const cat = await job(id, '读取结构', () => call('catalog', { id }))
+    setCatalog(id, cat)
+    if (!quiet) toast('数据库结构已刷新')
+    return cat
+  } catch (e) {
+    report(e)
+  }
+}
+export async function saveProfile(args: Credentials) {
+  const id = args.profile.id
+  if (
+    id &&
+    (get().tx[id] || get().tabs.some((t) => t.profile === id && t.kind === 'table' && tabWithChanges(t)))
+  )
+    throw new Error('请先处理该连接的待提交变更')
+  const p = await call('save', args)
+  await showProfile(p, id)
+}
+export async function showProfile(p: Profile, id = '') {
+  if (id) markDisconnected(id)
+  set((s) => ({
+    profiles: id ? s.profiles.map((x) => (x.id === id ? p : x)) : [...s.profiles, p],
+    tabs: s.tabs
+      .filter((t) => t.profile !== id || t.kind === 'sql')
+      .map((t) => (t.profile === id ? { ...t, result: undefined } : t)),
+    connection: p.id,
+    pane: 'objects',
+    hideSide: false,
+  }))
+  dismiss()
+  if (await connect(p.id)) {
+    if (activeTab()?.profile !== p.id) openSql('', p.id)
+    toast('已连接到 ' + p.name)
+  } else if (!activeTab()) openSql('', p.id)
+}
+export async function disconnect(id: string, remove = false) {
+  const risky =
+    get().tx[id] ||
+    get().jobs[id] ||
+    get().tabs.some((t) => t.profile === id && tabWithChanges(t) && (remove || t.kind === 'table'))
+  if (
+    (remove || risky) &&
+    !(await ask({
+      title: remove ? '移除连接？' : '断开连接？',
+      danger: true,
+      accept: remove ? '移除' : '断开',
+      description:
+        (remove ? '移除本地连接配置和相关标签，数据库文件将保留。' : '') +
+        (risky ? '未提交的事务将回滚，未保存的更改将丢失。' : ''),
+    }))
+  )
+    return
+  try {
+    await call(remove ? 'remove' : 'disconnect', { id })
+    markDisconnected(id)
+    const tabs = get().tabs.filter((t) => t.profile !== id || (!remove && t.kind === 'sql'))
+    set((s) => ({
+      recent: remove ? s.recent.filter((t) => t.profile !== id) : s.recent,
+      profiles: remove ? s.profiles.filter((p) => p.id !== id) : s.profiles,
+      tabs,
+      connection: remove && s.connection === id ? DEMO_ID : s.connection,
+    }))
+    if (!activeTab()) activate(tabs[0]?.id ?? '')
+    toast(remove ? '已移除连接' : '已断开连接')
+  } catch (e) {
+    report(e)
+  }
+}
+export async function resetDemo() {
+  if (
+    !(await ask({
+      title: '重置示例库？',
+      description: '示例库会恢复为初始数据，原文件会在工作区留存一份备份。未提交的修改将丢失。',
+      danger: true,
+      accept: '重置',
+    }))
+  )
+    return
+  try {
+    const cat = await job(DEMO_ID, '重置示例库', () => call('resetDemo'))
+    setCatalog(DEMO_ID, cat)
+    set((s) => ({
+      tx: { ...s.tx, [DEMO_ID]: false },
+      tabs: s.tabs.filter((t) => t.profile !== DEMO_ID || t.kind === 'sql'),
+    }))
+    dismiss()
+    openSql(sampleQuery, DEMO_ID, '订单查询.sql')
+    await runQuery('all', true)
+    toast('示例数据库已重置')
+  } catch (e) {
+    report(e)
+  }
+}
+export function activate(id: string) {
+  const tab = get().tabs.find((t) => t.id === id)
+  set({
+    active: id,
+    connection: tab?.profile ?? get().connection,
+    focused: tab?.profile === get().focused?.profile ? get().focused : undefined,
+    mode: 'split',
+    menu: undefined,
+    line: 1,
+    column: 1,
+    selection: 0,
+  })
+  if (tab?.kind === 'table') {
+    set({ focused: { profile: tab.profile, table: tab.table } })
+  }
+}
+export function addTab(tab: Tab) {
+  set((s) => ({ tabs: [...s.tabs, tab] }))
+  activate(tab.id)
+}
+export function pinTab(id: string) {
+  set((s) => {
+    const tab = s.tabs.find((t) => t.id === id)
+    if (!tab) return s
+    const others = s.tabs.filter((t) => t.id !== id)
+    const index = others.filter((t) => t.pinned).length
+    others.splice(index, 0, { ...tab, pinned: !tab.pinned })
+    return { tabs: others }
+  })
+}
+export function moveTab(id: string, destination: string) {
+  set((s) => {
+    const tabs = [...s.tabs]
+    const start = tabs.findIndex((t) => t.id === id),
+      end = tabs.findIndex((t) => t.id === destination)
+    if (start < 0 || end < 0 || start === end || !!tabs[start].pinned !== !!tabs[end].pinned) return s
+    tabs.splice(end, 0, tabs.splice(start, 1)[0])
+    return { tabs }
+  })
+}
+function reopenable(t: Tab): Tab {
+  if (t.kind === 'table')
+    return { ...t, edits: {}, undo: [], redo: [], page: undefined, error: undefined, ddl: undefined }
+  if (t.kind === 'sql')
+    return { ...t, result: undefined, resultIndex: 0, show: 'data', time: undefined, errorPos: undefined }
+  return t
+}
+export function closeTab(id: string, force = false) {
+  const tab = get().tabs.find((t) => t.id === id)
+  if (tab) return closeTabs([tab], force)
+}
+export async function closeOthers(except?: string) {
+  const targets = get().tabs.filter((t) => !t.pinned && t.id !== except)
+  if (targets.length) await closeTabs(targets)
+}
+async function closeTabs(targets: Tab[], force = false) {
+  const s = get(),
+    ids = new Set(targets.map((t) => t.id))
+  const changed = targets.filter(tabWithChanges)
+  const working = targets.some((t) => s.jobs[t.profile]?.tab === t.id)
+  if (
+    !force &&
+    (changed.length || working) &&
+    !(await ask({
+      title:
+        targets.length > 1 ? '关闭 ' + targets.length + ' 个标签？' : '关闭「' + targets[0].title + '」？',
+      description: [
+        changed.some((t) => t.kind === 'table') ? '已暂存的表格修改将丢失。' : '',
+        changed.some((t) => t.kind === 'sql') ? '包含未保存的 SQL，关闭后仅能在本次会话中恢复。' : '',
+        working ? '关闭标签不会停止正在执行的查询。' : '',
+      ].join(''),
+      danger: true,
+      accept: changed.length ? '放弃并关闭' : '关闭',
+    }))
+  )
+    return
+  const live = get()
+  const list = live.tabs.filter((t) => ids.has(t.id))
+  if (!list.length) return
+  const active = live.active
+  const oldIndex = live.tabs.findIndex((t) => t.id === active)
+  const remaining = live.tabs.filter((t) => !ids.has(t.id))
+  const recent = force
+    ? live.recent
+    : [
+        ...list
+          .map(reopenable)
+          .filter((t) => t.id !== active)
+          .reverse(),
+        ...live.recent,
+      ]
+  if (!force && ids.has(active)) {
+    const current = list.find((t) => t.id === active)
+    if (current) recent.unshift(reopenable(current))
+  }
+  set({ tabs: remaining, recent: recent.slice(0, 20) })
+  for (const t of list) editor.states.delete(t.id)
+  if (ids.has(active)) activate(remaining[Math.min(oldIndex, remaining.length - 1)]?.id || '')
+  saveWorkspace()
+}
+export async function reopenTab() {
+  const tab = get().recent.find((t) => profileBy(t.profile))
+  if (!tab) return toast('本次会话没有可恢复的标签', 'info')
+  if (tab.kind !== 'sql' && !(await connect(tab.profile, false))) return
+  if (tab.kind === 'table' && !get().catalogs[tab.profile]?.tables.some((t) => t.name === tab.table))
+    return toast('这张表已不存在，请刷新数据库结构。', 'error')
+  if (!get().recent.includes(tab)) return
+  const next = { ...tab, id: uid(), pinned: false }
+  if (
+    next.kind === 'sql' &&
+    next.script &&
+    get().tabs.some((t) => t.kind === 'sql' && t.script?.id === next.script?.id)
+  ) {
+    next.script = undefined
+    next.saved = ''
+  }
+  set((s) => ({ recent: s.recent.filter((t) => t !== tab) }))
+  addTab(next)
+  if (tab.pinned) pinTab(next.id)
+}
+export function openSql(sql = '', profile = get().connection, title?: string, script?: Script) {
+  const previous = script && get().tabs.find((t) => t.kind === 'sql' && t.script?.id === script.id)
+  if (previous) {
+    activate(previous.id)
+    return
+  }
+  const count = get().tabs.filter((t) => t.kind === 'sql').length + 1
+  addTab(sqlTab(profile, title || '查询 ' + count + '.sql', sql, script))
+}
+export const tableTab = (profile: string, table: string, section: TableSection): TableTab => ({
+  kind: 'table',
+  id: uid(),
+  profile,
+  title: table,
+  table,
+  section,
+  edits: {},
+  browse: { table, filters: [], search: '', offset: 0, size: get().prefs.pageSize || defaults.pageSize },
+})
+export async function openTable(
+  profile: string,
+  table: string,
+  section: TableSection = 'rows',
+  extra?: Partial<Browse>,
+) {
+  if (!(await connect(profile, false))) return
+  const prev = get().tabs.find(
+    (t): t is TableTab => t.kind === 'table' && t.profile === profile && t.table === table,
+  )
+  if (prev && !extra) {
+    patchTab(prev.id, { section })
+    activate(prev.id)
+  } else {
+    const next = tableTab(profile, table, section)
+    if (extra) next.browse = { ...next.browse, ...extra }
+    addTab(next)
+  }
+}
+export function openER(profile = get().connection, focus?: string) {
+  const prev = get().tabs.find((t) => t.kind === 'erd' && t.profile === profile)
+  if (prev) {
+    patchTab(prev.id, { focus })
+    activate(prev.id)
+  } else addTab({ kind: 'erd', id: uid(), profile, title: '关系图', focus })
+  if (!get().catalogs[profile]) void connect(profile, false)
+}
+export async function loadTable(tab: TableTab, options: Partial<Browse> = {}, discard = false) {
+  if (
+    !discard &&
+    tabWithChanges(tab) &&
+    !(await ask({
+      title: '放弃未提交的更改？',
+      description: '刷新、筛选或翻页会重新加载数据。',
+      danger: true,
+      accept: '放弃并继续',
+    }))
+  )
+    return
+  const spec = { ...tab.browse, ...options }
+  if (!(await connect(tab.profile, false))) return
+  const id = tab.profile
+  try {
+    const page = await job(id, '读取数据', () => call('browse', { id, ...spec }), tab.id)
+    if (spec.offset > 0 && spec.offset >= page.count)
+      return void loadTable(
+        tab,
+        { ...spec, offset: Math.max(0, Math.ceil(page.count / spec.size) - 1) * spec.size },
+        true,
+      )
+    patchTab(tab.id, { page, browse: spec, edits: {}, undo: [], redo: [], error: undefined })
+  } catch (e) {
+    patchTab(tab.id, { error: message(e) })
+    report(e)
+  }
+}
+export function stage(tab: TableTab, index: number, change?: Change) {
+  return stageMany(tab, (current) => {
+    const edits = { ...current }
+    if (change) edits[index] = change
+    else delete edits[index]
+    return edits
+  })
+}
+export function stageMany(tab: TableTab, apply: (edits: Edits) => Edits) {
+  const current = get().tabs.find((t) => t.id === tab.id)
+  if (current?.kind !== 'table' || get().jobs[current.profile] || current.page !== tab.page) return false
+  try {
+    const next = nextEdits(current, apply(current.edits))
+    if (next) patchTab(tab.id, next)
+    return !!next
+  } catch (error) {
+    report(error)
+    return false
+  }
+}
+export function undoGrid(tab: TableTab, dir: 'undo' | 'redo') {
+  const current = get().tabs.find((t) => t.id === tab.id)
+  if (current?.kind !== 'table' || get().jobs[current.profile] || current.page !== tab.page) return
+  const next = stepEdits(current, dir)
+  if (next) patchTab(tab.id, next)
+}
+export async function switchSource(tab: ScriptTab, id: string) {
+  if (!(await connect(id))) return
+  patchTab(tab.id, { profile: id, result: undefined, resultIndex: 0, errorPos: undefined })
+}
+export async function runQuery(
+  mode: 'current' | 'all' | 'explain' = 'current',
+  demo = false,
+  previous?: string,
+) {
+  const tab = activeTab()
+  if (!tab || tab.kind !== 'sql' || get().jobs[tab.profile]) return
+  const p = profileBy(tab.profile)
+  if (!p) return
+  const view = editor.tab === tab.id ? editor.current : undefined
+  const text = view?.state.doc.toString() ?? tab.sql
+  const sel = view?.state.selection.main
+  const pos = sel?.head ?? 0
+  const current = currentStatement(text, pos, p.engine)
+  const selected = sel && !sel.empty
+  const sql =
+    previous ?? (mode === 'all' ? text : selected ? text.slice(sel.from, sel.to) : (current?.sql ?? ''))
+  const offset = mode === 'all' ? 0 : selected ? sel.from : (current?.from ?? 0)
+  const statements = splitSql(sql, p.engine)
+  if (!statements.length) return toast('请输入或选择要执行的 SQL', 'info')
+  const risk = statements.map((s) => warning(s, p.env === 'prod')).find(Boolean)
+  if (
+    mode !== 'explain' &&
+    risk &&
+    !(await ask({
+      title: '确认执行 SQL？',
+      description: p.name + ' · ' + risk,
+      code: sql,
+      danger: true,
+      accept: '确认执行',
+    }))
+  )
+    return
+  const names = [...new Set(statements.flatMap((s) => s.params.map((p) => p.name)))]
+  if (names.length > 100 || names.some((n) => n.length > 80))
+    return toast('最多绑定 100 个参数，名称不超过 80 个字符', 'error')
+  let parameters: ParamValue[] | undefined
+  if (names.length) {
+    parameters = await new Promise<ParamValue[] | undefined>((resolve) =>
+      openModal({ kind: 'parameters', names, resolve, label: p.name }),
+    )
+    if (!parameters) return
+  }
+  if (!(await connect(p.id, false))) return
+  const { prefs } = get()
+  try {
+    patchTab(tab.id, { errorPos: undefined })
+    const reply = await job(
+      p.id,
+      '执行查询',
+      () =>
+        call('execute', {
+          id: p.id,
+          sql,
+          parameters,
+          approved: !!risk,
+          explain: mode === 'explain',
+          maxRows: prefs.rowLimit,
+          timeout: prefs.timeout,
+          history: !demo && prefs.keepHistory,
+        }),
+      tab.id,
+    )
+    if (get().tx[p.id] !== reply.transaction) set((s) => ({ tx: { ...s.tx, [p.id]: reply.transaction } }))
+    const failed = reply.results.findIndex((r) => r.error)
+    if (reply.transaction && failed >= 0) requireRollback(p.id)
+    const idx =
+      failed >= 0
+        ? failed
+        : Math.max(
+            0,
+            reply.results.findIndex((r) => r.fields.length),
+          )
+    patchTab(tab.id, {
+      result: reply.results,
+      resultIndex: idx,
+      show:
+        failed >= 0 || !reply.results[idx]?.fields.length
+          ? 'log'
+          : reply.results[idx].explained
+            ? 'plan'
+            : 'data',
+      time: Date.now(),
+      errorPos: failed >= 0 ? offset + (reply.results[failed].position ?? 0) : undefined,
+    })
+    if (get().active === tab.id && get().mode === 'editor') set({ mode: 'split' })
+    if (
+      mode !== 'explain' &&
+      statements.some(
+        (s, i) => reply.results[i] && !reply.results[i].error && (!isRead(s) || s.words[0] === 'WITH'),
+      )
+    )
+      invalidatePages(p.id)
+    if (reply.schemaChanged) await refresh(p.id, true)
+    if (!demo && prefs.keepHistory)
+      void call('history')
+        .then((history) => set({ history }))
+        .catch(report)
+  } catch (e) {
+    patchTab(tab.id, {
+      result: [{ sql, rows: [], fields: [], affected: 0, duration: 0, more: false, error: message(e) }],
+      show: 'log',
+      resultIndex: 0,
+    })
+    report(e)
+  }
+}
+export async function transaction(id: string, action: TxOp) {
+  if (
+    action === 'rollback' &&
+    !(await ask({
+      title: '回滚当前事务？',
+      description: '将撤销当前事务内所有未提交的变更。',
+      accept: '回滚',
+      danger: true,
+    }))
+  )
+    return
+  try {
+    const value = await job(id, '处理事务', () => call('transaction', { id, action }))
+    set((s) => ({ tx: { ...s.tx, [id]: value } }))
+    toast(action === 'begin' ? '已开启手动事务' : action === 'commit' ? '事务已提交' : '事务已回滚')
+    if (!value) {
+      await refresh(id, true)
+      invalidatePages(id)
+    }
+  } catch (e) {
+    report(e)
+  }
+}
+export const cancel = (id: string) => call('cancel', { id }).catch(report)
+export async function saveScript(tab: ScriptTab, saveAs = false) {
+  if (!tab.sql.trim()) return toast('请输入 SQL 后再保存', 'info')
+  if (!saveAs && tab.script && tab.script.owner === get().info?.user) {
+    try {
+      const saved = await call('saveScript', { ...tab.script, sql: tab.sql, profileId: tab.profile })
+      patchTab(tab.id, { script: saved, saved: tab.sql })
+      set({ library: await call('library') })
+      toast('脚本已保存')
+    } catch (e) {
+      report(e)
+    }
+  } else openModal({ kind: 'script', tab: tab.id, saveAs })
+}
+export async function importScript() {
+  try {
+    const file = await readFile('.sql,.txt')
+    if (!file) return
+    if (file.size > MAX_SQL) throw new Error('SQL 文件超过 1 MB，请拆分后再打开')
+    openSql(await file.text(), get().connection, file.name)
+  } catch (e) {
+    report(e)
+  }
+}
+export function downloadScript(t: ScriptTab) {
+  download(t.sql, t.title.replace(/\.sql$/i, '') + '.sql')
+}
+export function selectFrom(profile: string, table: string) {
+  const p = profileBy(profile)!
+  openSql('SELECT *\nFROM ' + quote(p.engine, table) + '\nLIMIT 100;', profile, table + '.sql')
+}

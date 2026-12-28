@@ -1,0 +1,1071 @@
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
+import {
+  ArrowDown,
+  ArrowRightLeft,
+  ArrowUp,
+  ArrowUpDown,
+  Binary,
+  Braces,
+  CalendarDays,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  Columns3,
+  ClipboardPaste,
+  Copy,
+  Download,
+  Edit3,
+  Eraser,
+  Filter,
+  Hash,
+  KeyRound,
+  Link2,
+  ListFilter,
+  Maximize2,
+  Minus,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Undo2,
+  Redo2,
+  PencilLine,
+  SquareCheck,
+  SquareMinus,
+  Search,
+  Table2,
+  TextCursorInput,
+  Trash2,
+  Type,
+  Upload,
+  X,
+} from 'lucide-react'
+import {
+  type Cell,
+  type Change,
+  type Field,
+  type Filter as Rule,
+  type Grid,
+  type Page,
+  type Column,
+  operators,
+  type Browse,
+} from '../shared/model'
+import { asCell, isBinary, isNumeric, insertScript, isRead, splitSql } from '../shared/sql'
+import { rowLinks, resultOrigin } from '../shared/joins'
+import { Button, cx, drag, Empty, IconButton, MenuButton, vars } from './primitives'
+import {
+  context,
+  get,
+  copyText,
+  openModal,
+  profileBy,
+  report,
+  tableBy,
+  toast,
+  useApp,
+  type MenuEntry,
+  type TableTab,
+} from './state'
+import { loadTable, openTable, stage, runQuery, stageMany, undoGrid } from './workbench'
+import { filterCells, statusTone, uniqueNames, valText, visibleRows, widthFor } from './gridLogic'
+import { rowRange, removeRows, bulkColumn } from './gridEdits'
+import { PasteModal } from './PasteModal'
+import { BatchUpdateModal, CommitModal, FilterModal, RowModal } from './GridModals'
+
+export function TypeIcon({ f, size = 14 }: { f: Field; size?: number }) {
+  const Icon = (f as Column).pk
+    ? KeyRound
+    : isNumeric(f.type)
+      ? Hash
+      : /date|time/i.test(f.type)
+        ? CalendarDays
+        : isBinary(f.type)
+          ? Binary
+          : /json/i.test(f.type)
+            ? Braces
+            : /bool/i.test(f.type)
+              ? Check
+              : Type
+  return <Icon size={size} className={(f as Column).pk ? 'gold' : 'type-icon'} />
+}
+function Display({ field, value, added }: { field: Field; value: Cell; added?: boolean }) {
+  if (added) return <em className="null-cell">DEFAULT</em>
+  if (value === null) return <em className="null-cell">NULL</em>
+  const tone = /^(status|state|状态|订单状态)$/i.test(field.name) ? statusTone(value) : undefined
+  if (typeof tone === 'string') return <span className={'pill ' + tone}>{String(value)}</span>
+  if (typeof value === 'boolean') return <span className={value ? 'accent' : 'muted'}>{String(value)}</span>
+  if (
+    typeof value === 'number' &&
+    /^(price|amount|total|sales|revenue)$/i.test(field.name) &&
+    !/int/i.test(field.type) &&
+    Number(value.toFixed(2)) === value
+  )
+    return <>{value.toFixed(2)}</>
+  return <>{String(value)}</>
+}
+type Row = { index: number; cells: Cell[]; change?: Change }
+type Sort = { index: number; desc: boolean }
+interface Props {
+  grid: Grid
+  profile: string
+  name: string
+  tab?: TableTab
+}
+export default function DataGrid({ grid, profile, name, tab }: Props) {
+  const p = profileBy(profile)!
+  const table = tab ? tableBy(profile, tab.table) : undefined
+  const unknownBinary =
+    !!table && grid.fields.some((c, i) => c.binary && !isBinary(table.columns[i]?.type ?? ''))
+  const writable =
+    !unknownBinary &&
+    !!tab &&
+    !!table &&
+    table.kind === 'table' &&
+    table.transactional !== false &&
+    !p.readOnly
+  const editable =
+    writable && table!.columns.some((c) => c.pk) && !table!.columns.some((c) => c.pk && isBinary(c.type))
+  const fields = useMemo(
+    () =>
+      table
+        ? table.columns.map((c, i) => (grid.fields[i]?.binary ? { ...c, binary: true } : c))
+        : grid.fields,
+    [table, grid.fields],
+  )
+  const prefs = useApp((s) => s.prefs),
+    busy = useApp((s) => !!s.jobs[profile])
+  const [size, setSize] = useState(prefs.pageSize)
+  const [off, setOff] = useState(0)
+  const [draft, setDraft] = useState(tab?.browse.search ?? '')
+  const [search, setSearch] = useState('')
+  const [conditions, setConditions] = useState<Rule[]>([])
+  const [localSort, setLocalSort] = useState<Sort>()
+  const [hidden, hide] = useState<number[]>([])
+  const [widths, setWidths] = useState<Record<number, number>>({})
+  const [selected, select] = useState<{ i: number; j: number }>()
+  const [editing, edit] = useState<{ i: number; j: number; value: string }>()
+  const [modal, show] = useState<'filters' | 'commit' | 'batch' | number>()
+  const [pasted, paste] = useState<string>()
+  const [marked, mark] = useState(new Set<number>())
+  const anchor = useRef<number | undefined>(undefined)
+  const scroll = useRef<HTMLDivElement>(null)
+  const [viewWidth, setViewWidth] = useState(0)
+  const filters = tab?.browse.filters ?? conditions
+  const sort = tab
+    ? tab.browse.sort
+      ? { index: fields.findIndex((c) => c.name === tab.browse.sort!.column), desc: tab.browse.sort.desc }
+      : undefined
+    : localSort
+  const filtered = useMemo(
+    () => (tab ? grid.rows : filterCells(grid.rows, fields, search, conditions, localSort)),
+    [tab, grid.rows, fields, search, conditions, localSort],
+  )
+  const count = tab ? (grid as Page).count : filtered.length
+  const offset = tab?.browse.offset ?? off
+  const limit = tab?.browse.size ?? size
+  const rows: Row[] = useMemo(
+    () =>
+      tab && table
+        ? visibleRows(grid as Page, tab.edits, table)
+        : filtered.slice(offset, offset + limit).map((cells, index) => ({ cells, index })),
+    [grid, tab, table, filtered, offset, limit],
+  )
+  const visible = fields.map((f, i) => ({ ...f, i })).filter((f) => !hidden.includes(f.i))
+  const baseWidths = visible.map((f) => widths[f.i] ?? widthFor(f))
+  const extra = Math.max(0, viewWidth - 48 - baseWidths.reduce((a, b) => a + b, 0) - 1)
+  const template =
+    '48px ' + baseWidths.map((w) => w + Math.floor(extra / (visible.length || 1)) + 'px').join(' ')
+  const line = prefs.density === 'compact' ? 29 : 35
+  const virtual = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scroll.current,
+    estimateSize: () => line,
+    overscan: 9,
+    paddingStart: 0,
+  })
+  useEffect(() => {
+    if (!scroll.current) return
+    const obs = new ResizeObserver(() => {
+      setViewWidth(scroll.current?.clientWidth ?? 0)
+    })
+    obs.observe(scroll.current)
+    return () => obs.disconnect()
+  }, [])
+  useEffect(() => {
+    virtual.measure()
+  }, [line])
+  useEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = 0
+    select(undefined)
+    mark(new Set())
+    anchor.current = undefined
+    paste(undefined)
+    edit(undefined)
+  }, [grid, offset, limit, search, conditions, localSort])
+  useEffect(() => {
+    if (tab) setDraft(tab.browse.search)
+  }, [tab?.browse.search])
+  const active = selected && rows.find((r) => r.index === selected.i)
+  const changed = Object.keys(tab?.edits ?? {}).length
+  const group = rows.filter((row) => marked.has(row.index))
+  const hasGroup = group.length > 0
+  const all = hasGroup && group.length === rows.length
+  const canFill =
+    editable &&
+    hasGroup &&
+    !!table?.columns.some(bulkColumn) &&
+    group.every((r) => r.change?.action !== 'delete')
+  const canRemove =
+    !busy &&
+    (hasGroup ? group.every((row) => editable || row.index < 0) : !!active && (editable || active.index < 0))
+  function selectAll() {
+    if (!rows.length) return
+    mark(new Set(rows.map((r) => r.index)))
+    anchor.current = rows[0].index
+    select({ i: rows[0].index, j: visible[0].i })
+    scroll.current?.focus({ preventScroll: true })
+  }
+  function clear() {
+    mark(new Set())
+    anchor.current = undefined
+    select(undefined)
+  }
+  function choose(
+    row: Row,
+    j: number,
+    e: Pick<MouseEvent, 'ctrlKey' | 'metaKey' | 'shiftKey'>,
+    gutter = false,
+  ) {
+    const multi = e.ctrlKey || e.metaKey
+    const i = row.index
+    if (e.shiftKey) {
+      const range = rowRange(
+        rows.map((r) => r.index),
+        anchor.current ?? selected?.i,
+        i,
+      )
+      mark(new Set(multi ? [...marked, ...range] : range))
+    } else if (multi || gutter) {
+      const next = new Set(marked)
+      if (multi && !group.length && active && active.index !== i) next.add(active.index)
+      if (next.has(i)) next.delete(i)
+      else next.add(i)
+      mark(next)
+      anchor.current = i
+      if (!next.has(i)) {
+        const first = rows.find((r) => next.has(r.index))
+        select(first ? { i: first.index, j } : undefined)
+        scroll.current?.focus({ preventScroll: true })
+        return
+      }
+    } else {
+      mark(new Set())
+      anchor.current = i
+    }
+    select({ i, j })
+    scroll.current?.focus({ preventScroll: true })
+  }
+  function multiCopy(items: Row[]) {
+    const escape = (v: Cell) => {
+      const text = valText(v)
+      return /[\t\r\n"]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text
+    }
+    return copyText(items.map((x) => visible.map((f) => escape(x.cells[f.i])).join('\t')).join('\n'))
+  }
+  function removeGroup() {
+    if (!tab || !canRemove) return
+    if (!group.length) {
+      if (active) remove(active)
+      return
+    }
+    stageMany(tab, (edits) =>
+      removeRows(
+        grid.rows,
+        edits,
+        group.map((r) => r.index),
+      ),
+    )
+    clear()
+  }
+  const refresh = (opts: Partial<Browse> = {}) => {
+    if (tab) void loadTable(tab, opts)
+    else if ('sql' in grid && typeof grid.sql === 'string') {
+      const stmts = splitSql(grid.sql, p.engine)
+      if (stmts.length !== 1 || !isRead(stmts[0]) || stmts[0].words[0] === 'WITH')
+        return toast('请在编辑器中确认后重新执行此语句', 'info')
+      void runQuery('current', false, grid.sql)
+    }
+  }
+  const go = (target: number, n = limit) => {
+    if (tab) refresh({ offset: target, size: n })
+    else {
+      setOff(target)
+      setSize(n)
+    }
+  }
+  const commitSearch = (term: string) => {
+    if (tab) refresh({ search: term, offset: 0 })
+    else {
+      setSearch(term)
+      setOff(0)
+    }
+  }
+  const rules = (items: Rule[]) => {
+    show(undefined)
+    if (tab) refresh({ filters: items, offset: 0 })
+    else {
+      setConditions(items)
+      setOff(0)
+    }
+  }
+  const changeSort = (i: number) => {
+    const next =
+      sort?.index !== i ? { index: i, desc: false } : !sort.desc ? { index: i, desc: true } : undefined
+    if (tab) refresh({ sort: next ? { column: fields[i].name, desc: next.desc } : undefined, offset: 0 })
+    else {
+      setLocalSort(next)
+      setOff(0)
+    }
+  }
+  const canEdit = (r: Row, c: Column) =>
+    !busy &&
+    !!c &&
+    !c.generated &&
+    !isBinary(c.type) &&
+    r.change?.action !== 'delete' &&
+    (r.index < 0 || editable)
+  function update(r: Row, j: number, value: Cell) {
+    if (!tab || !table || !canEdit(r, table.columns[j])) return
+    const c = table.columns[j],
+      old = grid.rows[r.index]
+    const values = { ...r.change?.values, [c.name]: value }
+    if (old && (old[j] === value || (old[j] !== null && value !== null && String(old[j]) === String(value))))
+      delete values[c.name]
+    stage(
+      tab,
+      r.index,
+      !old
+        ? { action: 'insert', values }
+        : Object.keys(values).length
+          ? { action: 'update', original: old, values }
+          : undefined,
+    )
+  }
+  function startEdit(row: Row, j: number) {
+    if (tab && table && canEdit(row, table.columns[j])) {
+      edit({ i: row.index, j, value: String(row.cells[j] ?? '') })
+    } else openModal({ kind: 'value', title: fields[j].name, value: row.cells[j] })
+  }
+  const finishEdit = (row: Row, j: number) => {
+    if (!editing || !table) return
+    try {
+      const old = row.cells[j]
+      if (!(old === null && editing.value === '')) update(row, j, asCell(table.columns[j], editing.value))
+      edit(undefined)
+    } catch (e) {
+      report(e)
+      edit(undefined)
+    }
+  }
+  function remove(row: Row) {
+    if (!tab) return
+    if (busy || (!editable && row.index >= 0)) return
+    if (row.index < 0 || row.change?.action === 'delete') stage(tab, row.index)
+    else stage(tab, row.index, { action: 'delete', original: grid.rows[row.index], values: {} })
+    select(undefined)
+  }
+  function copyMenu(r?: Row): MenuEntry[] {
+    const items = hasGroup && (!r || marked.has(r.index)) ? group : r ? [r] : rows
+    const cells = items.map((row) => row.cells)
+    const names = uniqueNames(fields)
+    return [
+      {
+        text: items === group ? '复制已选 ' + group.length + ' 行' : r ? '复制整行' : '复制当前页',
+        icon: Copy,
+        run: () => multiCopy(items),
+      },
+      {
+        text: '复制为 JSON',
+        icon: Braces,
+        run: () =>
+          copyText(
+            JSON.stringify(
+              cells.map((row) => Object.fromEntries(names.map((n, i) => [n, row[i]]))),
+              null,
+              2,
+            ),
+          ),
+      },
+      {
+        text: '复制为 INSERT',
+        disabled: fields.some((f) => f.binary || isBinary(f.type)),
+        icon: TextCursorInput,
+        run: () => copyText(insertScript(p.engine, name, names, cells)),
+      },
+    ]
+  }
+  function cellMenu(e: MouseEvent, r: Row, j: number) {
+    if (!marked.has(r.index)) {
+      mark(new Set())
+      anchor.current = r.index
+    }
+    select({ i: r.index, j })
+    if (marked.has(r.index) && group.length > 1) {
+      const items: MenuEntry[] = [...copyMenu(r)]
+      if (tab) {
+        items.push(
+          null,
+          { text: '批量修改…', icon: PencilLine, disabled: !canFill || busy, run: () => show('batch') },
+          {
+            text: '暂存删除 ' + group.length + ' 行',
+            icon: Trash2,
+            danger: true,
+            disabled: !canRemove,
+            run: removeGroup,
+          },
+        )
+      }
+      context(e, items)
+      return
+    }
+    const f = fields[j],
+      v = r.cells[j]
+    const entries: MenuEntry[] = [
+      { text: '复制单元格', key: 'Ctrl C', icon: Copy, run: () => copyText(valText(v)) },
+      {
+        text: '查看完整值',
+        icon: Maximize2,
+        run: () => openModal({ kind: 'value', title: f.name, value: v }),
+      },
+      {
+        text: '筛选该值',
+        icon: Filter,
+        run: () =>
+          rules([...filters, { column: f.name, op: v === null ? 'isnull' : 'eq', value: valText(v) }]),
+      },
+    ]
+    const tables = get().catalogs[profile]?.tables ?? []
+    const source = !tab ? resultOrigin(tables, fields, r.cells, j) : undefined
+    if (source) {
+      const base = source.table.name
+      entries.push(null)
+      if (source.primary.length)
+        entries.push({
+          text: '按主键查看源记录 · ' + base,
+          icon: KeyRound,
+          run: () => openTable(profile, base, 'rows', { filters: source.primary }),
+        })
+      if (source.same.length && !(source.column.pk && source.primary.length === 1))
+        entries.push({
+          text: '查看同值记录 · ' + base + '.' + source.column.name,
+          icon: Table2,
+          run: () => openTable(profile, base, 'rows', { filters: source.same }),
+        })
+      entries.push({
+        text: '查看源表结构 · ' + base,
+        icon: Columns3,
+        run: () => openTable(profile, base, 'columns'),
+      })
+    }
+    const originTable = table ?? source?.table
+    if (originTable && !unknownBinary && r.change?.action !== 'delete') {
+      const links = rowLinks(tables, originTable, source?.column.name ?? f.name, source?.projected ?? r.cells)
+      for (const link of links) {
+        const label = (link.reverse ? '查看引用记录 · ' : '查看关联记录 · ') + link.table
+        const repeat = links.some(
+          (other) => other !== link && link.reverse === other.reverse && link.table === other.table,
+        )
+        entries.push({
+          text: repeat ? label + ' (' + link.filters.map((f) => f.column).join(', ') + ')' : label,
+          icon: link.reverse ? ArrowRightLeft : Link2,
+          run: () => openTable(profile, link.table, 'rows', { filters: link.filters }),
+        })
+      }
+    }
+    if (tab && table && canEdit(r, table.columns[j]))
+      entries.push(
+        null,
+        { text: '编辑单元格', icon: Edit3, run: () => startEdit(r, j) },
+        {
+          text: '设为 NULL',
+          icon: Eraser,
+          disabled: !table.columns[j].nullable,
+          run: () => update(r, j, null),
+        },
+        { text: '编辑整行', run: () => show(r.index) },
+        { text: '暂存删除', danger: true, icon: Trash2, run: () => remove(r) },
+      )
+    if (tab && r.change)
+      entries.push({ text: '撤销该行更改', icon: RotateCcw, run: () => stage(tab, r.index) })
+    context(e, [...entries, null, ...copyMenu(r)])
+  }
+  function keyboard(e: KeyboardEvent) {
+    if (editing) return
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+      e.preventDefault()
+      selectAll()
+      return
+    }
+    if (e.key === 'Escape') {
+      clear()
+      return
+    }
+    if (hasGroup) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        e.preventDefault()
+        void multiCopy(group)
+        return
+      }
+      if (e.key === 'Delete' && tab) {
+        e.preventDefault()
+        removeGroup()
+        return
+      }
+      if (group.length > 1 && ['Enter', 'F2'].includes(e.key) && canFill) {
+        e.preventDefault()
+        show('batch')
+        return
+      }
+    }
+    if (!selected || !active) return
+    const { j } = selected
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+      e.preventDefault()
+      void copyText(valText(active.cells[j]))
+      return
+    }
+    if (['Enter', 'F2'].includes(e.key)) {
+      e.preventDefault()
+      startEdit(active, j)
+      return
+    }
+    if (e.key === 'Delete' && table?.columns[j].nullable) {
+      update(active, j, null)
+      return
+    }
+    if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return
+    e.preventDefault()
+    const i = rows.indexOf(active) + (e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0)
+    const next =
+      visible[
+        visible.findIndex((f) => f.i === j) + (e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0)
+      ]
+    if (rows[i] && next) {
+      choose(rows[i], next.i, e)
+      virtual.scrollToIndex(i, { align: 'auto' })
+      requestAnimationFrame(() =>
+        scroll.current
+          ?.querySelector('.cell.selected')
+          ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+      )
+    }
+  }
+  const page = Math.floor(offset / limit) + 1,
+    pages = Math.max(1, Math.ceil(count / limit))
+  return (
+    <div className="data-grid">
+      <div className="grid-actions">
+        <div className="input-icon grid-search">
+          <Search size={14} />
+          <input
+            aria-label="搜索数据"
+            placeholder={tab ? '搜索全表，回车应用' : '搜索结果…'}
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value)
+              if (!tab) commitSearch(e.target.value)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) commitSearch(draft)
+            }}
+          />
+          {draft && (
+            <button
+              title="清空搜索"
+              onClick={() => {
+                setDraft('')
+                commitSearch('')
+              }}
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+        <Button
+          tone={filters.length ? 'soft' : 'ghost'}
+          small
+          icon={ListFilter}
+          onClick={() => show('filters')}
+        >
+          筛选{filters.length ? ' ' + filters.length : ''}
+        </Button>
+        <MenuButton
+          small
+          tone="ghost"
+          title="显示或隐藏列"
+          icon={Columns3}
+          items={[
+            { text: '显示全部列', run: () => hide([]) },
+            null,
+            ...fields.map((f, i) => ({
+              text: f.name,
+              checked: !hidden.includes(i),
+              disabled: visible.length === 1 && !hidden.includes(i),
+              run: () => hide(hidden.includes(i) ? hidden.filter((n) => n !== i) : [...hidden, i]),
+            })),
+          ]}
+        >
+          列
+        </MenuButton>
+        {tab && (
+          <>
+            <span className="sep" />
+            <IconButton
+              small
+              icon={Plus}
+              title="新增行"
+              disabled={!writable || busy}
+              onClick={() => show(Math.min(0, ...Object.keys(tab.edits).map(Number)) - 1)}
+            />
+            <IconButton
+              small
+              icon={Minus}
+              title="暂存删除所选行"
+              disabled={!canRemove}
+              onClick={removeGroup}
+            />
+            <IconButton
+              small
+              icon={group.length > 1 ? PencilLine : Edit3}
+              title={group.length > 1 ? '批量修改所选行' : '编辑整行'}
+              disabled={
+                busy ||
+                (group.length > 1
+                  ? !canFill
+                  : !active || (!editable && active.index >= 0) || active.change?.action === 'delete')
+              }
+              onClick={() => (group.length > 1 ? show('batch') : active && show(active.index))}
+            />
+            {writable && (
+              <IconButton
+                small
+                title="粘贴表格数据  Ctrl+V"
+                icon={ClipboardPaste}
+                disabled={busy}
+                onClick={() => paste('')}
+              />
+            )}
+            {(!!tab.undo?.length || !!tab.redo?.length) && (
+              <>
+                <IconButton
+                  small
+                  icon={Undo2}
+                  title="撤销上一步  Ctrl+Z"
+                  disabled={busy || !tab.undo?.length}
+                  onClick={() => undoGrid(tab, 'undo')}
+                />
+                <IconButton
+                  small
+                  icon={Redo2}
+                  title="重做  Ctrl+Y"
+                  disabled={busy || !tab.redo?.length}
+                  onClick={() => undoGrid(tab, 'redo')}
+                />
+              </>
+            )}
+            {changed > 0 && (
+              <>
+                <Button tone="primary" icon={Check} small disabled={busy} onClick={() => show('commit')}>
+                  提交 {changed}
+                </Button>
+                <IconButton
+                  icon={RotateCcw}
+                  title="撤销全部未提交修改"
+                  small
+                  disabled={busy}
+                  onClick={() => stageMany(tab, () => ({}))}
+                />
+              </>
+            )}
+          </>
+        )}
+        <span className="grow" />
+        <IconButton
+          small
+          icon={RefreshCw}
+          title={tab ? '刷新数据' : '重新执行此结果的查询'}
+          disabled={busy}
+          onClick={() => refresh()}
+        />
+        <MenuButton
+          small
+          tone="ghost"
+          icon={Copy}
+          title="复制数据"
+          align="right"
+          items={copyMenu(active)}
+          disabled={!rows.length}
+        />
+        {tab && (
+          <IconButton
+            small
+            title="跨库传输当前表"
+            icon={ArrowRightLeft}
+            disabled={busy || !!changed || !count}
+            onClick={() => openModal({ kind: 'transfer', profile, table: tab.table, sourceView: tab.browse })}
+          />
+        )}
+        {tab && writable && (
+          <Button
+            small
+            tone="ghost"
+            icon={Upload}
+            disabled={busy || !!changed}
+            onClick={() => openModal({ kind: 'import', profile, table: tab.table })}
+          >
+            导入
+          </Button>
+        )}
+        <Button
+          small
+          tone="ghost"
+          icon={Download}
+          disabled={!count || !!changed}
+          onClick={() =>
+            openModal({
+              kind: 'export',
+              profile,
+              name,
+              source: hasGroup ? undefined : tab?.browse,
+              fields,
+              rows: hasGroup ? group.map((r) => r.cells) : filtered,
+              count: hasGroup ? group.length : count,
+              selection: hasGroup,
+            })
+          }
+        >
+          导出
+        </Button>
+      </div>
+      {!!filters.length && (
+        <div className="applied-filters">
+          {filters.map((f, i) => (
+            <button key={i} onClick={() => rules(filters.filter((_, j) => j !== i))}>
+              {f.column} {operators[f.op]} {f.op.endsWith('null') ? '' : f.value}
+              <X size={12} />
+            </button>
+          ))}
+          <button onClick={() => rules([])}>清除全部</button>
+        </div>
+      )}
+      <div
+        className="grid-scroll"
+        role="grid"
+        aria-multiselectable="true"
+        aria-label={name}
+        ref={scroll}
+        tabIndex={0}
+        onPaste={(e) => {
+          if (editing || !(tab && writable) || busy) return
+          const text = e.clipboardData.getData('text/plain')
+          if (!text) return
+          e.preventDefault()
+          paste(text)
+        }}
+        onKeyDown={keyboard}
+        style={vars({ '--g-cols': template, '--g-row': line + 'px' })}
+      >
+        <div className="grid-inner">
+          <div className="grid-head" role="row">
+            <button
+              type="button"
+              className={cx('row-number', hasGroup && 'marked')}
+              title={all ? '清除选择' : '选择当前页  Ctrl+A'}
+              disabled={!rows.length}
+              onClick={() => (all ? clear() : selectAll())}
+            >
+              {all ? <SquareCheck size={15} /> : hasGroup ? <SquareMinus size={15} /> : <Hash size={13} />}
+            </button>
+            {visible.map((f, k) => (
+              <div
+                className={cx('heading', sort?.index === f.i && 'sorted')}
+                key={f.i}
+                role="columnheader"
+                title={
+                  f.name +
+                  ' · ' +
+                  f.type +
+                  (f.origin ? ' · 来源 ' + f.origin.table + '.' + f.origin.column : '')
+                }
+                onClick={() => changeSort(f.i)}
+              >
+                <TypeIcon f={f} />
+                <span className="truncate">{f.name}</span>
+                {sort?.index === f.i ? (
+                  sort.desc ? (
+                    <ArrowDown size={13} />
+                  ) : (
+                    <ArrowUp size={13} />
+                  )
+                ) : (
+                  <ArrowUpDown size={12} className="sort-icon" />
+                )}
+                <i
+                  className="resize-col"
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => {
+                    const start = e.currentTarget.parentElement?.offsetWidth || baseWidths[k]
+                    drag(e, (dx) =>
+                      setWidths((w) => ({ ...w, [f.i]: Math.max(55, Math.min(800, start + dx)) })),
+                    )
+                  }}
+                  onDoubleClick={() =>
+                    setWidths((w) => ({
+                      ...w,
+                      [f.i]: Math.min(
+                        500,
+                        Math.max(
+                          widthFor(f),
+                          ...rows
+                            .slice(0, 120)
+                            .map((r) => valText(r.cells[f.i]).replace(/[^\x00-\xff]/g, 'aa').length * 8 + 24),
+                        ),
+                      ),
+                    }))
+                  }
+                />
+              </div>
+            ))}
+          </div>
+          <div className="grid-body" style={{ height: virtual.getTotalSize() }}>
+            {virtual.getVirtualItems().map((v) => {
+              const r = rows[v.index]
+              if (!r) return null
+              return (
+                <div
+                  role="row"
+                  key={v.key}
+                  aria-selected={marked.has(r.index)}
+                  className={cx(
+                    'grid-row',
+                    r.change?.action,
+                    (marked.has(r.index) || selected?.i === r.index) && 'row-selected',
+                  )}
+                  style={{ transform: 'translateY(' + v.start + 'px)' }}
+                >
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    className={cx('row-number', marked.has(r.index) && 'marked')}
+                    onClick={(e) => choose(r, visible[0]?.i || 0, e, true)}
+                    aria-pressed={marked.has(r.index)}
+                    aria-label={
+                      r.index < 0 ? '选择新增行 ' + -r.index : '选择第 ' + (r.index + 1 + offset) + ' 行'
+                    }
+                    title="点击多选，Shift 连续选择"
+                  >
+                    {marked.has(r.index) ? (
+                      <SquareCheck size={15} />
+                    ) : r.index < 0 ? (
+                      '+'
+                    ) : (
+                      r.index + 1 + offset
+                    )}
+                  </button>
+                  {visible.map((f) => {
+                    const j = f.i,
+                      value = r.cells[j]
+                    const sel = selected?.i === r.index && selected.j === j
+                    const isEditing = editing?.i === r.index && editing.j === j
+                    const modified = r.change && Object.hasOwn(r.change.values, f.name)
+                    return (
+                      <div
+                        role="gridcell"
+                        key={j}
+                        title={valText(value).slice(0, 600)}
+                        className={cx(
+                          'cell',
+                          sel && 'selected',
+                          isNumeric(f.type) && 'num',
+                          modified && 'modified',
+                          isEditing && 'editing',
+                        )}
+                        onClick={(e) => {
+                          if (!isEditing) choose(r, j, e)
+                        }}
+                        onContextMenu={(e) => cellMenu(e, r, j)}
+                        onDoubleClick={() => startEdit(r, j)}
+                      >
+                        {isEditing ? (
+                          <input
+                            autoFocus
+                            onFocus={(e) => e.target.select()}
+                            value={editing.value}
+                            onBlur={() => finishEdit(r, j)}
+                            onChange={(e) => edit({ ...editing, value: e.target.value })}
+                            onKeyDown={(e) => {
+                              e.stopPropagation()
+                              if (e.nativeEvent.isComposing) return
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                finishEdit(r, j)
+                              }
+                              if (e.key === 'Escape') {
+                                e.preventDefault()
+                                edit(undefined)
+                              }
+                            }}
+                          />
+                        ) : (
+                          <span className="truncate">
+                            <Display value={value} field={f} added={r.index < 0 && !modified} />
+                          </span>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+        {!rows.length && (
+          <div className="empty-grid">
+            <Empty
+              title={filters.length || search || tab?.browse.search ? '没有匹配的记录' : '暂无数据'}
+              icon={Table2}
+            />
+          </div>
+        )}
+      </div>
+      <div className="pagination">
+        <span>
+          {count ? `${offset + 1} – ${Math.min(offset + limit, count)}` : '0'}
+          <span className="muted">　共 {count.toLocaleString()} 行</span>
+        </span>
+        {grid.more && <span className="warning">已到结果上限</span>}
+        {tab && !editable && (
+          <span className="muted">
+            {unknownBinary
+              ? '检测到二进制值，本页只读'
+              : p.readOnly
+                ? '只读连接'
+                : table?.kind === 'view'
+                  ? '只读视图'
+                  : table?.transactional === false
+                    ? '表引擎不支持事务'
+                    : '无可编辑主键'}
+          </span>
+        )}
+        {hasGroup && (
+          <div className="marked-tools">
+            <strong>已选 {group.length} 行</strong>
+            {canFill && (
+              <Button small tone="ghost" icon={PencilLine} disabled={busy} onClick={() => show('batch')}>
+                批量修改
+              </Button>
+            )}
+            <IconButton small icon={X} title="清除选中  Esc" onClick={clear} />
+          </div>
+        )}
+        {tab && editable && !changed && !hasGroup && (
+          <span className="grid-hint muted">双击编辑 · 点击行号多选</span>
+        )}
+        <span className="grow" />
+        <label className="select-small">
+          <select
+            value={limit}
+            aria-label="每页行数"
+            disabled={busy}
+            onChange={(e) => go(0, Number(e.target.value))}
+          >
+            {[25, 50, 100, 200, 500, 1000].map((n) => (
+              <option key={n} value={n}>
+                {n} 行 / 页
+              </option>
+            ))}
+          </select>
+          <ChevronDown size={13} />
+        </label>
+        <IconButton
+          icon={ChevronsLeft}
+          title="第一页"
+          small
+          disabled={offset === 0 || busy}
+          onClick={() => go(0)}
+        />
+        <IconButton
+          icon={ChevronLeft}
+          title="上一页"
+          small
+          disabled={offset === 0 || busy}
+          onClick={() => go(Math.max(0, offset - limit))}
+        />
+        <span className="page-num">
+          {page} <span className="muted">/ {pages}</span>
+        </span>
+        <IconButton
+          icon={ChevronRight}
+          title="下一页"
+          small
+          disabled={page >= pages || busy}
+          onClick={() => go(offset + limit)}
+        />
+        <IconButton
+          icon={ChevronsRight}
+          title="最后一页"
+          small
+          disabled={page >= pages || busy}
+          onClick={() => go((pages - 1) * limit)}
+        />
+      </div>
+      {modal === 'filters' && (
+        <FilterModal fields={fields} value={filters} close={() => show(undefined)} submit={rules} />
+      )}
+      {pasted !== undefined && tab && writable && table && (
+        <PasteModal
+          tab={tab}
+          table={table}
+          text={pasted}
+          selected={active ? selected?.j : undefined}
+          indices={
+            !editable || !active
+              ? []
+              : (hasGroup ? group : rows.slice(rows.indexOf(active))).map((r) => r.index)
+          }
+          exact={hasGroup}
+          visible={visible.map((f) => f.i)}
+          close={(insert) => {
+            paste(undefined)
+            if (insert) {
+              clear()
+              requestAnimationFrame(() => virtual.scrollToIndex(0, { align: 'start' }))
+            }
+          }}
+        />
+      )}
+      {modal === 'batch' && tab && table && canFill && (
+        <BatchUpdateModal
+          tab={tab}
+          table={table}
+          ids={group.map((row) => row.index)}
+          initial={selected?.j}
+          close={() => {
+            show(undefined)
+            scroll.current?.focus({ preventScroll: true })
+          }}
+        />
+      )}
+      {modal === 'commit' && tab && table && (
+        <CommitModal tab={tab} table={table} close={() => show(undefined)} />
+      )}
+      {typeof modal === 'number' && tab && table && (
+        <RowModal index={modal} tab={tab} table={table} close={() => show(undefined)} />
+      )}
+    </div>
+  )
+}
