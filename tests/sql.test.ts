@@ -53,7 +53,11 @@ test('statement at caret and safety check do not mistake literals or nested WHER
 test('Read-only checks include executed plans, output files and engine-specific comments', () => {
   for (const engine of engines) {
     assert.equal(isRead(splitSql("SELECT 'INTO' AS label /* DELETE */", engine)[0]), true)
-    assert.equal(isRead(splitSql('EXPLAIN SELECT 42', engine)[0]), true)
+    // These engines use dedicated plan requests rather than EXPLAIN SELECT.
+    assert.equal(
+      isRead(splitSql('EXPLAIN SELECT 42', engine)[0]),
+      engine !== 'sqlserver' && engine !== 'oracle',
+    )
     assert.equal(isRead(splitSql('EXPLAIN ANALYZE DELETE FROM t', engine)[0]), false)
     assert.equal(isRead(splitSql('EXPLAIN (ANALYZE) INSERT INTO t VALUES (1)', engine)[0]), false)
     assert.equal(isRead(splitSql("SELECT 42 INTO OUTFILE 'test.csv'", engine)[0]), false)
@@ -116,7 +120,7 @@ test('New engine defaults, design capabilities and copy targets are explicit', (
     const p = blankProfile(engine)
     assert.ok(engineNames[engine])
     assert.equal(hasNativeDump(engine), ['mysql', 'mariadb', 'postgres'].includes(engine))
-    assert.equal(p.readOnly, engine === 'clickhouse')
+    assert.equal(p.readOnly, engine === 'clickhouse' || engine === 'redis' || engine === 'mongodb')
   }
   const duck = blankProfile('duckdb')
   assert.equal(duck.port, 0)
@@ -130,6 +134,14 @@ test('New engine defaults, design capabilities and copy targets are explicit', (
   assert.equal(blankProfile('clickhouse').port, 8123)
   const create = (e: (typeof engines)[number]) => createSql(e, 'sample', [newColumn(e, true)])
   assert.match(create('tidb'), /AUTO_INCREMENT.*\n.*PRIMARY KEY/s)
+  for (const e of ['oceanbase', 'seekdb'] as const) {
+    assert.equal(blankProfile(e).port, 2881)
+    assert.match(create(e), /AUTO_INCREMENT.*PRIMARY KEY/s)
+    assert.doesNotMatch(create(e), /ENGINE=InnoDB/)
+    const s = splitSql("SELECT :param, :param, ':not', `a;b` # comment;", e)
+    assert.equal(s.length, 1)
+    assert.deepEqual(bindStatement(e, s[0], [{ name: 'param', value: '中文' }]).values, ['中文', '中文'])
+  }
   assert.match(create('cockroachdb'), /AS IDENTITY/)
   assert.match(create('duckdb'), /PRIMARY KEY/)
   assert.doesNotMatch(create('duckdb'), /IDENTITY|AUTO/)

@@ -47,15 +47,22 @@ export class BulkJobs {
 export function ensureRunning(task: TaskProgress) {
   if (task.phase === 'cancelling') throw new Error('已取消数据任务')
 }
-export async function* readBatches(
+export function readBatches(
   db: Bridge,
   task: TaskProgress,
   table: string,
   columns: string[],
   view?: Browse,
 ): AsyncGenerator<Cell[][]> {
+  return cursorBatches(db, task, () => db.request('startRead', { table, columns, view }))
+}
+export async function* cursorBatches(
+  db: Bridge,
+  task: TaskProgress,
+  start: () => Promise<unknown>,
+): AsyncGenerator<Cell[][]> {
   ensureRunning(task)
-  await db.request('startRead', { table, columns, view })
+  await start()
   try {
     while (true) {
       ensureRunning(task)

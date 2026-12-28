@@ -10,7 +10,7 @@ import {
   Search,
   Table2,
 } from 'lucide-react'
-import { type Cell, type MatchSummary, type RowDelta, isPg, MAX_SQL } from '../shared/model'
+import { isNonSql, type Cell, type MatchSummary, type RowDelta, isPg, MAX_SQL } from '../shared/model'
 import { asChange, matchPlan } from '../shared/match'
 import { changeSql } from '../shared/sql'
 import { call, message } from './api'
@@ -40,7 +40,7 @@ export default function Match({ profile, initial }: { profile: string; initial?:
     jobs = useApp((s) => s.jobs)
   const [source, from] = useState(profile)
   const [target, to] = useState(
-    () => get().profiles.find((p) => p.id !== profile && catalogs[p.id])?.id ?? '',
+    () => get().profiles.find((p) => !isNonSql(p.engine) && p.id !== profile && catalogs[p.id])?.id ?? '',
   )
   const [table, origin] = useState(initial ?? '')
   const [destination, dest] = useState(() =>

@@ -90,7 +90,9 @@ function Meta({ tab, table }: { tab: TableTab; table: Table }) {
       <>
         <div className="toolbar secondary">
           <span className="muted">
-            {p.engine === 'postgres' ? '根据目录生成的结构参考，请核对依赖项' : '对象定义'}
+            {p.engine === 'postgres' || (['sqlserver', 'oracle'].includes(p.engine) && table.kind === 'table')
+              ? '根据目录生成的结构参考，请核对约束、索引与依赖项'
+              : '对象定义'}
           </span>
           <span className="grow" />
           <Button small tone="ghost" icon={Copy} onClick={() => copyText(tab.ddl!)}>

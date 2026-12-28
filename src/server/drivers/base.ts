@@ -1,9 +1,10 @@
 import type { Tunnel } from '../ssh'
-import type { Cell, Grid, Profile, Table, Catalog, Column } from '../../shared/model'
-import { MAX_BYTES } from '../../shared/model'
-import { quote } from '../../shared/sql'
+import type { Cell, Grid, Profile, Table, Catalog, Column, TxOp } from '../../shared/model'
+import { MAX_BYTES, isMysql } from '../../shared/model'
+import { quote, Binder, columnValue } from '../../shared/sql'
 
 export type Probe = { version: string; databases: string[]; schemas: string[] }
+export type TransactionOp = TxOp | 'save' | 'rollbackTo' | 'release'
 export const EMPTY = (): Grid => ({ fields: [], rows: [], more: false, affected: 0 })
 export function cell(value: unknown): Cell {
   if (value === undefined || value === null) return null
@@ -71,6 +72,27 @@ export abstract class Driver {
   abstract stream(sql: string, params: Cell[]): AsyncGenerator<unknown[]>
   abstract catalog(): Promise<Catalog>
   abstract ddl(t: Table): Promise<string>
+  async insertMany(prefix: string, rows: Cell[][], types: string[]): Promise<Grid> {
+    const bind = new Binder(this.profile.engine)
+    const values = rows.map(
+      (row) =>
+        '(' +
+        row.map((value, i) => bind.bind(columnValue(this.profile.engine, types[i], value))).join(', ') +
+        ')',
+    )
+    return this.query(prefix + 'VALUES ' + values.join(', '), bind.values)
+  }
+  async transaction(op: TransactionOp) {
+    const sql = {
+      begin: isMysql(this.profile.engine) ? 'START TRANSACTION' : 'BEGIN',
+      commit: 'COMMIT',
+      rollback: 'ROLLBACK',
+      save: 'SAVEPOINT dbsail_batch',
+      rollbackTo: 'ROLLBACK TO SAVEPOINT dbsail_batch',
+      release: 'RELEASE SAVEPOINT dbsail_batch',
+    }[op]
+    await this.query(sql)
+  }
   async cancel(): Promise<void> {}
   protected q(name: string) {
     return quote(this.profile.engine, name)
@@ -82,5 +104,17 @@ export abstract class Driver {
   }
   protected async scalar(sql: string, params: Cell[] = []) {
     return (await this.rows(sql, params))[0]?.[0]
+  }
+}
+
+export abstract class InspectorDriver extends Driver {
+  async query(): Promise<Grid> {
+    throw new Error('此连接仅支持只读浏览，不支持 SQL。')
+  }
+  async *stream(): AsyncGenerator<never> {
+    throw new Error('此连接不支持 SQL 流式查询。')
+  }
+  async ddl(): Promise<string> {
+    throw new Error('此连接不支持 SQL 表定义。')
   }
 }

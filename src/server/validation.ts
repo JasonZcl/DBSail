@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { mongoQueryLimit, mongoPageLimit } from '../shared/mongo'
+import { redisTypes } from '../shared/redis'
 import { engines, MAX_BATCH, MAX_TRANSFER, MAX_QUERY, MAX_SQL, operators, type Method } from '../shared/model'
 
 const str = z.string().max(512)
@@ -29,6 +31,7 @@ const creds = z.object({
     port: z.number().int().min(0).max(65535),
     user: str,
     database: str,
+    authDatabase: str.optional(),
     schema: str,
     file,
     tls: z.boolean(),
@@ -62,6 +65,14 @@ const browse = table.extend({
   offset: z.number().int().min(0),
   size: z.number().int().min(1).max(MAX_QUERY),
 })
+const mongoSelection = identity
+  .extend({
+    collection: nonempty,
+    filter: z.string().max(mongoQueryLimit),
+    sort: z.string().max(mongoQueryLimit),
+    projection: z.string().max(mongoQueryLimit),
+  })
+  .strict()
 const empty = z.nullish(z.never())
 export const validators: Record<Method, z.ZodType> = {
   init: empty,
@@ -83,6 +94,33 @@ export const validators: Record<Method, z.ZodType> = {
     })
     .strict(),
   catalog: identity,
+  mongoCount: mongoSelection,
+  mongoExport: mongoSelection
+    .extend({ expected: z.number().int().min(1).max(MAX_TRANSFER), name: nonempty.trim().min(1) })
+    .strict(),
+  mongoFind: mongoSelection
+    .extend({
+      offset: z.number().int().min(0).max(2147483647),
+      size: z.number().int().min(1).max(mongoPageLimit),
+    })
+    .strict(),
+  mongoIndexes: identity.extend({ collection: nonempty }).strict(),
+  redisScan: identity
+    .extend({
+      pattern: str,
+      cursor: z.string().regex(/^(?:0|[1-9]\d{0,19})$/),
+      type: z.enum(redisTypes).optional(),
+    })
+    .strict(),
+  redisRead: identity
+    .extend({
+      token: z
+        .string()
+        .max(43691)
+        .regex(/^[A-Za-z0-9_-]*$/),
+      cursor: z.string().regex(/^(?:0|[1-9]\d{0,19})(?:-\d{1,20})?$/),
+    })
+    .strict(),
   resetDemo: empty,
   execute: identity.extend({
     sql: z.string().min(1).max(MAX_SQL),

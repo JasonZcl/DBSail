@@ -9,11 +9,19 @@ import {
   HardDriveDownload,
   Upload,
 } from 'lucide-react'
-import { MAX_QUERY, MAX_BATCH, MAX_TRANSFER, type CopyColumn, type Cell } from '../shared/model'
+import {
+  isNonSql,
+  implicitDdl,
+  MAX_QUERY,
+  MAX_BATCH,
+  MAX_TRANSFER,
+  type CopyColumn,
+  type Cell,
+} from '../shared/model'
 import { backupTitle, dumpIssue, dumps, hasNativeDump } from '../shared/backup'
 import { copyColumns, copySql, fileColumns } from '../shared/copy'
 import { fieldTypes } from '../shared/design'
-import { isBinary, isMysql } from '../shared/sql'
+import { isBinary } from '../shared/sql'
 import { readWorkbook, type ExcelBook } from '../shared/excel'
 import { parseFile, serialize, type Format } from '../shared/exchange'
 import { Button, cx, Field, Modal, Spinner, Toggle } from './primitives'
@@ -25,6 +33,7 @@ import { MetaTable } from './TablePane'
 import { uniqueNames } from './gridLogic'
 
 type BackupOpts = Extract<ModalType, { kind: 'backup' }>
+type MongoExportOpts = Extract<ModalType, { kind: 'mongoExport' }>
 type ExportOpts = Extract<ModalType, { kind: 'export' }>
 type ImportOpts = Extract<ModalType, { kind: 'import' | 'transfer' }>
 const formats: Record<Format, string> = { csv: 'CSV', json: 'JSON', sql: 'SQL', xlsx: 'Excel' }
@@ -129,6 +138,66 @@ function Backup({ profile }: { profile: string }) {
     </Modal>
   )
 }
+function ExportDocuments({ data }: { data: MongoExportOpts }) {
+  const { profile, query, expected } = data
+  const [name, setName] = useState(query.collection.slice(0, 100))
+  const [busy, setBusy] = useState(false)
+  const [error, fail] = useState('')
+  const over = expected > MAX_TRANSFER
+  async function save() {
+    if (busy || over || !name.trim()) return
+    setBusy(true)
+    fail('')
+    try {
+      const file = await job(profile, '导出文档', () =>
+        call('mongoExport', { id: profile, ...query, name: name.trim(), expected }),
+      )
+      if (file) {
+        dismiss()
+        toast(saveGenerated(file, '篇'))
+      }
+    } catch (e) {
+      fail(message(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (busy) return <BulkProgress id={profile} kind="export" subtitle={name.trim() + '.json'} />
+  return (
+    <Modal
+      title="导出全部匹配文档"
+      icon={Download}
+      footer={
+        <>
+          <small className="grow">{expected.toLocaleString()} 篇文档 · 扩展 JSON</small>
+          <Button onClick={dismiss}>取消</Button>
+          <Button tone="primary" icon={Download} onClick={save} disabled={over || !name.trim()}>
+            开始导出
+          </Button>
+        </>
+      }
+    >
+      <div className="column exchange-form">
+        <strong className="truncate">
+          {profileBy(profile)?.name} / {query.collection}
+        </strong>
+        <Field label="文件名" hint="自动添加 .json 后缀。">
+          <input aria-label="文件名" value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <p className="muted">
+          按当前筛选、字段和排序从头读取，保存为包含 BSON 类型标记的 JSON 数组。文件上限 2
+          GiB。导出期间请避免修改来源数据。
+        </p>
+        {(error || over) && (
+          <p role="alert" className="inline-error">
+            {over ? '超过 1,000 万篇，请先缩小筛选范围。' : error}
+          </p>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
 function ExportFile({ data }: { data: ExportOpts }) {
   const { name, fields, profile, source, rows, count } = data
   const [format, choose] = useState<Format>('csv')
@@ -185,6 +254,7 @@ function ExportFile({ data }: { data: ExportOpts }) {
         profileItem.engine,
         title.trim(),
         safe,
+        data.schema,
       )
       download(content, title.trim() + '.' + format, types[format])
       dismiss()
@@ -308,6 +378,9 @@ function ExportFile({ data }: { data: ExportOpts }) {
             description="为可能被识别为公式的字符串加单引号。CSV 将 NULL 导出为空字段。"
           />
         )}
+        {format === 'sql' && (profileItem.engine === 'sqlserver' || profileItem.engine === 'oracle') && (
+          <p className="muted">生成 INSERT 前，请在导出字段中取消选择目标表的自动生成列。</p>
+        )}
         {format === 'json' && <p className="muted">保留 NULL。精确小数和部分大整数按字符串导出。</p>}
         {error && <p className="inline-error">{error}</p>}
       </div>
@@ -341,7 +414,7 @@ export function PickTable({
         <select value={profile} onChange={(e) => choose(e.target.value)}>
           <option value="">选择连接</option>
           {profiles
-            .filter((p) => !(write && p.readOnly))
+            .filter((p) => !isNonSql(p.engine) && !(write && p.readOnly))
             .map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -518,10 +591,10 @@ function Load({ data }: { data: ImportOpts }) {
     invalid = ''
   if (definition && destination && columns.length) {
     if (catalog?.tables.some((t) => t.name === destination)) invalid = '已存在同名对象，请更换名称。'
-    else if (tx && isMysql(engine)) invalid = '创建新表前请先提交或回滚当前事务。'
+    else if (tx && implicitDdl(engine)) invalid = '创建新表前请先提交或回滚当前事务。'
     else
       try {
-        ddl = copySql(engine, destination, definition)
+        ddl = copySql(engine, destination, definition, profileBy(profile)?.schema)
       } catch (e) {
         invalid = message(e)
       }
@@ -888,7 +961,12 @@ function Load({ data }: { data: ImportOpts }) {
     </Modal>
   )
 }
-export default function DataTools({ modal }: { modal: ExportOpts | ImportOpts | BackupOpts }) {
+export default function DataTools({
+  modal,
+}: {
+  modal: ExportOpts | ImportOpts | BackupOpts | MongoExportOpts
+}) {
+  if (modal.kind === 'mongoExport') return <ExportDocuments data={modal} />
   if (modal.kind === 'backup') return <Backup profile={modal.profile} />
   return modal.kind === 'export' ? <ExportFile data={modal} /> : <Load data={modal} />
 }

@@ -183,3 +183,52 @@ test('DuckDB and ClickHouse JSON plans map engine-specific scans, sorts and tabl
   assert.equal(ch.steps[1].kind, 'scan')
   assert.deepEqual(explainPlan('duckdb', grid(['explain_value'], [['bad data']])).steps, [])
 })
+
+test('OceanBase and seekdb reconstruct split JSON, order child operators and distinguish time from cost', () => {
+  const tree = {
+    ID: 0,
+    OPERATOR: 'MERGE JOIN ',
+    NAME: '',
+    'EST.ROWS': 3,
+    'EST.TIME(us)': 42,
+    CHILD_2: { ID: 2, OPERATOR: 'TABLE FULL SCAN', NAME: '客户', 'EST.ROWS': 8 },
+    CHILD_1: {
+      ID: 1,
+      OPERATOR: 'TABLE RANGE SCAN',
+      NAME: 'orders(idx_price)',
+      'EST.ROWS': 2,
+      output: 'output([orders.price])',
+    },
+  }
+  const lines = JSON.stringify(tree, null, 2)
+    .split('\n')
+    .map((s) => [s])
+  for (const engine of ['oceanbase', 'seekdb'] as const) {
+    const { steps } = explainPlan(engine, grid(['Query Plan'], lines))
+    assert.deepEqual(
+      steps.map((s) => [s.kind, s.depth, s.parent]),
+      [
+        ['join', 0, undefined],
+        ['index', 1, '0'],
+        ['scan', 1, '0'],
+      ],
+    )
+    assert.equal(steps[0].cost, undefined)
+    assert.ok(steps[0].facts.some(([label, value]) => label.includes('µs') && value === '42'))
+    assert.equal(steps[1].index, 'idx_price')
+    assert.equal(steps[1].relation, 'orders')
+    assert.equal(steps[1].rows, 2)
+    assert.deepEqual(
+      steps.filter(needsReview).map((s) => s.relation),
+      ['客户'],
+    )
+    assert.equal(visibleSteps(steps, new Set(['0'])).length, 1)
+    const partial = explainPlan(engine, { ...grid(['Query Plan'], lines.slice(0, -2)), more: true })
+    assert.deepEqual(partial, { steps: [], truncated: true })
+    assert.equal(
+      explainPlan(engine, grid(['Query Plan'], [[JSON.stringify({ OPERATOR: 'TABLE GET', NAME: 'events' })]]))
+        .steps[0].kind,
+      'index',
+    )
+  }
+})

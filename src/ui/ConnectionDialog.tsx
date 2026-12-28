@@ -19,7 +19,8 @@ import {
   engines,
   isFileEngine,
   isMysql,
-  isPg,
+  isNonSql,
+  hasSchemas,
   ports,
   queryOnly,
   type Engine,
@@ -51,7 +52,11 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
   const [error, setError] = useState('')
   const sqlite = p.engine === 'sqlite',
     local = isFileEngine(p.engine),
-    pg = isPg(p.engine),
+    scoped = hasSchemas(p.engine),
+    oracle = p.engine === 'oracle',
+    redis = p.engine === 'redis',
+    mongo = p.engine === 'mongodb',
+    mssql = p.engine === 'sqlserver',
     clickhouse = p.engine === 'clickhouse'
   const edit = !!profile?.id
   const patch = (part: Partial<Profile>) => {
@@ -69,6 +74,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
           'serverKey',
           'ssh',
           'database',
+          'authDatabase',
           'schema',
           'readOnly',
         ].includes(k),
@@ -139,7 +145,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
         const res = await call('test', data)
         setTest(res)
       } else {
-        if (local ? !creating : p.database.trim() || pg || clickhouse) await call('test', data)
+        if (local ? !creating : p.database.trim() || scoped || clickhouse) await call('test', data)
         await saveProfile(data)
       }
     } catch (e) {
@@ -152,7 +158,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
     <Modal
       title={edit ? '编辑连接' : '新建连接'}
       icon={Database}
-      width={622}
+      width={758}
       onClose={() => {
         if (!busy) dismiss()
       }}
@@ -195,11 +201,13 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
               aria-pressed={p.engine === engine}
               aria-label={engineNames[engine]}
               disabled={edit && engine !== p.engine}
-              className={cx(p.engine === engine && 'active')}
+              className={cx('engine-option', p.engine === engine && 'active', isNonSql(engine) && 'span2')}
               onClick={() => engineChange(engine)}
             >
               <EngineIcon size={19} engine={engine} />
-              {engineNames[engine]}
+              <span>{engineNames[engine]}</span>
+              {engine === 'redis' && <small>键值 · 只读浏览</small>}
+              {engine === 'mongodb' && <small>文档 · 只读浏览</small>}
               {p.engine === engine && <Check size={13} />}
             </button>
           ))}
@@ -368,8 +376,26 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                   onChange={(e) => patch({ port: Number(e.target.value) })}
                 />
               </Field>
-              <Field label="用户名" className="span2">
-                <input autoComplete="off" value={p.user} onChange={(e) => patch({ user: e.target.value })} />
+              <Field
+                label="用户名"
+                className="span2"
+                hint={
+                  p.engine === 'oceanbase'
+                    ? '使用 MySQL 模式租户，例如 app@tenant。'
+                    : redis
+                      ? 'ACL 用户名，默认使用 default。'
+                      : mongo
+                        ? '未启用认证时可留空。'
+                        : undefined
+                }
+              >
+                <input
+                  aria-label="用户名"
+                  placeholder={p.engine === 'oceanbase' ? '用户名@租户名' : undefined}
+                  autoComplete="off"
+                  value={p.user}
+                  onChange={(e) => patch({ user: e.target.value })}
+                />
               </Field>
               <Field label="密码" className="span2">
                 <div className="password-wrap">
@@ -377,7 +403,11 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                     type={peek ? 'text' : 'password'}
                     autoComplete="new-password"
                     value={password ?? ''}
-                    placeholder={profile?.hasPassword ? '保留已有密码' : '输入密码'}
+                    placeholder={
+                      profile?.hasPassword && profile.authDatabase === p.authDatabase
+                        ? '保留已有密码'
+                        : '输入密码'
+                    }
                     onChange={(e) => {
                       pass(e.target.value)
                       setTest(undefined)
@@ -393,14 +423,18 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                 </div>
               </Field>
               <Field
-                label="数据库"
-                className={pg ? 'span2' : 'full'}
+                label={oracle ? '服务名' : redis ? '数据库编号' : '数据库'}
+                className={scoped || mongo ? 'span2' : 'full'}
                 hint={
-                  pg
-                    ? '切换数据库后重新测试可更新架构列表。'
-                    : clickhouse
-                      ? '请使用 HTTP 端口（通常为 8123）或 HTTPS 端口（通常为 8443）。'
-                      : '测试连接后可从下拉列表选择数据库。'
+                  redis
+                    ? '输入非负整数，默认使用 0。支持 Redis 单机直连。'
+                    : oracle
+                      ? '使用服务名直连，例如 FREEPDB1。'
+                      : scoped
+                        ? '切换数据库后重新测试可更新架构列表。'
+                        : clickhouse
+                          ? '请使用 HTTP 端口（通常为 8123）或 HTTPS 端口（通常为 8443）。'
+                          : '测试连接后可从下拉列表选择数据库。'
                 }
               >
                 <input
@@ -415,13 +449,33 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                   ))}
                 </datalist>
               </Field>
-              {pg && (
-                <Field label="架构" className="span2">
+              {mongo && (
+                <Field label="认证库" className="span2" hint="用户创建时所在的数据库，默认 admin。">
+                  <input
+                    aria-label="认证库"
+                    value={p.authDatabase ?? ''}
+                    placeholder="admin"
+                    onChange={(e) => patch({ authDatabase: e.target.value })}
+                  />
+                </Field>
+              )}
+              {scoped && (
+                <Field
+                  label="架构"
+                  className="span2"
+                  hint={
+                    mssql
+                      ? '工作台自动限定架构。手写 SQL 请指定架构。'
+                      : oracle
+                        ? '留空使用用户名对应的架构，注意大小写。'
+                        : undefined
+                  }
+                >
                   <input
                     list="schemas"
                     value={p.schema}
                     onChange={(e) => patch({ schema: e.target.value })}
-                    placeholder="public"
+                    placeholder={oracle ? p.user.toUpperCase() || '当前用户' : blankProfile(p.engine).schema}
                   />
                   <datalist id="schemas">
                     {test?.schemas.map((n) => (
@@ -440,15 +494,19 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
             disabled={(local && creating) || queryOnly(p.engine)}
             onChange={(v) => patch({ readOnly: v })}
             description={
-              clickhouse
-                ? '支持查询、浏览、导出和作为传输来源。'
-                : p.engine === 'duckdb'
-                  ? '同一文件有写连接时不能另开连接。多个只读连接可共享文件。'
-                  : p.engine === 'tidb' && p.readOnly
-                    ? '工作台限制写入。请同时使用仅有查询权限的 TiDB 账号。'
-                    : p.env === 'prod'
-                      ? '建议使用仅有查询权限的生产账号。'
-                      : undefined
+              redis
+                ? '仅扫描键和查看值、类型与剩余有效期。'
+                : mongo
+                  ? '直连单个节点，支持筛选文档、查看索引与导出匹配结果。'
+                  : clickhouse
+                    ? '支持查询、浏览、导出和作为传输来源。'
+                    : p.engine === 'duckdb'
+                      ? '同一文件有写连接时不能另开连接。多个只读连接可共享文件。'
+                      : (p.engine === 'tidb' || mssql || oracle) && p.readOnly
+                        ? '工作台限制写入。请同时使用仅有查询权限的 ' + engineNames[p.engine] + ' 账号。'
+                        : p.env === 'prod'
+                          ? '建议使用仅有查询权限的生产账号。'
+                          : undefined
             }
           />
           {!local && (
@@ -465,18 +523,22 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
               <Toggle
                 label="使用 TLS 加密连接"
                 checked={p.tls}
+                description={
+                  oracle
+                    ? '启用后使用 TCPS 并验证服务器证书。'
+                    : mssql
+                      ? '使用 SQL Server 身份验证。启用 TLS 时须信任服务器证书。'
+                      : undefined
+                }
                 onChange={(v) => {
-                  const port =
-                    clickhouse && p.port === (v ? ports.clickhouse : 8443)
-                      ? v
-                        ? 8443
-                        : ports.clickhouse
-                      : p.port
+                  const secure = clickhouse ? 8443 : oracle ? 2484 : undefined
+                  const standard = ports[p.engine]
+                  const port = secure && p.port === (v ? standard : secure) ? (v ? secure : standard) : p.port
                   patch({ tls: v, port })
                   if (v) advancedSet(true)
                 }}
               />
-              {native && (
+              {native && !oracle && !isNonSql(p.engine) && (
                 <Toggle
                   label="通过 SSH 隧道连接"
                   checked={!!ssh}

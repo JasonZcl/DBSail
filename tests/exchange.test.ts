@@ -36,7 +36,7 @@ test('Designers generate dialect-specific identifiers, constraints and indexes',
   for (const e of engines) {
     const pk = newColumn(e, true)
     const text = { ...newColumn(e), name: 'name', value: "O'Reilly" }
-    if (e === 'clickhouse') {
+    if (e === 'clickhouse' || e === 'redis' || e === 'mongodb') {
       assert.throws(() => createSql(e, 'order', [pk, text]), /只读/)
       continue
     }
@@ -44,10 +44,11 @@ test('Designers generate dialect-specific identifiers, constraints and indexes',
     assert.match(ddl, /PRIMARY KEY/)
     assert.match(ddl, /O''Reilly/)
     if (e === 'duckdb') assert.doesNotMatch(ddl, /AUTO_INCREMENT|IDENTITY/)
+    else if (e === 'sqlserver') assert.match(ddl, /\[id\] INT IDENTITY\(1,1\)/)
     else
       assert.match(
         ddl,
-        e === 'postgres' || e === 'cockroachdb'
+        e === 'postgres' || e === 'cockroachdb' || e === 'oracle'
           ? /AS IDENTITY/
           : e === 'sqlite'
             ? /AUTOINCREMENT/

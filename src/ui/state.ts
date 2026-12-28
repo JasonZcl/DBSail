@@ -1,3 +1,4 @@
+import type { MongoSelection } from '../shared/mongo'
 import { create } from 'zustand'
 import type { LucideIcon } from 'lucide-react'
 import type {
@@ -57,7 +58,14 @@ export interface ERTab {
   title: string
   focus?: string
 }
-export type Tab = ScriptTab | TableTab | ERTab
+export interface InspectorTab {
+  kind: 'redis' | 'mongodb'
+  id: string
+  profile: string
+  title: string
+  pinned?: boolean
+}
+export type Tab = ScriptTab | TableTab | ERTab | InspectorTab
 export type Modal =
   | { kind: 'connection'; p?: Profile; engine?: Profile['engine'] }
   | { kind: 'sibling'; profile: string }
@@ -69,6 +77,7 @@ export type Modal =
   | { kind: 'script'; tab: string; saveAs?: boolean }
   | {
       kind: 'export'
+      schema?: string
       fields: Field[]
       rows: Cell[][]
       name: string
@@ -77,6 +86,7 @@ export type Modal =
       selection?: boolean
       count?: number
     }
+  | { kind: 'mongoExport'; profile: string; query: MongoSelection; expected: number }
   | { kind: 'backup'; profile: string }
   | { kind: 'import' | 'transfer'; profile: string; table?: string; sourceView?: Browse }
   | {

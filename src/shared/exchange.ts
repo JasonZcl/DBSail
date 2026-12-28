@@ -154,6 +154,7 @@ export function serialize(
   engine: Engine,
   table: string,
   safe = true,
+  schema?: string,
 ) {
   switch (format) {
     case 'csv':
@@ -165,7 +166,7 @@ export function serialize(
         2,
       )
     case 'sql':
-      return insertScript(engine, table, columns, rows)
+      return insertScript(engine, table, columns, rows, schema)
     case 'xlsx':
       return workbook(columns, rows)
   }

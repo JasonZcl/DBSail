@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
+import { validRedisDatabase } from '../shared/redis'
 import { Database, Plug, RefreshCw } from 'lucide-react'
-import { engineNames, environments, isPg, type Output } from '../shared/model'
+import { engineNames, environments, hasSchemas, type Output } from '../shared/model'
 import { call, message } from './api'
 import { dismiss, get, profileBy } from './state'
 import { showProfile } from './workbench'
@@ -8,9 +9,12 @@ import { Button, EngineIcon, Field, IconButton, Modal, Toggle } from './primitiv
 
 export function SiblingDialog({ profile }: { profile: string }) {
   const p = profileBy(profile)!
-  const pg = isPg(p.engine)
+  const scoped = hasSchemas(p.engine)
+  const oracle = p.engine === 'oracle'
+  const redis = p.engine === 'redis'
+  const fallback = oracle ? p.user.toUpperCase() : p.engine === 'sqlserver' ? 'dbo' : 'public'
   const [database, db] = useState(p.database)
-  const [schema, ns] = useState(pg ? p.schema : '')
+  const [schema, ns] = useState(scoped ? p.schema : '')
   const [available, list] = useState<Output<'test'>>()
   const [custom, name] = useState<string>()
   const [loading, busy] = useState(true)
@@ -18,10 +22,16 @@ export function SiblingDialog({ profile }: { profile: string }) {
   const [remember, persist] = useState(false)
   const [error, fail] = useState('')
   const [nonce, reload] = useState(0)
-  const current = database === p.database && (!pg || schema === p.schema)
-  const label = custom ?? (p.name + ' · ' + database + (pg && schema ? ' / ' + schema : '')).slice(0, 512)
-  const ready = !!available?.databases.includes(database) && (!pg || available.schemas.includes(schema))
+  const current = database === p.database && (!scoped || schema === p.schema)
+  const label = custom ?? (p.name + ' · ' + database + (scoped && schema ? ' / ' + schema : '')).slice(0, 512)
+  const ready = redis
+    ? validRedisDatabase(database)
+    : !!available?.databases.includes(database) && (!scoped || available.schemas.includes(schema))
   useEffect(() => {
+    if (redis) {
+      busy(false)
+      return
+    }
     let live = true
     busy(true)
     fail('')
@@ -30,12 +40,12 @@ export function SiblingDialog({ profile }: { profile: string }) {
         .then((res) => {
           if (!live) return
           list(res)
-          if (pg)
+          if (scoped)
             ns((prev) =>
               res.schemas.includes(prev)
                 ? prev
-                : res.schemas.includes('public')
-                  ? 'public'
+                : res.schemas.includes(fallback)
+                  ? fallback
                   : (res.schemas[0] ?? ''),
             )
         })
@@ -52,7 +62,7 @@ export function SiblingDialog({ profile }: { profile: string }) {
       live = false
       window.clearTimeout(timer)
     }
-  }, [p, database, pg, nonce])
+  }, [p, database, scoped, nonce, fallback, redis])
   const save = async () => {
     if (loading || saving || !ready || current || !label.trim()) return
     submit(true)
@@ -68,7 +78,7 @@ export function SiblingDialog({ profile }: { profile: string }) {
   }
   return (
     <Modal
-      title="打开其他数据库"
+      title={oracle ? '打开其他架构' : '打开其他数据库'}
       icon={Database}
       width={510}
       onClose={() => {
@@ -77,11 +87,15 @@ export function SiblingDialog({ profile }: { profile: string }) {
       footer={
         <>
           <small className="grow">
-            {loading
-              ? '正在读取可访问的数据库…'
-              : available
-                ? '可访问 ' + available.databases.length + ' 个数据库'
-                : ''}
+            {redis
+              ? '为所选编号新建独立连接。'
+              : loading
+                ? '正在读取可访问的对象…'
+                : available
+                  ? oracle
+                    ? '当前服务下有 ' + available.schemas.length + ' 个候选架构'
+                    : '可访问 ' + available.databases.length + ' 个数据库'
+                  : ''}
           </small>
           <Button disabled={saving} onClick={dismiss}>
             取消
@@ -108,38 +122,55 @@ export function SiblingDialog({ profile }: { profile: string }) {
             </strong>
             <small>
               {engineNames[p.engine]} · {p.host}:{p.port} / {p.database}
-              {pg ? ' / ' + p.schema : ''}
+              {scoped ? ' / ' + p.schema : ''}
             </small>
           </div>
-          <IconButton
-            title="重新读取数据库列表"
-            icon={RefreshCw}
-            disabled={loading || saving}
-            onClick={() => reload((n) => n + 1)}
-          />
+          {!redis && (
+            <IconButton
+              title="重新读取数据库列表"
+              icon={RefreshCw}
+              disabled={loading || saving}
+              onClick={() => reload((n) => n + 1)}
+            />
+          )}
         </div>
-        <Field label="目标数据库">
-          <select
-            value={database}
-            disabled={loading || saving}
-            onChange={(e) => {
-              db(e.target.value)
-              fail('')
-              name(undefined)
-              if (pg) {
-                ns('')
-                busy(true)
-              }
-            }}
-          >
-            {[...new Set([p.database, ...(available?.databases ?? [])])].map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
-          </select>
+        <Field label={oracle ? '服务名' : redis ? '数据库编号' : '目标数据库'}>
+          {redis ? (
+            <input
+              type="number"
+              min="0"
+              step="1"
+              disabled={saving}
+              value={database}
+              onChange={(e) => {
+                db(e.target.value)
+                fail('')
+                name(undefined)
+              }}
+            />
+          ) : (
+            <select
+              value={database}
+              disabled={loading || saving || oracle}
+              onChange={(e) => {
+                db(e.target.value)
+                fail('')
+                name(undefined)
+                if (scoped) {
+                  ns('')
+                  busy(true)
+                }
+              }}
+            >
+              {[...new Set([p.database, ...(available?.databases ?? [])])].map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+          )}
         </Field>
-        {pg && (
+        {scoped && (
           <Field label="目标架构">
             <select
               value={schema}
@@ -181,9 +212,11 @@ export function SiblingDialog({ profile }: { profile: string }) {
             <p className="muted">
               {!ready
                 ? '未找到可访问的目标，请重新读取数据库列表。'
-                : pg
-                  ? '请选择不同的数据库或架构。'
-                  : '请选择其他数据库。'}
+                : oracle
+                  ? '请选择其他架构。'
+                  : scoped
+                    ? '请选择不同的数据库或架构。'
+                    : '请选择其他数据库。'}
             </p>
           )
         )}

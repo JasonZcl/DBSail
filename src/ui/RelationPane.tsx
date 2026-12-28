@@ -147,7 +147,7 @@ function Diagram({ tab }: { tab: ERTab }) {
   const generate = () => {
     if (active)
       openSql(
-        relationQuery(profileBy(tab.profile)!.engine, active),
+        relationQuery(profileBy(tab.profile)!.engine, active, profileBy(tab.profile)!.schema),
         tab.profile,
         active.from + ' · ' + active.to + '.sql',
       )

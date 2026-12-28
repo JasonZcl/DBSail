@@ -1,5 +1,5 @@
 import { PlanPane } from './PlanPane'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlignLeft,
   ChartColumn,
@@ -32,12 +32,13 @@ import {
   Undo2,
 } from 'lucide-react'
 import type { Profile, QueryResult } from '../shared/model'
-import { engineNames, environments, isFileEngine, isPg } from '../shared/model'
+import { isNonSql, engineNames, environments, isFileEngine, hasSchemas } from '../shared/model'
 import { isNumeric } from '../shared/sql'
 import { Button, cx, drag, Elapsed, Empty, EngineIcon, IconButton, MenuButton } from './primitives'
 import { copyText, get, patchTab, popup, prefs, profileBy, set, type ScriptTab, useApp } from './state'
 import { cancel, connect, downloadScript, runQuery, saveScript, switchSource, transaction } from './workbench'
 import { prettyMs } from './api'
+import { resultSource } from './analysis'
 import { formatSql } from './SqlEditor'
 import SqlEditor from './SqlEditor'
 import DataGrid from './DataGrid'
@@ -69,13 +70,15 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
           title={'选择连接 · ' + title}
           tone="ghost"
           items={[
-            ...profiles.map((x) => ({
-              text: x.name,
-              checked: x.id === p.id,
-              icon: Database,
-              key: engineNames[x.engine],
-              run: () => switchSource(tab, x.id),
-            })),
+            ...profiles
+              .filter((x) => !isNonSql(x.engine))
+              .map((x) => ({
+                text: x.name,
+                checked: x.id === p.id,
+                icon: Database,
+                key: engineNames[x.engine],
+                run: () => switchSource(tab, x.id),
+              })),
             null,
             { text: '新建连接…', icon: Plug, run: () => set({ modal: { kind: 'connection' } }) },
           ]}
@@ -91,13 +94,20 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
       {p.readOnly && <LockKeyhole size={14} />}
       {connected && !isFileEngine(p.engine) && (
         <button
-          className="source-schema truncate"
-          title={'打开其他数据库 · ' + p.database + (isPg(p.engine) ? ' / ' + p.schema : '')}
+          className="source-schema"
+          title={
+            (p.engine === 'oracle' ? '打开其他架构 · ' : '打开其他数据库 · ') +
+            p.database +
+            (hasSchemas(p.engine) ? ' / ' + p.schema : '')
+          }
           onClick={() => set({ modal: { kind: 'sibling', profile: p.id } })}
         >
           <span>/</span>
-          {p.database}
-          {isPg(p.engine) ? ' / ' + p.schema : ''} <ChevronDown size={12} />
+          <span className="truncate">
+            {p.database}
+            {hasSchemas(p.engine) ? ' / ' + p.schema : ''}
+          </span>
+          <ChevronDown size={12} />
         </button>
       )}
       {connected && isFileEngine(p.engine) && (
@@ -201,6 +211,7 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
         icon={ListTree}
         className="adaptive"
         tone="ghost"
+        aria-label="解释"
         title="查看执行计划  Ctrl+Alt+E"
         disabled={!!job}
         onClick={() => runQuery('explain')}
@@ -211,6 +222,7 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
         icon={AlignLeft}
         className="adaptive"
         tone="ghost"
+        aria-label="格式化"
         title="格式化 SQL  Ctrl+Alt+L"
         onClick={formatSql}
       >
@@ -255,11 +267,14 @@ function Logs({ tab }: { tab: ScriptTab }) {
   return (
     <div className="logs">
       {tab.result?.map((r, i) => (
-        <div className={cx('log-entry', !!r.error && 'error', !!r.warningCount && 'has-warning')} key={i}>
+        <div
+          className={cx('log-entry', !!r.error && 'error', !!(r.warningCount || r.notice) && 'has-warning')}
+          key={i}
+        >
           <div>
             {r.error ? (
               <CircleX size={16} />
-            ) : r.warningCount ? (
+            ) : r.warningCount || r.notice ? (
               <CircleAlert size={16} />
             ) : (
               <CheckCircle2 size={16} />
@@ -287,6 +302,7 @@ function Logs({ tab }: { tab: ScriptTab }) {
             <IconButton small title="复制 SQL" icon={Copy} onClick={() => copyText(r.sql)} />
           </div>
           {r.error && <p>{r.error}</p>}
+          {r.notice && <p className="warning">{r.notice}</p>}
           {!!r.warningCount && (
             <p className="warning">
               数据库返回 {r.warningCount} 条警告或提示。请核对写入结果。
@@ -396,9 +412,12 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
     job = useApp((s) => s.jobs[p.id])
   const data = tab.result?.[tab.resultIndex]
   const running = job?.tab === tab.id
-  const warnings = tab.result?.reduce((n, r) => n + (r.warningCount ?? 0), 0) ?? 0
+  const warnings = tab.result?.reduce((n, r) => n + (r.warningCount ?? 0) + Number(!!r.notice), 0) ?? 0
   const grids = tab.result?.filter((r) => r.fields.length) ?? []
-  const sqlTable = data?.sql.match(/\bFROM\s+["`]?([\p{L}\w$]+)/iu)?.[1] || 'query_result'
+  const source = useMemo(
+    () => resultSource(data?.sql ?? '', p.engine, p.schema || p.database),
+    [data?.sql, p.engine, p.schema, p.database],
+  )
   return (
     <div className="results">
       <div className="result-tabs">
@@ -467,15 +486,21 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
           </span>
         ) : (
           data && (
-            <span className="run-stat">
+            <span className="run-stat" title={data.notice}>
               {data.error ? (
                 <CircleAlert size={14} className="danger-text" />
-              ) : data.warningCount ? (
+              ) : data.warningCount || data.notice ? (
                 <CircleAlert size={14} className="warning" />
               ) : (
                 <CheckCircle2 size={14} className="green" />
               )}
-              {data.error ? '执行失败' : data.warningCount ? '执行有警告' : '执行成功'}
+              {data.error
+                ? '执行失败'
+                : data.notice
+                  ? '精度提示'
+                  : data.warningCount
+                    ? '执行有警告'
+                    : '执行成功'}
               <i /> <Clock3 size={13} />
               {prettyMs(data.duration)}
             </span>
@@ -488,6 +513,11 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
           onClick={() => set({ mode: mode === 'result' ? 'split' : 'result' })}
         />
       </div>
+      {data?.notice && tab.show !== 'log' && (
+        <div role="status" className="result-notice warning">
+          {data.notice}
+        </div>
+      )}
       {!data ? (
         <Empty
           title={running ? '正在执行查询…' : '运行 SQL 查看结果'}
@@ -501,7 +531,13 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
       ) : tab.show === 'chart' ? (
         <Chart grid={data} key={tab.time + '-' + tab.resultIndex} />
       ) : (
-        <DataGrid key={tab.time + '-' + tab.resultIndex} grid={data} profile={tab.profile} name={sqlTable} />
+        <DataGrid
+          key={tab.time + '-' + tab.resultIndex}
+          grid={data}
+          profile={tab.profile}
+          name={source?.name || 'query_result'}
+          schema={source?.schema}
+        />
       )}
       {running && <div className="loading-line" />}
     </div>

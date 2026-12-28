@@ -23,6 +23,7 @@ import {
 } from './state'
 import {
   DEMO_ID,
+  isNonSql,
   MAX_SQL,
   type Browse,
   type Catalog,
@@ -35,7 +36,7 @@ import {
 } from '../shared/model'
 import { nextEdits, stepEdits, type Edits } from './gridEdits'
 import { sampleQuery } from '../shared/demo'
-import { currentStatement, isRead, quote, splitSql, warning } from '../shared/sql'
+import { currentStatement, isRead, tableName, limitSelect, splitSql, warning } from '../shared/sql'
 import { editor } from './editorBridge'
 
 type Draft = {
@@ -280,7 +281,14 @@ export async function refresh(id = get().connection, quiet = false) {
     if (!get().catalogs[id]) return await connect(id)
     const cat = await job(id, '读取结构', () => call('catalog', { id }))
     setCatalog(id, cat)
-    if (!quiet) toast('数据库结构已刷新')
+    if (!quiet)
+      toast(
+        profileBy(id)?.engine === 'redis'
+          ? '键列表已刷新'
+          : profileBy(id)?.engine === 'mongodb'
+            ? '集合列表已刷新'
+            : '数据库结构已刷新',
+      )
     return cat
   } catch (e) {
     report(e)
@@ -491,7 +499,24 @@ export async function reopenTab() {
   addTab(next)
   if (tab.pinned) pinTab(next.id)
 }
+export function openInspector(profile: string) {
+  const p = profileBy(profile)
+  if (!p || !isNonSql(p.engine)) return
+  const previous = get().tabs.find((t) => t.kind === p.engine && t.profile === profile)
+  if (previous) activate(previous.id)
+  else
+    addTab({
+      kind: p.engine,
+      id: uid(),
+      profile,
+      title: p.name + (p.engine === 'redis' ? ' · DB ' : ' · ') + p.database,
+    })
+}
 export function openSql(sql = '', profile = get().connection, title?: string, script?: Script) {
+  if (isNonSql(profileBy(profile)?.engine)) {
+    if (!sql && !script && !title) return openInspector(profile)
+    profile = DEMO_ID
+  }
   const previous = script && get().tabs.find((t) => t.kind === 'sql' && t.script?.id === script.id)
   if (previous) {
     activate(previous.id)
@@ -530,6 +555,7 @@ export async function openTable(
   }
 }
 export function openER(profile = get().connection, focus?: string) {
+  if (isNonSql(profileBy(profile)?.engine)) return openInspector(profile)
   const prev = get().tabs.find((t) => t.kind === 'erd' && t.profile === profile)
   if (prev) {
     patchTab(prev.id, { focus })
@@ -755,5 +781,9 @@ export function downloadScript(t: ScriptTab) {
 }
 export function selectFrom(profile: string, table: string) {
   const p = profileBy(profile)!
-  openSql('SELECT *\nFROM ' + quote(p.engine, table) + '\nLIMIT 100;', profile, table + '.sql')
+  openSql(
+    limitSelect(p.engine, 'SELECT *\nFROM ' + tableName(p.engine, table, p.schema), 100, '\n') + ';',
+    profile,
+    table + '.sql',
+  )
 }

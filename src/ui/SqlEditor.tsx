@@ -37,9 +37,9 @@ import { linter, setDiagnostics, type Diagnostic } from '@codemirror/lint'
 import { sql } from '@codemirror/lang-sql'
 import { analyze, dialects } from './analysis'
 import { tags } from '@lezer/highlight'
-import { isPg, type Catalog, type Engine, type Table } from '../shared/model'
+import { isNonSql, isOceanBase, isPg, type Catalog, type Engine, type Table } from '../shared/model'
 import { relations, joinCondition } from '../shared/joins'
-import { quote, splitSql, warning } from '../shared/sql'
+import { quote, tableName, limitSelect, splitSql, warning } from '../shared/sql'
 import { editor } from './editorBridge'
 import { activeTab, get, patchTab, profileBy, report, set, toast, useApp, type ScriptTab } from './state'
 import { openTable } from './workbench'
@@ -134,9 +134,10 @@ const theme = EditorView.theme({
   '.cm-panel.cm-search': { padding: '5px 12px', fontSize: '12px' },
   '.cm-placeholder': { color: 'var(--faint)' },
 })
-const columnOptions = (table: Table) =>
+const columnOptions = (table: Table, engine: Engine) =>
   table.columns.map((c) => ({
     label: c.name,
+    apply: engine === 'oracle' || engine === 'sqlserver' ? quote(engine, c.name) : undefined,
     type: c.pk ? 'constant' : 'property',
     detail: (c.pk ? 'PK · ' : '') + c.type,
     info: c.comment || undefined,
@@ -166,7 +167,7 @@ const kw = new Set([
 function aliases(source: string, tables: Table[]) {
   const map = new Map<string, Table>()
   const pattern =
-    /\b(?:from|join|update|into)\s+(?:[\w"`]+\.)?["`]?([\p{L}\w$]+)["`]?(?:\s+(?:as\s+)?([\p{L}\w$]+))?/giu
+    /\b(?:from|join|update|into)\s+(?:[\p{L}\w"`\[\]]+\.)?["`\[]?([\p{L}\w$]+)["`\]]?(?:\s+(?:as\s+)?([\p{L}\w$]+))?/giu
   for (const m of source.matchAll(pattern)) {
     const t = tables.find((t) => t.name.toLowerCase() === m[1].toLowerCase())
     if (t) {
@@ -183,15 +184,16 @@ export function schemaHints(text: string, before: string, tables: Table[], engin
     const t =
       refs.get(prefix[1].toLowerCase()) ||
       tables.find((t) => t.name.toLowerCase() === prefix[1].toLowerCase())
-    return t ? columnOptions(t) : []
+    return t ? columnOptions(t, engine) : []
   }
   if (/\bjoin\s+[\w$]*$/i.test(before)) {
     const opts: Completion[] = []
-    const q = (s: string) => quote(engine, s)
+    const q = (s: string) => tableName(engine, s, tables.find((t) => t.name === s)?.schema)
     const links = relations(tables)
     for (const origin of new Set(refs.values())) {
       const alias = [...refs.entries()].filter(([, t]) => t === origin).at(-1)?.[0] ?? origin.name
-      const current = alias === origin.name.toLowerCase() ? origin.name : alias
+      const current =
+        alias === origin.name.toLowerCase() ? origin.name : engine === 'oracle' ? alias.toUpperCase() : alias
       for (const r of links) {
         if (r.from !== origin.name && r.to !== origin.name) continue
         if (r.from === r.to) continue
@@ -211,19 +213,27 @@ export function schemaHints(text: string, before: string, tables: Table[], engin
   }
   const names = new Map<string, Completion>()
   for (const table of new Set(refs.values()))
-    for (const f of columnOptions(table))
+    for (const f of columnOptions(table, engine))
       names.set(f.label, { ...f, detail: table.name + ' · ' + f.detail, boost: 12 })
   return [...names.values()]
 }
 function language(engine: Engine, catalog?: Catalog): Extension {
   const tables = catalog?.tables ?? []
+  if (isNonSql(engine)) return []
   const dialect = dialects[engine]
   const columns = Object.fromEntries(
     tables.map((t) => [
       t.name,
       {
-        self: { label: t.name, type: 'class', detail: t.kind === 'table' ? '表' : '视图', boost: 8 },
-        children: columnOptions(t),
+        self: {
+          label: t.name,
+          apply:
+            engine === 'oracle' || engine === 'sqlserver' ? tableName(engine, t.name, t.schema) : undefined,
+          type: 'class',
+          detail: t.kind === 'table' ? '表' : '视图',
+          boost: 8,
+        },
+        children: columnOptions(t, engine),
       },
     ]),
   )
@@ -236,7 +246,7 @@ function language(engine: Engine, catalog?: Catalog): Extension {
     const options = schemaHints(text, before, tables, engine)
     if (!before.endsWith('.'))
       options.push(
-        snippetCompletion('SELECT ${*} FROM ${table} WHERE ${condition} LIMIT 100;', {
+        snippetCompletion(limitSelect(engine, 'SELECT ${*} FROM ${table} WHERE ${condition}', 100) + ';', {
           label: 'sel',
           detail: '查询模板',
           type: 'snippet',
@@ -273,6 +283,7 @@ export async function formatSql() {
     v = editor.current
   if (!tab || tab.kind !== 'sql' || !v || editor.tab !== tab.id) return
   const engine = profileBy(tab.profile)?.engine ?? 'sqlite'
+  if (isNonSql(engine)) return
   const sel = v.state.selection.main
   const from = sel.empty ? 0 : sel.from,
     to = sel.empty ? v.state.doc.length : sel.to
@@ -281,7 +292,15 @@ export async function formatSql() {
   try {
     const { format } = await import('sql-formatter')
     const formatted = format(text, {
-      language: isPg(engine) ? 'postgresql' : engine,
+      language: isPg(engine)
+        ? 'postgresql'
+        : engine === 'sqlserver'
+          ? 'transactsql'
+          : engine === 'oracle'
+            ? 'plsql'
+            : isOceanBase(engine)
+              ? 'mysql'
+              : engine,
       // ClickHouse's keyword list includes valid case-sensitive identifiers such as name.
       keywordCase: engine === 'clickhouse' ? 'preserve' : 'upper',
       tabWidth: 2,

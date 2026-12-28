@@ -385,6 +385,12 @@ function Help({ kind }: { kind: 'about' | 'shortcuts' | 'help' }) {
         <p>
           点击已连接的服务器库名，另开一个数据库或架构。点击“解释”查看估算执行计划。结果列有来源信息时，可以右键按主键定位原记录或查看同值记录。
         </p>
+        <h3>Redis 与 MongoDB</h3>
+        <p>
+          这两类连接只开放读取。Redis 可用通配符和类型筛选键，点击键查看剩余有效期和值。MongoDB
+          先选择集合或视图，用 JSON
+          筛选文档。展开“字段与排序”可指定返回字段和顺序，导出时可选择当前页或全部匹配文档。
+        </p>
         <h3>编辑与提交</h3>
         <p>
           双击有主键的表格单元格编辑。按 Enter 暂存，点提交检查
@@ -483,6 +489,7 @@ export function Dialogs() {
           <Designer profile={modal.profile} name={modal.table} />
         </Suspense>
       )
+    case 'mongoExport':
     case 'export':
     case 'import':
     case 'backup':

@@ -90,6 +90,12 @@ export function EngineIcon({ engine, size = 18 }: { engine: Engine; size?: numbe
     cockroachdb: '#6d52d7',
     clickhouse: '#ca8806',
     duckdb: '#db9f03',
+    sqlserver: '#c23746',
+    oracle: '#d63d24',
+    oceanbase: '#1761ec',
+    seekdb: '#7955df',
+    redis: '#ce3937',
+    mongodb: '#149657',
   }[engine]
   return (
     <span
@@ -103,6 +109,49 @@ export function EngineIcon({ engine, size = 18 }: { engine: Engine; size?: numbe
           <path d="M3.7 4.1h10.7l-7 13.2H3.7Z" fill="#78cbf6" />
           <path d="M8 22C10 12 13 1 22 1c-2 2-3 4-3.2 6L16 8.4l2.4-.4C16 15 12 15 9 20" fill="currentColor" />
           <path d="M8.8 21C10 13 16 6 20 3" stroke="#073d67" strokeWidth="1.1" />
+        </svg>
+      ) : engine === 'sqlserver' ? (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.45"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M5 2.5 19 6 5 14l14 7.5-3-7.4L8.5 9 5 2.5Z M19 6 8.5 9m7.5 5.1L5 14m0 0 4.4 3.9L5 22l14-.5" />
+        </svg>
+      ) : engine === 'oracle' ? (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.2" aria-hidden="true">
+          <rect x="2.2" y="6.3" width="19.6" height="11.4" rx="5.7" />
+        </svg>
+      ) : engine === 'oceanbase' ? (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.2" />
+          <path d="M3 12q4.5-5 9 0t9 0M5 16q3.5-4 7 0t7 0" />
+        </svg>
+      ) : engine === 'seekdb' ? (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          aria-hidden="true"
+        >
+          <circle cx="10.4" cy="10.4" r="7.5" />
+          <path d="m16 16 5 5M7.5 10.5h6M10.5 7.5v6" />
+        </svg>
+      ) : engine === 'mongodb' ? (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 0C11 3 5.5 6.3 5.5 12c0 4.2 2.5 7.3 5.6 8.5L12 5l.9 15.5c3.1-1.2 5.6-4.3 5.6-8.5C18.5 6.2 13 3 12 0Z" />
+          <path d="M11 20h2l-.4 4h-1.2Z" />
+        </svg>
+      ) : engine === 'redis' ? (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M1 16.3 12 21l11-4.7v2L12 23 1 18.3Z" opacity=".64" />
+          <path d="M1 11.3 12 16l11-4.7v2L12 18 1 13.3Z" opacity=".83" />
+          <path fillRule="evenodd" d="M1 6 12 1l11 5v2L12 13 1 8Zm6 0 5 2.3L17 6l-5-2.3Z" />
         </svg>
       ) : engine === 'clickhouse' ? (
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">

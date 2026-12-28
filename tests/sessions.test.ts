@@ -1,4 +1,4 @@
-import { external } from './instances'
+import { external, enterprise } from './instances'
 import { test } from 'node:test'
 import { randomBytes } from 'node:crypto'
 import assert from 'node:assert/strict'
@@ -50,7 +50,7 @@ test('Session-only credentials stay separate from remembered credentials and nev
   assert.equal((edited.data as Profile).remembered, false)
 })
 
-for (const input of external)
+for (const input of [...external, ...enterprise])
   test(
     input.profile.engine + ' · cancel long queries, rollback and immediately reuse connection',
     async (t) => {
@@ -64,7 +64,15 @@ for (const input of external)
       const execute = (sql: string) => svc.request('execute', { id, sql, maxRows: 1, timeout: 10 })
       const transaction = (action: 'begin' | 'rollback') => svc.request('transaction', { id, action })
       assert.equal((await transaction('begin')).ok, true)
-      const task = execute(isPg(engine) ? 'SELECT pg_sleep(6)' : 'SELECT SLEEP(6)')
+      const task = execute(
+        engine === 'oracle'
+          ? 'SELECT SUM(SQRT(LEVEL)) FROM dual CONNECT BY LEVEL <= 5000000'
+          : engine === 'sqlserver'
+            ? "WAITFOR DELAY '00:00:06'"
+            : isPg(engine)
+              ? 'SELECT pg_sleep(6)'
+              : 'SELECT SLEEP(6)',
+      )
       await wait(180)
       assert.equal((await svc.request('cancel', { id })).ok, true)
       const response = await task
@@ -72,7 +80,7 @@ for (const input of external)
       assert.match(response.error ?? '', /取消/)
       const restored = await transaction('rollback')
       assert.equal(restored.ok, true, restored.error)
-      const next = await execute('SELECT 42')
+      const next = await execute(engine === 'oracle' ? 'SELECT 42 FROM dual' : 'SELECT 42')
       assert.equal(next.ok, true, next.error)
       assert.equal(Number((next.data as QueryReply).results[0].rows[0][0]), 42)
     },

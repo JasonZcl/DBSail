@@ -159,11 +159,25 @@
 }
 .engine-list {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 9px;
-  margin-bottom: 19px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 15px;
 }
-@media (max-width: 620px) {
+.engine-list .engine-option {
+  min-height: 36px;
+}
+.engine-list button.span2 {
+  min-height: 32px;
+}
+.engine-list button.span2 small {
+  font-weight: 400;
+  margin-left: 5px;
+}
+.engine-list button {
+  gap: 5px;
+  padding-inline: 5px;
+}
+@media (max-width: 625px) {
   .engine-list {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -443,6 +457,15 @@
   justify-self: center;
   width: 15px;
   height: 15px;
+}
+.design-row .vector-dimension {
+  grid-column: 1 / -1;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.vector-dimension input {
+  width: 92px;
 }
 .design-row.captions {
   font-size: 12px;

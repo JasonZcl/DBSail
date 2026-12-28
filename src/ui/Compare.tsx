@@ -1,13 +1,13 @@
 import { useMemo, useState } from 'react'
 import { ArrowRightLeft, Copy, FileCode2, GitCompareArrows, RefreshCw } from 'lucide-react'
 import { differences, labels, type Difference } from '../shared/compare'
-import { engineNames, MAX_SQL } from '../shared/model'
+import { isNonSql, engineNames, MAX_SQL } from '../shared/model'
 import { Button, cx, Empty, Field, IconButton, Modal, Spinner } from './primitives'
 import { copyText, dismiss, profileBy, useApp } from './state'
 import { connect, openSql, refresh } from './workbench'
 
 export default function Compare({ profile }: { profile: string }) {
-  const profiles = useApp((s) => s.profiles),
+  const profiles = useApp((s) => s.profiles).filter((p) => !isNonSql(p.engine)),
     catalogs = useApp((s) => s.catalogs),
     jobs = useApp((s) => s.jobs)
   const [source, from] = useState(profile),

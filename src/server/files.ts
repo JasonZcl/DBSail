@@ -187,13 +187,18 @@ export class FileStore {
 
 export async function writeExport(
   path: string,
-  params: Params<'exportTable'>,
+  params: Params<'exportTable'> | Params<'mongoExport'>,
   engine: Engine,
   task: TaskProgress,
   source: AsyncIterable<Cell[][]>,
+  schema?: string,
 ) {
-  const { name, columns, format, safe, expected } = params
+  const { name, expected } = params
+  const mongo = 'collection' in params
+  const { columns, format, safe } = mongo ? { columns: [], format: 'json' as const, safe: false } : params
+  if (mongo && engine !== 'mongodb') throw new Error('导出来源与文档格式不匹配')
   if (new Set(columns).size !== columns.length) throw new Error('导出列不能重复')
+  const mismatch = mongo ? '文档数量发生变化，请重新统计后再导出。' : '记录数发生变化，请刷新表格再导出。'
   const file = await open(path, 'wx', 0o600)
   let bytes = 0
   const write = async (text: string) => {
@@ -208,7 +213,7 @@ export async function writeExport(
     const group = Math.max(1, Math.floor((1024 * 1024) / width))
     for await (const batch of source) {
       ensureRunning(task)
-      if (task.done + batch.length > expected) throw new Error('记录数发生变化，请刷新表格再导出。')
+      if (task.done + batch.length > expected) throw new Error(mismatch)
       for (let i = 0; i < batch.length; i += group) {
         ensureRunning(task)
         const rows = batch.slice(i, i + group)
@@ -217,20 +222,28 @@ export async function writeExport(
             await write('\r\n' + Papa.unparse(rows, csvOptions(safe)))
             break
           case 'sql':
-            await write(insertScript(engine, name, columns, rows) + '\n')
+            await write(insertScript(engine, name, columns, rows, schema) + '\n')
             break
           case 'json':
             await write(
               (task.done ? ',\n' : '') +
                 rows
-                  .map((row) => JSON.stringify(Object.fromEntries(columns.map((key, k) => [key, row[k]]))))
+                  .map((row) => {
+                    // The MongoDB worker has already encoded each document as
+                    // canonical EJSON. Wrapping it in a JSON string loses types.
+                    if (mongo) {
+                      if (row.length !== 1 || typeof row[0] !== 'string') throw new Error('文档编码无效')
+                      return row[0]
+                    }
+                    return JSON.stringify(Object.fromEntries(columns.map((key, k) => [key, row[k]])))
+                  })
                   .join(',\n'),
             )
         }
         task.done += rows.length
       }
     }
-    if (task.done !== expected) throw new Error('记录数发生变化，请刷新表格再导出。')
+    if (task.done !== expected) throw new Error(mismatch)
     if (format === 'json') await write('\n]\n')
     ensureRunning(task)
     await file.sync()

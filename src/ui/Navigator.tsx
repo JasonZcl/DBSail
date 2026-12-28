@@ -21,6 +21,8 @@ import {
   Globe,
   GitCompareArrows,
   ListChecks,
+  KeyRound,
+  Braces,
   History,
   Link2,
   LoaderCircle,
@@ -46,6 +48,7 @@ import {
 import { backupTitle, hasNativeDump } from '../shared/backup'
 import {
   isFileEngine,
+  isNonSql,
   DEMO_ID,
   environments,
   engineNames,
@@ -55,7 +58,7 @@ import {
 } from '../shared/model'
 import { recipes } from '../shared/demo'
 import { call, native, prettyMs } from './api'
-import { quote } from '../shared/sql'
+import { quote, tableName } from '../shared/sql'
 import { Button, cx, drag, Empty, EngineIcon, IconButton } from './primitives'
 import {
   activeTab,
@@ -76,7 +79,16 @@ import {
   type MenuEntry,
   type Pane,
 } from './state'
-import { connect, disconnect, openER, openSql, openTable, refresh, selectFrom } from './workbench'
+import {
+  connect,
+  disconnect,
+  openER,
+  openInspector,
+  openSql,
+  openTable,
+  refresh,
+  selectFrom,
+} from './workbench'
 import { TypeIcon } from './DataGrid'
 import { insertText } from './editorBridge'
 
@@ -100,6 +112,8 @@ export function changePane(key: Pane, toggle = false) {
 export function Rail() {
   const active = useApp((s) => (s.hideSide ? '' : s.pane))
   const tabKind = useApp((s) => activeTab(s)?.kind)
+  const engine = useApp((s) => s.profiles.find((p) => p.id === s.connection)?.engine)
+  const title = engine === 'redis' ? '键浏览器' : engine === 'mongodb' ? '文档浏览器' : '数据库关系图'
   return (
     <nav className="rail" aria-label="主导航">
       {panes.map(({ key, name, icon: Icon }) => (
@@ -115,14 +129,15 @@ export function Rail() {
       ))}
       <i />
       <button
-        title="数据库关系图"
-        aria-label="数据库关系图"
-        className={cx(tabKind === 'erd' && 'active')}
+        title={title}
+        aria-label={title}
+        className={cx(tabKind === (isNonSql(engine) ? engine : 'erd') && 'active')}
         onClick={() => openER()}
       >
-        <Network />
+        {engine === 'redis' ? <KeyRound /> : engine === 'mongodb' ? <Braces /> : <Network />}
       </button>
       <button
+        disabled={isNonSql(engine)}
         title="跨库传输"
         aria-label="跨库传输"
         onClick={() => openModal({ kind: 'transfer', profile: get().connection })}
@@ -150,23 +165,37 @@ export function Rail() {
 }
 export function profileMenu(p: Profile): MenuEntry[] {
   const cat = get().catalogs[p.id]
+  const redis = p.engine === 'redis',
+    mongo = p.engine === 'mongodb'
+  const sqlActions: MenuEntry[] = isNonSql(p.engine) ? [] : sqlProfileActions(p)
   return [
     {
       text: cat ? '断开连接' : '连接数据库',
       icon: cat ? Unplug : PlugZap,
       run: () => (cat ? disconnect(p.id) : connect(p.id)),
     },
-    { text: '新建查询', icon: SquareTerminal, run: () => openSql('', p.id) },
+    {
+      text: redis ? '打开键浏览器' : mongo ? '打开文档浏览器' : '新建查询',
+      icon: redis ? KeyRound : mongo ? Braces : SquareTerminal,
+      run: () => openSql('', p.id),
+    },
     ...(!isFileEngine(p.engine)
       ? [
           {
-            text: '打开其他数据库…',
+            text: p.engine === 'oracle' ? '打开其他架构…' : '打开其他数据库…',
             icon: PlugZap,
             disabled: !cat || !!get().jobs[p.id],
             run: () => openModal({ kind: 'sibling', profile: p.id }),
           },
         ]
       : []),
+    ...sqlActions,
+    ...profileSettings(p),
+  ]
+}
+function sqlProfileActions(p: Profile): MenuEntry[] {
+  const cat = get().catalogs[p.id]
+  return [
     {
       text: '新建表…',
       icon: TableProperties,
@@ -195,6 +224,10 @@ export function profileMenu(p: Profile): MenuEntry[] {
           },
         ]
       : []),
+  ]
+}
+function profileSettings(p: Profile): MenuEntry[] {
+  return [
     ...(!p.demo
       ? [
           null,
@@ -292,7 +325,7 @@ function ObjectBranch({ t, p, query }: { t: Table; p: Profile; query: string }) 
         <Icon size={15} className={t.kind === 'table' ? 'table-icon' : 'view-icon'} />
         <button
           draggable="true"
-          onDragStart={(e) => e.dataTransfer.setData('text/plain', quote(p.engine, t.name))}
+          onDragStart={(e) => e.dataTransfer.setData('text/plain', tableName(p.engine, t.name, p.schema))}
           className="tree-title"
           onKeyDown={(e) => {
             if (e.key === 'Enter') void openTable(p.id, t.name)
@@ -360,11 +393,20 @@ function SchemaTree({
         t.name.toLowerCase().includes(query) ||
         t.columns.some((c) => c.name.toLowerCase().includes(query)),
     ) ?? []
-  if (query && !matches.length && !p.name.toLowerCase().includes(query)) return null
+  if (
+    query &&
+    !matches.length &&
+    !cat?.collections?.some((c) => c.name.toLowerCase().includes(query)) &&
+    !p.name.toLowerCase().includes(query)
+  )
+    return null
   const toggle = async () => {
     set({ connection: p.id })
     if (!cat) {
-      if (await connect(p.id)) expand(true)
+      if (await connect(p.id)) {
+        expand(true)
+        if (isNonSql(p.engine)) openInspector(p.id)
+      }
     } else expand(!expanded)
   }
   return (
@@ -403,46 +445,57 @@ function SchemaTree({
       </div>
       {cat && (expanded || query) && (
         <div className="schema-tree">
-          {(['table', 'view'] as const).map((kind) => {
-            const objects = matches.filter((t) => t.kind === kind)
-            const visible = group[kind] || !!query
-            if (query && !objects.length) return null
-            return (
-              <div key={kind}>
-                <div
-                  className="branch group-name"
-                  onClick={() => groupSet({ ...group, [kind]: !group[kind] })}
-                >
-                  <span className="twisty">{visible ? <ChevronDown /> : <ChevronRight />}</span>
-                  {visible ? <FolderOpen size={16} /> : <Folder size={16} />}
-                  <button className="tree-title">{kind === 'table' ? '表' : '视图'}</button>
-                  <small>{objects.length}</small>
-                  {kind === 'table' && !p.readOnly && (
-                    <button
-                      className="hover-more"
-                      title="新建表"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        openModal({ kind: 'designer', profile: p.id })
-                      }}
-                    >
-                      <Plus size={14} />
+          {isNonSql(p.engine) ? (
+            <div className="branch group-name" onClick={() => openInspector(p.id)}>
+              <span className="twisty" />
+              {p.engine === 'redis' ? <KeyRound size={15} /> : <Braces size={15} />}
+              <button className="tree-title">{p.engine === 'redis' ? '键浏览器' : '文档浏览器'}</button>
+              <small>
+                {p.engine === 'redis' ? 'DB ' + p.database : (cat.collections?.length ?? 0) + ' 个对象'}
+              </small>
+            </div>
+          ) : (
+            (['table', 'view'] as const).map((kind) => {
+              const objects = matches.filter((t) => t.kind === kind)
+              const visible = group[kind] || !!query
+              if (query && !objects.length) return null
+              return (
+                <div key={kind}>
+                  <div
+                    className="branch group-name"
+                    onClick={() => groupSet({ ...group, [kind]: !group[kind] })}
+                  >
+                    <span className="twisty">{visible ? <ChevronDown /> : <ChevronRight />}</span>
+                    {visible ? <FolderOpen size={16} /> : <Folder size={16} />}
+                    <button className="tree-title">{kind === 'table' ? '表' : '视图'}</button>
+                    <small>{objects.length}</small>
+                    {kind === 'table' && !p.readOnly && (
+                      <button
+                        className="hover-more"
+                        title="新建表"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          openModal({ kind: 'designer', profile: p.id })
+                        }}
+                      >
+                        <Plus size={14} />
+                      </button>
+                    )}
+                  </div>
+                  {visible &&
+                    objects.slice(0, max).map((t) => <ObjectBranch key={t.name} t={t} p={p} query={query} />)}
+                  {visible && objects.length > max && (
+                    <button className="link load-more" onClick={() => showMax(max + 180)}>
+                      加载更多
                     </button>
                   )}
+                  {visible && !objects.length && (
+                    <div className="small-empty">暂无{kind === 'table' ? '表' : '视图'}</div>
+                  )}
                 </div>
-                {visible &&
-                  objects.slice(0, max).map((t) => <ObjectBranch key={t.name} t={t} p={p} query={query} />)}
-                {visible && objects.length > max && (
-                  <button className="link load-more" onClick={() => showMax(max + 180)}>
-                    加载更多
-                  </button>
-                )}
-                {visible && !objects.length && (
-                  <div className="small-empty">暂无{kind === 'table' ? '表' : '视图'}</div>
-                )}
-              </div>
-            )
-          })}
+              )
+            })
+          )}
         </div>
       )}
     </div>

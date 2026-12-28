@@ -11,6 +11,8 @@ import { Service } from '../src/server/service'
 import {
   blankProfile,
   DEMO_ID,
+  isMysql,
+  isOceanBase,
   MAX_TRANSFER,
   type Params,
   type Output,
@@ -240,7 +242,7 @@ test('Row comparison handles composite keys, preserves target-only records and r
   assert.deepEqual(await sql(target, "SELECT note FROM bulk_dst WHERE code='old'"), [['保留']])
   assert.equal((await svc.request('compareRows', { ...args, source: target, table: 'bulk_dst' })).ok, false)
 })
-for (const db of external.filter((db) => ['mysql', 'mariadb', 'tidb'].includes(db.profile.engine)))
+for (const db of external.filter((db) => isMysql(db.profile.engine)))
   test(
     db.profile.engine + ' rolls back non-strict truncation warnings for imports, transfers and grid changes',
     async (t) => {
@@ -249,7 +251,13 @@ for (const db of external.filter((db) => ['mysql', 'mariadb', 'tidb'].includes(d
       await run('connect', { id })
       const name = 'sail_short_' + randomBytes(6).toString('hex')
       const q = quote(engine, name)
-      await sql(id, 'CREATE TABLE ' + q + ' (id INT PRIMARY KEY, code VARCHAR(2)) ENGINE=InnoDB')
+      await sql(
+        id,
+        'CREATE TABLE ' +
+          q +
+          ' (id INT PRIMARY KEY, code VARCHAR(2))' +
+          (isOceanBase(engine) ? '' : ' ENGINE=InnoDB'),
+      )
       try {
         await sql(id, "SET SESSION sql_mode=''")
         await run('catalog', { id })

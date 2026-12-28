@@ -29,22 +29,22 @@ function description(c: Column) {
     .filter(Boolean)
     .join(' · ')
 }
-function newTable(e: Engine, t: Table, source?: Engine) {
+function newTable(e: Engine, t: Table, source?: Engine, schema?: string) {
   if (t.kind !== 'table' || t.columns.some((c) => isBinary(c.type))) return
   try {
-    return copySql(e, t.name, copyColumns(e, t.columns, source))
+    return copySql(e, t.name, copyColumns(e, t.columns, source), schema)
   } catch {
     return
   }
 }
-function newField(e: Engine, name: string, c: Column, source?: Engine) {
+function newField(e: Engine, name: string, c: Column, source?: Engine, schema?: string) {
   if (c.pk || c.auto || c.generated || isBinary(c.type)) return
   const def = copyColumns(e, [c], source)[0]
   try {
     // Adding columns with NOT NULL or untrusted default expressions to
     // existing tables is deliberately left to the operator.
-    copySql(e, name, [def])
-    return alterSql(e, name, 'add', { ...newColumn(e), name: c.name, type: def.type }, [], '', false)
+    copySql(e, name, [def], schema)
+    return alterSql(e, name, 'add', { ...newColumn(e), name: c.name, type: def.type }, [], '', false, schema)
   } catch {
     return
   }
@@ -67,7 +67,13 @@ export function differences(left: Catalog, right: Catalog, e: Engine, source?: E
   for (const [name, t] of a) {
     const other = b.get(name)
     if (!other || t.kind !== other.kind) {
-      add(name, name, summary(t), other ? summary(other) : '', !other ? newTable(e, t, source) : undefined)
+      add(
+        name,
+        name,
+        summary(t),
+        other ? summary(other) : '',
+        !other ? newTable(e, t, source, right.schema) : undefined,
+      )
       continue
     }
     const cols = new Map(other.columns.map((c) => [c.name, c]))
@@ -78,7 +84,7 @@ export function differences(left: Catalog, right: Catalog, e: Engine, source?: E
         '列 · ' + c.name,
         description(c),
         found ? description(found) : '',
-        !found && other.kind === 'table' ? newField(e, name, c, source) : undefined,
+        !found && other.kind === 'table' ? newField(e, name, c, source, right.schema) : undefined,
       )
       cols.delete(c.name)
     }

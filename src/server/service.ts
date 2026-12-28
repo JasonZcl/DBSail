@@ -1,11 +1,14 @@
 import { randomUUID, createHash } from 'node:crypto'
+import { isIP } from 'node:net'
+import { validateMongoProfile } from './mongoProfile'
+import { validRedisDatabase } from '../shared/redis'
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
 import { join, isAbsolute, basename, dirname } from 'node:path'
 import {
   blankProfile,
   engineNames,
   isFileEngine,
-  isPg,
+  hasSchemas,
   queryOnly,
   DEMO_ID,
   VERSION,
@@ -27,7 +30,7 @@ import { dumps, dumpIssue, hasNativeDump } from '../shared/backup'
 import type { Probe } from './drivers/base'
 import { runNativeDump, validateClient, clientName, type ChooseDump } from './nativeDump'
 import { FileStore, MAX_FILE_BYTES, restoreCopy, writeExport, type SavePath } from './files'
-import { BulkJobs, ensureRunning, readBatches } from './bulk'
+import { BulkJobs, ensureRunning, readBatches, cursorBatches } from './bulk'
 import { AppError, Bridge, type Spawn } from './bridge'
 import { Store, type Saved, type Vault } from './store'
 import { validate } from './validation'
@@ -133,6 +136,19 @@ export class Service {
     if (p.id && this.sameTunnel(this.saved(p.id).profile, p)) return this.sshSecrets.get(p.id)
   }
   private checkHost(p: Profile) {
+    if (p.engine === 'mongodb') validateMongoProfile(p)
+    if (p.engine === 'redis') {
+      if (p.ssh) throw new Error('Redis 当前仅支持直连。')
+      if (!validRedisDatabase(p.database)) throw new Error('Redis 数据库编号必须是非负整数，例如 0。')
+    }
+    if (p.engine === 'oracle') {
+      // Only accept individual fields. Never pass a user-supplied Oracle Net
+      // descriptor, alias, proxy or configuration URL to the driver.
+      if (!isIP(p.host) && !/^[a-z0-9_][a-z0-9_.-]*$/i.test(p.host))
+        throw new Error('请填写 Oracle 主机名或 IP 地址，不要粘贴连接串。')
+      if (!/^[a-z0-9_$#.-]+$/i.test(p.database)) throw new Error('请输入 Oracle 服务名，例如 FREEPDB1。')
+      if (p.ssh) throw new Error('当前 Oracle 驱动仅支持直连。')
+    }
     if (p.ssh) {
       const ssh = p.ssh
       if (this.opts.mode !== 'desktop') throw new Error('仅桌面版支持 SSH 隧道。')
@@ -143,7 +159,7 @@ export class Service {
       if (ssh.auth === 'key' && (!ssh.keyFile || !isAbsolute(ssh.keyFile)))
         throw new Error('请选择 SSH 私钥文件。')
     }
-    if (!p.host || /[\/\\\s\0]/.test(p.host) || !p.port || !p.user.trim())
+    if (!p.host || /[\/\\\s\0]/.test(p.host) || !p.port || (!p.user.trim() && p.engine !== 'mongodb'))
       throw new Error('请填写主机、端口和用户名')
     if (this.opts.mode === 'team' && !this.opts.allowedHosts?.includes(p.host + ':' + p.port))
       throw new Error('此数据库地址不在团队服务器的允许列表内')
@@ -198,6 +214,15 @@ export class Service {
     p.host = p.host.trim()
     p.database = p.database.trim()
     p.schema = p.schema.trim()
+    if (p.engine === 'mongodb') {
+      p.authDatabase = p.authDatabase?.trim() || 'admin'
+      if (!p.database && test) p.database = 'test'
+      if (input.password && !p.user) throw new Error('使用 MongoDB 密码时请填写用户名。')
+    } else delete p.authDatabase
+    if (p.engine === 'redis') {
+      p.database ||= '0'
+      p.user ||= 'default'
+    }
     if (isFileEngine(p.engine)) {
       if (p.ssh) throw new Error(engineNames[p.engine] + ' 不支持 SSH 隧道。')
       if (input.create && p.readOnly) throw new Error('无法以只读方式新建数据库')
@@ -215,9 +240,12 @@ export class Service {
       this.checkHost(p)
       p.file = ''
       if (queryOnly(p.engine)) p.readOnly = true
-      if (isPg(p.engine)) {
+      if (hasSchemas(p.engine)) {
         p.database ||= blankProfile(p.engine).database
-        if (!test) p.schema ||= 'public'
+        if (!test) {
+          if (!p.database) throw new Error('请先选择要连接的数据库')
+          p.schema ||= p.engine === 'oracle' ? p.user.toUpperCase() : blankProfile(p.engine).schema
+        }
       } else {
         p.schema = ''
         if (p.engine === 'clickhouse') p.database ||= 'default'
@@ -237,6 +265,8 @@ export class Service {
     if (
       !this.sameTunnel(orig, p) ||
       orig.engine !== p.engine ||
+      orig.authDatabase !== p.authDatabase ||
+      (p.engine === 'oracle' && orig.database !== p.database) ||
       orig.host !== p.host ||
       orig.user !== p.user ||
       orig.port !== p.port ||
@@ -260,9 +290,11 @@ export class Service {
     if (isFileEngine(current.engine)) throw new Error('本地文件请使用新建连接。')
     this.get(args.id)
     if (this.sessions.size >= 16) throw new Error('最多同时打开 16 个连接，请先断开不用的连接')
-    const schema = isPg(current.engine) ? args.schema : ''
-    if (isPg(current.engine) && !schema) throw new Error('请选择目标架构。')
-    if (args.database === current.database && (!isPg(current.engine) || schema === current.schema))
+    if (current.engine === 'oracle' && args.database !== current.database)
+      throw new Error('连接其他 Oracle 服务请新建连接。')
+    const schema = hasSchemas(current.engine) ? args.schema : ''
+    if (hasSchemas(current.engine) && !schema) throw new Error('请选择目标架构。')
+    if (args.database === current.database && (!hasSchemas(current.engine) || schema === current.schema))
       throw new Error('所选目标就是当前连接。')
     // Derive every endpoint, access, and trust setting from the stored
     // profile. The client may only select a different database or schema.
@@ -377,7 +409,9 @@ export class Service {
       }
       if (
         !isFileEngine(p.engine) &&
-        /password|access denied|认证失败|口令|密码/.test((err as Error).message.toLowerCase())
+        /password|noauth|wrongpass|authentication failed|login failed|ora-01017|access denied|认证失败|口令|密码/.test(
+          (err as Error).message.toLowerCase(),
+        )
       )
         throw new AppError('数据库身份验证失败，请输入密码或检查用户名', 'PASSWORD')
       throw err
@@ -419,6 +453,22 @@ export class Service {
   takeDownload(token: string) {
     return this.files.take(token)
   }
+  private async exportMongo(args: Params<'mongoExport'>) {
+    const db = this.get(args.id)
+    if (this.saved(args.id).profile.engine !== 'mongodb') throw new Error('请先连接 MongoDB')
+    if (db.busy) throw new Error('请等待当前操作完成')
+    return this.bulk.run([args.id], 'export', args.expected, (task) =>
+      this.files.create(args.name, 'json', task, (path) =>
+        writeExport(
+          path,
+          args,
+          'mongodb',
+          task,
+          cursorBatches(db, task, () => db.request('startMongoRead', args)),
+        ),
+      ),
+    )
+  }
   private async exportTable(args: Params<'exportTable'>) {
     const db = this.get(args.id)
     const engine = this.saved(args.id).profile.engine
@@ -431,6 +481,7 @@ export class Service {
           engine,
           task,
           readBatches(db, task, args.source.table, args.columns, args.source),
+          this.saved(args.id).profile.schema,
         ),
       ),
     )
@@ -790,6 +841,8 @@ export class Service {
         return this.restore(a)
       case 'backup':
         return this.backup(a.id)
+      case 'mongoExport':
+        return this.exportMongo(a)
       case 'exportTable':
         return this.exportTable(a)
       case 'compareRows':
@@ -809,6 +862,11 @@ export class Service {
       case 'apply':
       case 'import':
       case 'catalog':
+      case 'mongoCount':
+      case 'mongoFind':
+      case 'mongoIndexes':
+      case 'redisScan':
+      case 'redisRead':
       case 'ddl':
       case 'transaction':
       case 'browse':

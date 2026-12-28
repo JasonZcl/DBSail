@@ -1,4 +1,4 @@
-import { external as servers } from './instances'
+import { external, enterprise } from './instances'
 import test from 'node:test'
 import { strict as assert } from 'node:assert'
 import { DatabaseSync } from 'node:sqlite'
@@ -18,7 +18,7 @@ import {
   type Output,
   type Method,
 } from '../src/shared/model'
-import { quote } from '../src/shared/sql'
+import { quote, tableName, limitSelect } from '../src/shared/sql'
 
 // Opt-in release test. Use only disposable database accounts supplied for this purpose.
 if (process.env.DBSAIL_SCALE === '1')
@@ -144,20 +144,34 @@ if (process.env.DBSAIL_SCALE === '1')
       await sql(target, 'DELETE FROM ' + table + ' WHERE id>' + segment)
       let previous = target
       const duck = { profile: { ...blankProfile('duckdb'), file: 'scale.duckdb' }, create: true }
-      for (const entry of [duck, ...servers]) {
-        const { id, engine } = await run('save', entry)
+      for (const entry of [duck, ...external, ...enterprise]) {
+        const { id, engine, schema } = await run('save', entry)
         await run('connect', { id })
-        const q = quote(engine, table)
-        const real = { ...args, source: previous, target: id, create: fields, expected: segment }
+        const q = tableName(engine, table, schema)
+        const create = fields.map((field, i) => ({
+          ...field,
+          type:
+            engine === 'oracle'
+              ? i
+                ? 'VARCHAR2(255 CHAR)'
+                : 'NUMBER(19)'
+              : engine === 'sqlserver' && i
+                ? 'NVARCHAR(255)'
+                : field.type,
+        }))
+        const real = { ...args, source: previous, target: id, create, expected: segment }
         assert.equal(
           await measure('Transfer ' + engine + ' ' + segment, () => run('transfer', real)),
           segment,
         )
-        cleanup.push({ id, sql: 'DROP TABLE ' + q })
+        cleanup.push({ id, sql: 'DROP TABLE ' + q + (engine === 'oracle' ? ' PURGE' : '') })
         await run('catalog', { id })
         const match = await measure('Verify ' + engine, () => run('compareRows', real))
         assert.equal(match.count.same, segment)
-        const tail = await sql(id, 'SELECT * FROM ' + q + ' ORDER BY id DESC LIMIT 1')
+        const tail = await sql(
+          id,
+          limitSelect(engine, 'SELECT * FROM ' + q + ' ORDER BY ' + quote(engine, 'id') + ' DESC', 1),
+        )
         assert.deepEqual(tail[0].slice(1), [
           String(segment).padStart(13, '0'),
           segment % 13 ? '库帆，订单 🚢 ' + segment : null,

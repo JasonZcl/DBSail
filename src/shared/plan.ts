@@ -24,7 +24,8 @@ const kindOf = (op: string): PlanKind => {
   if (/index|bitmap|primary key|^search\b/i.test(op)) return 'index'
   if (/temp|materialize/i.test(op)) return 'temp'
   if (/sort|^order_by$|^top_?n$/i.test(op)) return 'sort'
-  if (/seq[ _]scan|^(?:rev)?scan\b|tablefullscan|^readfrom/i.test(op)) return 'scan'
+  if (/seq[ _]scan|^(?:rev)?scan\b|^table (?:access full|scan)|tablefullscan|^readfrom/i.test(op))
+    return 'scan'
   if (/join|nested loop/i.test(op)) return 'join'
   return 'other'
 }
@@ -118,6 +119,56 @@ function jsonPlan(grid: Grid, duck = false): PlanStep[] {
     if (Array.isArray(children))
       for (let i = children.length - 1; i >= 0; i--)
         stack.push({ plan: children[i], parent: id, depth: depth + 1 })
+  }
+  return steps
+}
+// OceanBase and seekdb send one JSON document split across many result rows.
+// CHILD_n keys belong to their parent. EST.TIME(us) is time, not cost.
+function oceanbase(grid: Grid): PlanStep[] {
+  const root = JSON.parse(grid.rows.map(([line]) => text(line)).join('\n'))
+  const stack: { plan: Json; parent?: string; depth: number }[] = [{ plan: root, depth: 0 }]
+  const steps: PlanStep[] = []
+  while (stack.length && steps.length < 5000) {
+    const { plan, parent, depth } = stack.pop()!
+    const operation = text(plan.OPERATOR).trim()
+    if (!operation) return []
+    const id = String(steps.length)
+    const name = text(plan.NAME).trim()
+    const match = /^(.+)\(([^()]+)\)$/.exec(name)
+    const relation = match?.[1] || name || undefined
+    const index = match?.[2]
+    const kind =
+      index || /^TABLE (?:MULTI-)?(?:GET|RANGE SCAN)$/i.test(operation)
+        ? 'index'
+        : /^TABLE FULL SCAN$/i.test(operation)
+          ? 'scan'
+          : kindOf(operation)
+    const facts: [string, string][] = []
+    const children: [number, Json][] = []
+    for (const [k, v] of Object.entries(plan)) {
+      const child = /^CHILD_(\d+)$/i.exec(k)
+      if (child) children.push([Number(child[1]), v as Json])
+      else if (!['OPERATOR', 'NAME', 'EST.ROWS', 'COST'].includes(k) && v != null)
+        facts.push([
+          k === 'EST.TIME(us)' ? '预估时间 (µs)' : k,
+          typeof v === 'object' ? JSON.stringify(v) : text(v),
+        ])
+    }
+    steps.push({
+      id,
+      parent,
+      depth,
+      operation,
+      relation,
+      index,
+      kind,
+      rows: number(plan['EST.ROWS']),
+      cost: number(plan.COST),
+      detail: [operation, name].filter(Boolean).join('   '),
+      facts,
+    })
+    for (const [, child] of children.sort(([a], [b]) => b - a))
+      stack.push({ plan: child, parent: id, depth: depth + 1 })
   }
   return steps
 }
@@ -222,12 +273,71 @@ function mysql(grid: Grid): PlanStep[] {
     }
   })
 }
+function operatorPlan(grid: Grid, oracle: boolean): PlanStep[] {
+  const fields = new Map(grid.fields.map((f, i) => [f.name.toLowerCase(), i]))
+  const seen = new Map<string, PlanStep>()
+  return grid.rows.map((row, i) => {
+    const get = (key: string) => text(row[fields.get(key) ?? -1])
+    const raw = get(oracle ? 'id' : 'nodeid')
+    const parent = seen.get(get(oracle ? 'parent_id' : 'parent'))
+    const operation = oracle
+      ? [get('operation'), get('options')].filter(Boolean).join(' ')
+      : get('physicalop') || get('logicalop') || get('type') || 'SELECT'
+    const object = get('object_name')
+    const kind = kindOf(operation)
+    const arg = get('argument') || get('stmttext')
+    const match =
+      /OBJECT:\(\[((?:[^\]]|\]\])+)\]\.\[((?:[^\]]|\]\])+)\]\.\[((?:[^\]]|\]\])+)\](?:\.\[((?:[^\]]|\]\])+)\])?/i.exec(
+        arg,
+      )
+    const index = oracle
+      ? /^INDEX\b/i.test(operation)
+        ? object
+        : undefined
+      : match?.[4]?.replaceAll(']]', ']')
+    const relation = oracle ? (!index && object) || undefined : match?.[3]?.replaceAll(']]', ']')
+    const detail = oracle
+      ? [operation, object, get('access_predicates'), get('filter_predicates')].filter(Boolean).join('   ')
+      : arg.trim()
+    const facts: [string, string][] = []
+    grid.fields.forEach((f, j) => {
+      if (
+        row[j] != null &&
+        !['stmttext', 'argument', 'operation', 'options', 'physicalop', 'object_name'].includes(
+          f.name.toLowerCase(),
+        )
+      )
+        facts.push([f.name, text(row[j])])
+    })
+    const step: PlanStep = {
+      id: String(i),
+      parent: parent?.id,
+      depth: parent ? parent.depth + 1 : 0,
+      operation,
+      kind,
+      index,
+      relation,
+      rows: number(get(oracle ? 'cardinality' : 'estimaterows')),
+      cost: number(get(oracle ? 'cost' : 'totalsubtreecost')),
+      detail,
+      facts,
+    }
+    if (raw) seen.set(raw, step)
+    return step
+  })
+}
 const parse: Record<Engine, (grid: Grid) => PlanStep[]> = {
+  sqlserver: (g) => operatorPlan(g, false),
+  oracle: (g) => operatorPlan(g, true),
   postgres: jsonPlan,
   clickhouse: jsonPlan,
+  redis: () => [],
+  mongodb: () => [],
   sqlite,
   mysql,
   mariadb: mysql,
+  oceanbase,
+  seekdb: oceanbase,
   duckdb: (g) => jsonPlan(g, true),
   tidb,
   cockroachdb: cockroach,

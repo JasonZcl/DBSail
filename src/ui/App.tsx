@@ -1,4 +1,4 @@
-import { Component, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Activity, Component, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ChevronDown,
   CircleAlert,
@@ -9,6 +9,8 @@ import {
   FilePlus2,
   Globe,
   Keyboard,
+  KeyRound,
+  Braces,
   LoaderCircle,
   LockKeyhole,
   Minus,
@@ -59,6 +61,8 @@ import {
 } from './workbench'
 import { Button, cx, Elapsed, Empty, IconButton, Logo, Overlays, Spinner } from './primitives'
 import { Dialogs } from './Dialogs'
+const MongoPane = lazy(() => import('./MongoPane'))
+const RedisPane = lazy(() => import('./RedisPane'))
 const RelationPane = lazy(() => import('./RelationPane'))
 
 function Titlebar() {
@@ -116,7 +120,17 @@ function TabItem({ tab, active }: { tab: Tab; active: boolean }) {
   useEffect(() => {
     if (active) ref.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [active, tab.pinned])
-  const Icon = pending ? LoaderCircle : tab.kind === 'sql' ? FileCode2 : tab.kind === 'erd' ? Network : Table2
+  const Icon = pending
+    ? LoaderCircle
+    : tab.kind === 'sql'
+      ? FileCode2
+      : tab.kind === 'erd'
+        ? Network
+        : tab.kind === 'redis'
+          ? KeyRound
+          : tab.kind === 'mongodb'
+            ? Braces
+            : Table2
   return (
     <div
       role="tab"
@@ -179,7 +193,12 @@ function TabItem({ tab, active }: { tab: Tab; active: boolean }) {
             run: reopenTab,
           },
           null,
-          { text: '新建查询', icon: FilePlus2, run: () => openSql('', tab.profile) },
+          {
+            text:
+              tab.kind === 'redis' ? '打开键浏览器' : tab.kind === 'mongodb' ? '打开文档浏览器' : '新建查询',
+            icon: FilePlus2,
+            run: () => openSql('', tab.profile),
+          },
           ...(tab.kind === 'sql'
             ? [
                 {
@@ -309,6 +328,7 @@ function StatusBar() {
   )
 }
 function Workspace() {
+  const tabs = useApp((s) => s.tabs)
   const hidden = useApp((s) => s.hideSide),
     tab = useApp((s) => activeTab(s))
   return (
@@ -320,14 +340,21 @@ function Workspace() {
         <main>
           <Tabs />
           <Suspense fallback={<Spinner />}>
+            {tabs.map((t) =>
+              t.kind === 'redis' || t.kind === 'mongodb' ? (
+                <Activity key={t.id} mode={t.id === tab?.id ? 'visible' : 'hidden'}>
+                  {t.kind === 'redis' ? <RedisPane tab={t} /> : <MongoPane tab={t} />}
+                </Activity>
+              ) : null,
+            )}
             {tab ? (
               tab.kind === 'sql' ? (
                 <QueryPane tab={tab} key={tab.id} />
               ) : tab.kind === 'table' ? (
                 <TablePane tab={tab} key={tab.id} />
-              ) : (
+              ) : tab.kind === 'erd' ? (
                 <RelationPane tab={tab} key={tab.id} />
-              )
+              ) : null
             ) : (
               <Empty
                 title="打开一张表或新建查询"

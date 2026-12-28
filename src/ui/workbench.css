@@ -727,7 +727,7 @@ main {
   max-width: 150px;
   white-space: nowrap;
 }
-.source-schema span {
+.source-schema > span:first-child {
   margin-right: 9px;
   color: var(--line-strong);
 }
@@ -1336,7 +1336,6 @@ main {
 }
 @container (max-width:910px) {
   .toolbar .adaptive span,
-  .source-schema,
   .grid-hint {
     display: none;
   }
@@ -1345,6 +1344,15 @@ main {
   }
   .source-picker > .btn {
     max-width: 142px;
+  }
+  .source-picker .source-schema {
+    max-width: 124px;
+    min-width: 46px;
+    gap: 4px;
+    padding-inline: 3px;
+  }
+  .source-schema > span:first-child {
+    margin-right: 3px;
   }
   .toolbar,
   .grid-actions {
@@ -1359,8 +1367,7 @@ main {
   .toolbar .tx-actions .warning,
   .sql-toolbar > .stop-btn:disabled,
   .run-stat i,
-  .grid-actions > .sep,
-  .toolbar .source-schema {
+  .grid-actions > .sep {
     display: none;
   }
   .grid-search {
@@ -1373,7 +1380,13 @@ main {
     display: none;
   }
   .source-picker > .btn {
-    max-width: 156px;
+    max-width: 124px;
+  }
+  .source-picker .source-schema {
+    max-width: 110px;
+  }
+  .source-picker {
+    gap: 4px;
   }
   .result-nav {
     gap: 12px;
@@ -1496,11 +1509,14 @@ button.row-number:hover {
 }
 
 button.source-schema {
+  display: inline-flex;
+  gap: 4px;
   padding: 5px 6px;
   border-radius: 4px;
   min-width: 0;
 }
 button.source-schema svg {
+  flex: none;
   vertical-align: -2px;
 }
 button.source-schema:hover {
@@ -1510,4 +1526,9 @@ button.source-schema:hover {
 .backup-origin .grow {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.result-notice {
+  padding: 6px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--line);
 }

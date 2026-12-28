@@ -1,5 +1,6 @@
 import mysql, { type Connection, type ConnectionOptions, type FieldPacket } from 'mysql2'
-import type { Cell, Table } from '../../shared/model'
+import { engineNames, isOceanBase, type Cell, type Table } from '../../shared/model'
+import { isVector } from '../../shared/sql'
 import { Driver, EMPTY, col, collector, obj } from './base'
 
 const typeNames: Record<number, string> = {
@@ -35,6 +36,7 @@ export class MyDriver extends Driver {
   private db!: Connection
   private broken = false
   private connectionId = ''
+  private vectorColumns = new Map<string, string>()
   private async options(test = false): Promise<ConnectionOptions> {
     const p = this.profile
     return {
@@ -64,10 +66,12 @@ export class MyDriver extends Driver {
       this.broken = true
     })
     await this.db.promise().connect()
-    // TiDB connection IDs may exceed the 32-bit handshake field. Use its
-    // full ID and the ordinary KILL command, which respects global-kill.
+    // Distributed servers can report a different connection ID from the
+    // 32-bit handshake field. Use the SQL session ID for cancellation.
     this.connectionId = String(
-      this.profile.engine === 'tidb' ? await this.scalar('SELECT CONNECTION_ID()') : this.db.threadId,
+      this.profile.engine === 'tidb' || isOceanBase(this.profile.engine)
+        ? await this.scalar('SELECT CONNECTION_ID()')
+        : this.db.threadId,
     )
     // TiDB treats TRANSACTION READ ONLY as a no-op (or rejects it).
     // Session still validates read-only statements before dispatch.
@@ -118,7 +122,10 @@ export class MyDriver extends Driver {
             f.schema === this.profile.database && f.orgTable && f.orgName
               ? { table: f.orgTable, column: f.orgName, alias: f.table }
               : undefined
-          return { name: f.name, type: isText ? 'TEXT' : (typeNames[id] ?? 'TEXT'), origin }
+          // The MySQL protocol reports a VECTOR as CHAR, with a rounded text value.
+          const vector = origin && this.vectorColumns.get(origin.table + '\0' + origin.column)
+          if (vector) grid.notice = '直接查询的向量分量可能已被数据库舍入。请打开数据表浏览或导出完整精度。'
+          return { name: f.name, type: vector ?? (isText ? 'TEXT' : (typeNames[id] ?? 'TEXT')), origin }
         })
       })
       command.on('result', (row: unknown, index: number) => {
@@ -149,10 +156,12 @@ export class MyDriver extends Driver {
   async probe() {
     const version = String(await this.scalar('SELECT VERSION()'))
     const databases = (await this.rows('SHOW DATABASES')).map((r) => String(r[0]))
-    const label =
-      this.profile.engine === 'tidb'
+    const engine = this.profile.engine
+    const label = isOceanBase(engine)
+      ? engineNames[engine] + ' ' + version.replace(/^.*-OceanBase(?:_CE| seekdb)?-v/i, '')
+      : engine === 'tidb'
         ? 'TiDB ' + version.replace(/^.*-TiDB-/i, '')
-        : /mariadb|tidb/i.test(version)
+        : /mariadb|tidb|oceanbase/i.test(version)
           ? version
           : 'MySQL ' + version
     return { version: label, databases, schemas: [] }
@@ -176,7 +185,10 @@ export class MyDriver extends Driver {
       FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? ORDER BY TABLE_NAME,ORDINAL_POSITION`,
       [database],
     )
+    this.vectorColumns.clear()
     for (const [name, n, type, nullable, d, pk, extra, comment] of columns) {
+      if (isVector(this.profile.engine, String(type)))
+        this.vectorColumns.set(String(name) + '\0' + String(n), String(type))
       defs.get(String(name))?.columns.push(
         col(String(n), String(type), {
           nullable: nullable === 'YES',

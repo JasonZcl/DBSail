@@ -113,10 +113,12 @@ interface Props {
   grid: Grid
   profile: string
   name: string
+  schema?: string
   tab?: TableTab
 }
-export default function DataGrid({ grid, profile, name, tab }: Props) {
+export default function DataGrid({ grid, profile, name, tab, schema: sourceSchema }: Props) {
   const p = profileBy(profile)!
+  const schema = tab ? p.schema : sourceSchema
   const table = tab ? tableBy(profile, tab.table) : undefined
   const unknownBinary =
     !!table && grid.fields.some((c, i) => c.binary && !isBinary(table.columns[i]?.type ?? ''))
@@ -404,7 +406,7 @@ export default function DataGrid({ grid, profile, name, tab }: Props) {
         text: '复制为 INSERT',
         disabled: fields.some((f) => f.binary || isBinary(f.type)),
         icon: TextCursorInput,
-        run: () => copyText(insertScript(p.engine, name, names, cells)),
+        run: () => copyText(insertScript(p.engine, name, names, cells, schema)),
       },
     ]
   }
@@ -740,6 +742,7 @@ export default function DataGrid({ grid, profile, name, tab }: Props) {
               kind: 'export',
               profile,
               name,
+              schema,
               source: hasGroup ? undefined : tab?.browse,
               fields,
               rows: hasGroup ? group.map((r) => r.cells) : filtered,

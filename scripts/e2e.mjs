@@ -10,6 +10,7 @@ import { chromium, _electron, expect } from '@playwright/test'
 import { unzipSync, strFromU8 } from 'fflate'
 
 const desktop = process.argv.includes('--desktop')
+const compact = !desktop && process.argv.includes('--compact')
 const installed = process.env.DBSAIL_EXE
 const out = resolve('work', desktop ? 'e2e-desktop' : 'e2e-web')
 const { path: dir, dispose } = fixture(out, 'profile-')
@@ -318,7 +319,10 @@ async function launch() {
       server.once('exit', () => reject(Error('web server stopped')))
     })
     browser = await chromium.launch({ channel: process.env.DBSAIL_CHROME || 'chrome', headless: true })
-    page = await browser.newPage({ viewport: { width: 1440, height: 900 }, acceptDownloads: true })
+    page = await browser.newPage({
+      viewport: compact ? { width: 1024, height: 690 } : { width: 1440, height: 900 },
+      acceptDownloads: true,
+    })
     watch(page)
     await page.goto(address)
   }
@@ -328,7 +332,45 @@ async function testDuckDB() {
   stage('DuckDB 新建文件、参数查询、执行计划与断开重连')
   await title('新建连接').click()
   const d = dialog()
-  await expect(d.locator('.engine-list button')).toHaveCount(8)
+  await expect(d.locator('.engine-list button')).toHaveCount(14)
+  const selectEngine = (name) => d.getByRole('button', { name, exact: true }).click()
+  const port = d.getByLabel('端口', { exact: true })
+  const tls = d.getByRole('switch', { name: /使用 TLS/ })
+  await selectEngine('Redis')
+  await expect(port).toHaveValue('6379')
+  await expect(d.locator('input[list="databases"]')).toHaveValue('0')
+  await expect(d.getByRole('switch', { name: /只读连接/ })).toBeDisabled()
+  await expect(d.getByRole('switch', { name: /通过 SSH/ })).toHaveCount(0)
+  await snap('31-redis-dialog')
+  await selectEngine('MongoDB')
+  await expect(port).toHaveValue('27017')
+  await expect(d.locator('input[list="databases"]')).toHaveValue('test')
+  await expect(d.getByLabel('认证库', { exact: true })).toHaveValue('admin')
+  await expect(d.getByRole('switch', { name: /只读连接/ })).toBeDisabled()
+  await expect(d.getByRole('switch', { name: /通过 SSH/ })).toHaveCount(0)
+  await snap('33-mongo-dialog')
+  await selectEngine('SQL Server')
+  await expect(port).toHaveValue('1433')
+  await expect(tls).toBeChecked()
+  await expect(d.locator('input[list="schemas"]')).toHaveValue('dbo')
+  await snap('27-sqlserver')
+  await selectEngine('Oracle')
+  await expect(port).toHaveValue('1521')
+  await expect(d.locator('input[list="databases"]')).toHaveValue('FREEPDB1')
+  await expect(d.getByRole('switch', { name: /通过 SSH/ })).toHaveCount(0)
+  await tls.click()
+  await expect(port).toHaveValue('2484')
+  await port.fill('1523')
+  await tls.click()
+  await expect(port).toHaveValue('1523')
+  await snap('28-oracle')
+  await selectEngine('OceanBase')
+  await expect(port).toHaveValue('2881')
+  await expect(d.getByPlaceholder('用户名@租户名')).toBeVisible()
+  await snap('29-oceanbase')
+  await selectEngine('seekdb')
+  await expect(port).toHaveValue('2881')
+  await expect(d.getByLabel('用户名', { exact: true })).toHaveValue('root')
   await d.getByRole('button', { name: 'ClickHouse' }).click()
   await expect(d.getByLabel('端口', { exact: true })).toHaveValue('8123')
   await expect(d.getByRole('switch', { name: /只读连接/ })).toBeDisabled()
@@ -380,14 +422,204 @@ async function testDuckDB() {
   await key('Control+Enter')
   await has(row(), '库帆')
 }
+async function testMongo(name, p) {
+  const pane = page.locator('.mongo-pane:visible')
+  const tree = (label) => page.locator('.tree-scroll').getByText(label, { exact: true })
+  const clear = async (label) => {
+    await tree(label).click({ button: 'right' })
+    await menu('断开连接').click()
+    await expect(page.locator('.mongo-pane .source-label').filter({ hasText: label })).toHaveCount(0)
+  }
+  const collection = (label) => pane.locator('.mongo-collection').filter({ hasText: label })
+  const form = pane.getByLabel('筛选条件', { exact: true })
+  const current = pane.locator('.mongo-rows pre')
+  const run = () => pane.getByRole('button', { name: '查询', exact: true }).click()
+  await pane.locator('.mongo-list').waitFor()
+  await expect(btn('跨库传输')).toBeDisabled()
+  if (process.env.DBSAIL_MONGO_FIXTURES === '1' && ['127.0.0.1', 'localhost'].includes(p.host)) {
+    await pane.getByLabel('搜索集合').fill('ord')
+    await expect(pane.locator('.mongo-collection')).toHaveCount(1)
+    await collection('orders').click()
+    await pane.getByLabel('搜索集合').fill('')
+    await has(current, 'SO-00001')
+    await has(current, '9007199254740993')
+    await has(current, '1234567890123456.123456789012345678')
+    await expect(pane.locator('.mongo-rows article')).toHaveCount(25)
+    await snap('34-mongodb')
+    // Intercept the renderer write so tests never change the system clipboard.
+    await page.evaluate(() => {
+      const previous = Object.getOwnPropertyDescriptor(navigator.clipboard, 'writeText')
+      Object.defineProperty(navigator.clipboard, 'writeText', {
+        configurable: true,
+        value: async (text) => {
+          window.dbsailCopied = text
+          if (previous) Object.defineProperty(navigator.clipboard, 'writeText', previous)
+          else delete navigator.clipboard.writeText
+        },
+      })
+    })
+    await pane.getByTitle('复制文档', { exact: true }).first().click()
+    const copied = await page.evaluate(() => {
+      const doc = JSON.parse(window.dbsailCopied)
+      delete window.dbsailCopied
+      return doc
+    })
+    assert.equal(copied.externalId.$numberLong, '9007199254740993')
+    if (!desktop) {
+      await pane.getByRole('button', { name: '导出', exact: true }).click()
+      const [item] = await Promise.all([page.waitForEvent('download'), menu('导出当前页').click()])
+      const path = join(dir, 'mongo-page.json')
+      await item.saveAs(path)
+      const documents = JSON.parse(readFileSync(path, 'utf8'))
+      assert.equal(documents.length, 25)
+      assert.deepEqual(documents[0], copied)
+      assert.equal(documents.at(-1).orderNo, 'SO-00025')
+    }
+    await pane.getByTitle('下一页', { exact: true }).click()
+    await has(current, 'SO-00026')
+    const exportAll = async (expected, filename) => {
+      await pane.getByRole('button', { name: '导出', exact: true }).click()
+      await menu('导出全部匹配').click()
+      await has(dialog(), expected + ' 篇文档')
+      if (desktop && !app) {
+        await btn('取消').click()
+        return
+      }
+      const path = await receiveGenerated('开始导出', filename)
+      const docs = JSON.parse(readFileSync(path, 'utf8'))
+      assert.equal(docs.length, expected)
+      return docs
+    }
+    const whole = await exportAll(83, 'orders-all.json')
+    if (whole) {
+      assert.deepEqual(whole[0], copied)
+      assert.equal(whole.at(-1).orderNo, 'SO-00083')
+    }
+    await pane.getByTitle('上一页', { exact: true }).click()
+    await has(current, 'SO-00001')
+    await btn('索引').click()
+    await has(pane.locator('.mongo-rows'), 'city_quantity')
+    await btn('文档').click()
+    await form.fill('{"$where":"blocked"}')
+    await run()
+    await has(pane.getByRole('alert'), '不支持')
+    await form.fill('{\n  "customer.city":"杭州",\n  "quantity":{"$lt":10}\n}')
+    await btn('字段与排序').click()
+    await pane.getByLabel('字段选择', { exact: true }).fill('{"orderNo":1,"_id":0}')
+    await pane.getByLabel('排序', { exact: true }).fill('{"quantity":-1}')
+    await form.press('Control+Enter')
+    await has(current, 'SO-00007')
+    await expect(current).not.toContainText('customer')
+    await expect(pane.locator('.mongo-rows article')).toHaveCount(3)
+    await snap('35-mongo-filter')
+    const subset = await exportAll(3, 'orders-filtered.json')
+    if (subset)
+      assert.deepEqual(subset, [{ orderNo: 'SO-00007' }, { orderNo: 'SO-00004' }, { orderNo: 'SO-00001' }])
+    await collection('已付款订单').click()
+    await has(current, 'SO-00001')
+    await expect(btn('索引')).toHaveCount(0)
+    await collection('empty').click()
+    await has(pane, '没有匹配的文档')
+    await collection('large').click()
+    await has(pane.getByRole('alert'), '4 MiB')
+    await btn('字段与排序').click()
+    await pane.getByLabel('字段选择', { exact: true }).fill('{"summary":1}')
+    await run()
+    await has(current, '短')
+    await pane.locator('.source-schema').click()
+    await dialog().getByLabel('目标数据库').selectOption('sailother')
+    await dialog().getByLabel('新连接名称').fill('MongoDB other')
+    await btn('添加并连接').click()
+    await has(pane.locator('.source-picker'), 'MongoDB other')
+    await collection('notes').click()
+    await has(current, 'other database')
+    await clear('MongoDB other')
+    await page.getByRole('tab').filter({ hasText: name }).click()
+    await has(current, '短')
+    await expect(pane.getByLabel('字段选择', { exact: true })).toHaveValue('{"summary":1}')
+  }
+  await clear(name)
+  await tree(name).click()
+  await has(pane.locator('.source-picker'), name)
+  await pane.locator('.mongo-list').waitFor()
+  await clear(name)
+}
+async function testRedis(name, p) {
+  const pane = page.locator('.redis-pane:visible')
+  const item = (label) => page.locator('.tree-scroll').getByText(label, { exact: true })
+  const clear = async (label) => {
+    await item(label).click({ button: 'right' })
+    await menu('断开连接').click()
+    await expect(pane.locator('.source-label').filter({ hasText: label })).toHaveCount(0)
+  }
+  const find = async (pattern, kind = '') => {
+    await pane.getByLabel('键名匹配模式').fill(pattern)
+    await pane.getByLabel('键类型').selectOption(kind)
+    await btn('查找').click()
+    await expect(pane.locator('.redis-browser strong')).toHaveText(pattern + (kind ? ' · ' + kind : ''))
+  }
+  await pane.locator('.redis-browser').waitFor()
+  await has(pane.locator('.redis-browser'), '本批')
+  await expect(btn('查找')).toBeEnabled()
+  const fixture = process.env.DBSAIL_REDIS_FIXTURES === '1' && p.host === '127.0.0.1'
+  if (fixture) {
+    await find('dbsail:stream', 'stream')
+    await pane.locator('.redis-key').filter({ hasText: 'dbsail:stream' }).click()
+    await has(pane.locator('.redis-detail'), '进度 110')
+    await title('键值下一批').click()
+    await has(pane.locator('.redis-detail'), '进度 070')
+    await title('键值上一批').click()
+    await has(pane.locator('.redis-detail'), '进度 110')
+    await find('dbsail:*')
+    if (!(await pane.locator('.redis-key').filter({ hasText: 'dbsail:list' }).count()))
+      await title('键列表下一批').click()
+    await pane.locator('.redis-key').filter({ hasText: 'dbsail:list' }).click()
+    await has(pane.locator('.redis-detail'), '列表 001')
+    await snap('32-redis')
+    await find('dbsail:long')
+    await pane.locator('.redis-key').click()
+    await title('键值下一批').click()
+    await expect(pane.locator('.redis-string')).toHaveText('文末🚢')
+    await find('dbsail:plain')
+    await pane.locator('.redis-key').click()
+    await has(pane.locator('.redis-string'), '000012')
+    await pane.locator('.source-schema').click()
+    await dialog().getByLabel('数据库编号').fill('1')
+    await dialog().getByLabel('新连接名称').fill('Redis DB 1')
+    await btn('添加并连接').click()
+    await has(pane.locator('.source-picker'), 'Redis DB 1')
+    await pane.locator('.redis-key').filter({ hasText: 'dbsail:plain' }).click()
+    await has(pane.locator('.redis-string'), 'database one')
+    await clear('Redis DB 1')
+  }
+  await clear(name)
+  await item(name).click()
+  await has(pane.locator('.source-picker'), name)
+  await expect(pane.locator('.redis-foot').first()).toContainText(/扫描/)
+  await clear(name)
+}
 async function testServerConnections() {
   if (!process.env.DBSAIL_E2E_CONFIG) return
   const configs = JSON.parse(readFileSync(process.env.DBSAIL_E2E_CONFIG, 'utf8'))
-  const viaJump = configs.find(({ profile }) => profile.host === '127.0.0.1' && profile.engine === 'postgres')
+  const inspector = (p) => ['redis', 'mongodb'].includes(p.engine)
+  configs.sort((a, b) => Number(inspector(b.profile)) - Number(inspector(a.profile)))
+  const viaJump =
+    configs.find(({ profile }) => profile.host === '127.0.0.1' && profile.engine === 'postgres') ??
+    configs.find(({ profile }) => profile.host === '127.0.0.1' && profile.engine === 'sqlserver')
   if (desktop && viaJump) {
     const { localJump } = await import('../tests/sshLab.ts')
     jump = await localJump([viaJump.profile.port])
     configs.push({ ...viaJump, ssh: jump.profile })
+  }
+  // A complete run exercises more sessions than the 16-connection limit.
+  // Release each verified profile before opening the next engine.
+  async function disconnectTest(label) {
+    const node = page
+      .locator('.tree-scroll .connection-node')
+      .filter({ has: page.getByText(label, { exact: true }) })
+    await node.getByText(label, { exact: true }).click({ button: 'right' })
+    await menu('断开连接').click()
+    await expect(node.locator('.dot.online')).toHaveCount(0)
   }
   for (const { profile: p, password, ssh } of configs) {
     const label = {
@@ -397,9 +629,21 @@ async function testServerConnections() {
       cockroachdb: 'CockroachDB',
       tidb: 'TiDB',
       clickhouse: 'ClickHouse',
+      oracle: 'Oracle',
+      oceanbase: 'OceanBase',
+      seekdb: 'seekdb',
+      redis: 'Redis',
+      mongodb: 'MongoDB',
+      sqlserver: 'SQL Server',
     }[p.engine]
     if (!label) continue
-    stage(label + ' 表单测试、保存、参数查询、重连与凭据检查')
+    stage(
+      p.engine === 'redis'
+        ? 'Redis 键浏览器、重连与凭据检查'
+        : p.engine === 'mongodb'
+          ? 'MongoDB 文档浏览、筛选、索引与分页导出'
+          : label + ' 表单测试、保存、参数查询、重连与凭据检查',
+    )
     const name = (ssh ? 'SSH ' : 'UI ') + label
     await title('新建连接').click()
     const d = dialog()
@@ -410,10 +654,18 @@ async function testServerConnections() {
     await d.getByLabel('用户名', { exact: true }).fill(p.user)
     await d.getByPlaceholder('输入密码', { exact: true }).fill(password ?? '')
     await d.locator('input[list="databases"]').fill(p.database)
+    if (p.engine === 'mongodb') await d.getByLabel('认证库', { exact: true }).fill(p.authDatabase || 'admin')
     const pg = p.engine === 'postgres' || p.engine === 'cockroachdb'
-    if (pg) await d.locator('input[list="schemas"]').fill(p.schema || 'public')
-    if (p.tls) await d.getByRole('switch', { name: /使用 TLS/ }).click()
-    else if (p.serverKey) await d.locator('.advanced-link').click()
+    const oracle = p.engine === 'oracle',
+      mssql = p.engine === 'sqlserver'
+    if (pg || mssql || oracle)
+      await d
+        .locator('input[list="schemas"]')
+        .fill(p.schema || (oracle ? p.user.toUpperCase() : mssql ? 'dbo' : 'public'))
+    const tls = d.getByRole('switch', { name: /使用 TLS/ })
+    if ((await tls.isChecked()) !== !!p.tls) await tls.click()
+    if ((p.ca || p.serverKey) && !(await d.locator('textarea').count()))
+      await d.locator('.advanced-link').click()
     if (p.ca) await d.getByPlaceholder('-----BEGIN CERTIFICATE-----').fill(p.ca)
     if (p.serverKey) await d.getByPlaceholder('-----BEGIN PUBLIC KEY-----').fill(p.serverKey)
     if (ssh) {
@@ -439,12 +691,10 @@ async function testServerConnections() {
     await has(d.locator('.inline-ok'), '连接成功')
     await btn('保存并连接').click()
     await has(page.locator('.source-picker'), name)
-    await page.locator('.source-schema').waitFor()
-    await typeSql('SELECT :city AS city;')
-    await key('Control+Enter')
-    await dialog().getByLabel('参数 city').fill('DBSail · 上海')
-    await btn('继续执行').click()
-    await has(row(), 'DBSail · 上海')
+    const location = page.locator('.source-schema:visible')
+    await location.waitFor()
+    const toolbarHeight = await location.evaluate((el) => el.closest('.toolbar').clientHeight)
+    assert.ok((await location.boundingBox()).height <= toolbarHeight, '切库按钮需在工具栏内单行显示')
     const file = desktop
       ? join(dir, 'workspace', 'connections.json')
       : join(dir, 'users', readdirSync(join(dir, 'users'))[0], 'connections.json')
@@ -459,17 +709,52 @@ async function testServerConnections() {
       assert.equal(!!saved.secret, vault)
       if (password.length >= 10) assert.equal(raw.includes(password), false)
     }
+    if (p.engine === 'mongodb') {
+      await testMongo(name, p)
+      continue
+    }
+    if (p.engine === 'redis') {
+      await testRedis(name, p)
+      continue
+    }
+    await typeSql(oracle ? 'SELECT :city AS city FROM dual;' : 'SELECT :city AS city;')
+    await key('Control+Enter')
+    await dialog().getByLabel('参数 city').fill('DBSail · 上海')
+    await btn('继续执行').click()
+    await has(row(), 'DBSail · 上海')
     await page.locator('.tree-scroll').getByText(name, { exact: true }).click({ button: 'right' })
     await menu('断开连接').click()
     await btn('连接').click()
     await page.locator('.source-schema').waitFor()
-    await typeSql('SELECT 2026 AS version_ok;')
+    await typeSql(oracle ? 'SELECT 2026 AS version_ok FROM dual;' : 'SELECT 2026 AS version_ok;')
     await key('Control+Enter')
     await has(row(), '2026')
-    await typeSql('SELECT x.n FROM (SELECT 1 AS n UNION ALL SELECT 7) AS x ORDER BY x.n DESC LIMIT 1;')
+    await typeSql(
+      oracle
+        ? 'SELECT x.n FROM (SELECT 1 AS n FROM dual UNION ALL SELECT 7 FROM dual) x ORDER BY x.n DESC FETCH FIRST 1 ROW ONLY;'
+        : mssql
+          ? 'SELECT TOP (1) x.n FROM (SELECT 1 AS n UNION ALL SELECT 7) AS x ORDER BY x.n DESC;'
+          : 'SELECT x.n FROM (SELECT 1 AS n UNION ALL SELECT 7) AS x ORDER BY x.n DESC LIMIT 1;',
+    )
     await btn('解释').click()
     await page.locator('.plan-node').first().waitFor()
     await snap('17-plan-' + p.engine)
+    if ((p.engine === 'seekdb' || p.engine === 'oceanbase') && !p.readOnly) {
+      stage(label + ' 向量建表预览与维度检查')
+      await page.locator('.menubar').getByText('数据库').click()
+      await menu('新建表').click()
+      await dialog().getByLabel('表名').fill('doc_vectors')
+      await dialog().getByLabel('列名 2').fill('embedding')
+      await dialog().getByLabel('列类型 2').selectOption('VECTOR(3)')
+      const dimensions = dialog().getByLabel('向量维度 2')
+      await dimensions.fill('16001')
+      await expect(btn('创建表')).toBeDisabled()
+      await dimensions.fill('256')
+      await has(dialog().locator('pre'), 'VECTOR(256)')
+      await expect(btn('创建表')).toBeEnabled()
+      await snap('30-vector-' + p.engine)
+      await dialog().getByText('取消', { exact: true }).click()
+    }
     if (p.engine === 'mysql' || p.engine === 'mariadb') {
       await typeSql("DO CAST('dbsail' AS UNSIGNED);")
       await key('Control+Enter')
@@ -502,29 +787,46 @@ async function testServerConnections() {
     }
     if (!ssh && process.env.DBSAIL_SCOPE_TEST === '1' && p.host === '127.0.0.1') {
       stage(label + ' 同实例打开新库并核对当前数据库')
-      const next = pg ? 'postgres' : p.engine === 'tidb' ? 'INFORMATION_SCHEMA' : 'information_schema'
+      const next = oracle
+        ? process.env.DBSAIL_ORACLE_SCHEMA || 'DSALT'
+        : mssql
+          ? 'master'
+          : pg
+            ? 'postgres'
+            : p.engine === 'tidb'
+              ? 'INFORMATION_SCHEMA'
+              : 'information_schema'
       const caption = '独立连接 ' + label
       await page.locator('button.source-schema').click()
-      await has(dialog(), '打开其他数据库')
+      await has(dialog(), oracle ? '打开其他架构' : '打开其他数据库')
       await expect(btn('添加并连接')).toBeDisabled()
-      await dialog().getByLabel('目标数据库').selectOption(next)
-      if (pg) await dialog().getByLabel('目标架构').selectOption('public')
+      if (!oracle) await dialog().getByLabel('目标数据库').selectOption(next)
+      if (pg || mssql || oracle)
+        await dialog()
+          .getByLabel('目标架构')
+          .selectOption(oracle ? next : mssql ? 'dbo' : 'public')
       await dialog().getByLabel('新连接名称').fill(caption)
       if (pg) await snap('23-switch')
       await btn('添加并连接').click()
       await has(page.locator('.source-picker'), caption)
       await has(page.locator('.source-schema'), next)
       await typeSql(
-        pg
-          ? 'SELECT current_database();'
-          : p.engine === 'clickhouse'
-            ? 'SELECT currentDatabase();'
-            : 'SELECT DATABASE();',
+        oracle
+          ? "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual;"
+          : mssql
+            ? 'SELECT DB_NAME();'
+            : pg
+              ? 'SELECT current_database();'
+              : p.engine === 'clickhouse'
+                ? 'SELECT currentDatabase();'
+                : 'SELECT DATABASE();',
       )
       await key('Control+Enter')
       await expect(cell(0)).toHaveText(next)
+      await disconnectTest(caption)
     }
     if (ssh) assert.ok(jump.forwards >= 3)
+    await disconnectTest(name)
   }
 }
 async function run() {
@@ -882,6 +1184,7 @@ try {
   await launch()
   if (process.argv.includes('--engines')) {
     await has(row(), '林知夏')
+    if (compact) await title('切换主题').click()
     await testDuckDB()
     await testServerConnections()
     assert.deepEqual(failures, [])

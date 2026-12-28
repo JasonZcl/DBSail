@@ -1,4 +1,4 @@
-import { external } from './instances'
+import { external, enterprise } from './instances'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import ssh from 'ssh2'
@@ -112,7 +112,9 @@ test('Web sessions reject tunneling and a change in jump identity clears both da
   assert.equal((await svc.request('connect', { id: saved.id })).code, 'SSH_PASSWORD')
 })
 
-for (const entry of external.filter((e) => e.profile.host === '127.0.0.1')) {
+for (const entry of [...external, ...enterprise.filter((e) => e.profile.engine === 'sqlserver')].filter(
+  (e) => e.profile.host === '127.0.0.1',
+)) {
   test(
     'SSH forwarding to real ' + entry.profile.engine + ' keeps cancellation inside the tunnel',
     async (t) => {
@@ -142,12 +144,20 @@ for (const entry of external.filter((e) => e.profile.host === '127.0.0.1')) {
       assert.deepEqual((result.data as any).results[0].rows, [
         [entry.profile.engine === 'cockroachdb' ? '1' : 1, 'SSH'],
       ])
-      const pending = query(isPg(entry.profile.engine) ? 'SELECT pg_sleep(10)' : 'SELECT SLEEP(10)')
+      const sqlserver = entry.profile.engine === 'sqlserver'
+      const pending = query(
+        sqlserver
+          ? "WAITFOR DELAY '00:00:10'"
+          : isPg(entry.profile.engine)
+            ? 'SELECT pg_sleep(10)'
+            : 'SELECT SLEEP(10)',
+      )
       await new Promise((resolve) => setTimeout(resolve, 350))
       assert.ok((await svc.request('cancel', { id })).ok)
       const stopped = await pending
       assert.match(stopped.error!, /取消/)
-      assert.ok(lab.forwards >= 3)
+      // SQL Server sends an attention on the same TDS socket.
+      assert.ok(lab.forwards >= (sqlserver ? 2 : 3))
       assert.deepEqual(((await query('SELECT 2')).data as any).results[0].rows, [
         [entry.profile.engine === 'cockroachdb' ? '2' : 2],
       ])

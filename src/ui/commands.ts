@@ -55,7 +55,7 @@ import {
 import { formatSql, jumpToTable } from './SqlEditor'
 import { editor } from './editorBridge'
 import { backupTitle, hasNativeDump } from '../shared/backup'
-import { isFileEngine } from '../shared/model'
+import { isFileEngine, isNonSql } from '../shared/model'
 import { native } from './api'
 import { changePane } from './Navigator'
 
@@ -74,13 +74,21 @@ export function menus(): Record<string, MenuEntry[]> {
     view = editor.current
   const sql = t?.kind === 'sql' ? t : null
   const grid = t?.kind === 'table' && t.section === 'rows' ? t : undefined
+  const redis = p?.engine === 'redis',
+    mongo = p?.engine === 'mongodb',
+    nonSql = isNonSql(p?.engine)
   const canEdit = p && !p.readOnly && !!s.catalogs[id]
   const tabTable = t?.kind === 'table' ? t.table : undefined
   const dark = document.documentElement.dataset.theme === 'dark'
   return {
     文件: [
       { text: '新建连接…', key: 'Ctrl N', icon: Database, run: newConn },
-      { text: '新建查询', key: 'Ctrl T', icon: FilePlus2, run: () => openSql() },
+      {
+        text: redis ? '打开键浏览器' : mongo ? '打开文档浏览器' : '新建查询',
+        key: 'Ctrl T',
+        icon: FilePlus2,
+        run: () => openSql(),
+      },
       { text: '打开 SQL 文件…', key: 'Ctrl O', icon: FolderOpen, run: importScript },
       null,
       { text: '保存脚本…', key: 'Ctrl S', icon: Save, disabled: !sql, run: () => sql && saveScript(sql) },
@@ -163,19 +171,24 @@ export function menus(): Record<string, MenuEntry[]> {
     数据库: [
       { text: '新建连接…', icon: Database, run: newConn },
       {
-        text: '打开其他数据库…',
+        text: p?.engine === 'oracle' ? '打开其他架构…' : '打开其他数据库…',
         icon: Database,
         disabled: !p || isFileEngine(p.engine) || !s.catalogs[id] || !!s.jobs[id],
         run: () => openModal({ kind: 'sibling', profile: id }),
       },
-      { text: '刷新数据库结构', key: 'F5', icon: RefreshCw, run: () => refresh() },
+      {
+        text: redis ? '刷新键列表' : mongo ? '刷新集合列表' : '刷新数据库结构',
+        key: 'F5',
+        icon: RefreshCw,
+        run: () => refresh(),
+      },
       {
         text: '新建表…',
         icon: Table2,
         disabled: !canEdit,
         run: () => openModal({ kind: 'designer', profile: id }),
       },
-      { text: '数据库关系图', icon: Network, run: () => openER(id) },
+      { text: '数据库关系图', icon: Network, disabled: nonSql, run: () => openER(id) },
       null,
       {
         text: '从文件导入数据…',
@@ -185,16 +198,19 @@ export function menus(): Record<string, MenuEntry[]> {
       },
       {
         text: '数据库结构比对…',
+        disabled: nonSql,
         icon: GitCompareArrows,
         run: () => openModal({ kind: 'compare', profile: id }),
       },
       {
         text: '表数据比对…',
+        disabled: nonSql,
         icon: Table2,
         run: () => openModal({ kind: 'match', profile: id, table: tabTable }),
       },
       {
         text: '跨库数据传输…',
+        disabled: nonSql,
         icon: ArrowRightLeft,
         run: () =>
           openModal({

@@ -117,7 +117,7 @@ export function uploadBackup(
     xhr.send(file)
   })
 }
-export function saveGenerated(file: SavedFile) {
+export function saveGenerated(file: SavedFile, unit = '行') {
   if (file.token) {
     const anchor = document.createElement('a')
     anchor.href = '/download/' + encodeURIComponent(file.token)
@@ -136,7 +136,7 @@ export function saveGenerated(file: SavedFile) {
     file.name +
     ' · ' +
     size +
-    (file.rows ? ' · ' + file.rows.toLocaleString() + ' 行' : '')
+    (file.rows ? ' · ' + file.rows.toLocaleString() + ' ' + unit : '')
   )
 }
 export function readFile(accept: string) {

@@ -90,7 +90,9 @@ async function collectLicenses(binding) {
     seen.add(title)
     notices.push('\n----- ' + title + ' · ' + (mod.license || data.license || 'see package') + ' -----')
     notices.push('https://www.npmjs.com/package/' + mod.name)
-    const files = (await readdir(folder)).filter((f) => /^(licen[cs]e|notice|copyright)(?:\.|$)/i.test(f))
+    const files = (await readdir(folder)).filter((f) =>
+      /^(licen[cs]e|notice|copyright|third_party_licenses)(?:\.|$)/i.test(f),
+    )
     for (const file of files) notices.push(await readFile(join(folder, file), 'utf8'))
   }
   return notices.join('\n')

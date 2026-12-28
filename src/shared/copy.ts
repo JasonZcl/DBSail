@@ -1,38 +1,80 @@
 import { createSql, newColumn, allowedType } from './design'
-import { isPg, type Cell, type Column, type CopyColumn, type Engine } from './model'
+import { isOceanBase, isPg, type Cell, type Column, type CopyColumn, type Engine } from './model'
 import { isBinary, isMysql } from './sql'
 
 // Only emit the target engine's known types. Unknown source types and time
 // zones are carried as text instead of interpolating DB metadata into DDL.
-function mapType(e: Engine, c: Column) {
+function textType(e: Engine, pk = false) {
+  if (e === 'sqlserver') return pk ? 'NVARCHAR(255)' : 'NVARCHAR(MAX)'
+  if (e === 'oracle') return pk ? 'VARCHAR2(255 CHAR)' : 'CLOB'
+  return isMysql(e) ? (pk ? 'VARCHAR(255)' : 'LONGTEXT') : 'TEXT'
+}
+function realType(e: Engine) {
+  if (e === 'oracle') return 'BINARY_DOUBLE'
+  if (e === 'sqlserver') return 'FLOAT'
+  return isMysql(e) ? 'DOUBLE' : e === 'sqlite' ? 'REAL' : 'DOUBLE PRECISION'
+}
+function boolType(e: Engine) {
+  return e === 'sqlserver' ? 'BIT' : e === 'oracle' ? 'NUMBER(1)' : 'BOOLEAN'
+}
+function mapType(e: Engine, c: Column, source?: Engine) {
   const t = c.type
     .toUpperCase()
     .trim()
     .replace(/^LOWCARDINALITY\((.*)\)$/, '$1')
     .replace(/^NULLABLE\((.*)\)$/, '$1')
-  const mysql = isMysql(e)
-  const text = mysql ? (c.pk ? 'VARCHAR(255)' : 'LONGTEXT') : 'TEXT'
-  const integer = e === 'sqlite' ? 'INTEGER' : 'BIGINT'
+  const text = textType(e, c.pk)
+  const integer = e === 'sqlite' ? 'INTEGER' : e === 'oracle' ? 'NUMBER(19)' : 'BIGINT'
+  if (source && isOceanBase(source) && isOceanBase(e) && t.startsWith('VECTOR(') && allowedType(e, t))
+    return t
   if (isBinary(t) || /\[\d*\]$/.test(t)) return text
   if (/^(?:U?HUGEINT|U?INT(?:128|256))$/.test(t)) return text
   if (/^(?:UBIGINT|UINT64)$/.test(t)) return e === 'sqlite' ? 'TEXT' : 'DECIMAL(20,0)'
   if (/^(?:U?INT(?:8|16|32|64)|U(?:TINYINT|SMALLINT|INTEGER))$/.test(t)) return integer
   if (/^(?:BIGINT|INT8)\b.*UNSIGNED/.test(t)) return e === 'sqlite' ? 'TEXT' : 'DECIMAL(20,0)'
   if (/^(?:INT|INTEGER|BIGINT|SMALLINT|MEDIUMINT|TINYINT|INT[248]|SERIAL|BIGSERIAL)\b/.test(t)) return integer
-  if (/^BOOL(?:EAN)?$/.test(t)) return 'BOOLEAN'
-  if (/^(?:DOUBLE|FLOAT|REAL)/.test(t)) return mysql ? 'DOUBLE' : e === 'sqlite' ? 'REAL' : 'DOUBLE PRECISION'
-  if (/^(?:NUMERIC|DECIMAL)/.test(t)) {
+  if (/^BOOL(?:EAN)?$/.test(t) || (source === 'sqlserver' && t === 'BIT')) return boolType(e)
+  if (/^(?:DOUBLE|FLOAT|REAL|BINARY_DOUBLE|BINARY_FLOAT)/.test(t)) return realType(e)
+  if (/^(?:NUMERIC|DECIMAL|NUMBER|MONEY|SMALLMONEY)/.test(t)) {
     if (e === 'sqlite') return 'TEXT'
-    const precise = t.replace(/\s/g, '').replace(/^NUMERIC/, 'DECIMAL')
+    const precise = t
+      .replace(/\s/g, '')
+      .replace(/^NUMBER\((\d+)\)$/, 'NUMBER($1,0)')
+      .replace(/^(?:NUMERIC|NUMBER)/, 'DECIMAL')
+      .replace(/^(SMALL)?MONEY$/, 'DECIMAL(19,4)')
     if (allowedType(e, precise)) return precise
+    if (e === 'oracle' && /^(NUMBER|NUMERIC)$/.test(t)) return 'NUMBER'
     return isPg(e) ? 'NUMERIC' : text
   }
-  if (/^(?:CHARACTER VARYING|VARCHAR)\(\d+\)$/.test(t)) {
-    const size = t.replace('CHARACTER VARYING', 'VARCHAR')
+  const chars = /^(?:CHARACTER VARYING|N?VARCHAR2?)\((\d+)(?: CHAR| BYTE)?\)$/.exec(t)
+  if (chars) {
+    const size =
+      e === 'oracle'
+        ? 'VARCHAR2(' + chars[1] + ' CHAR)'
+        : (e === 'sqlserver' ? 'N' : '') + 'VARCHAR(' + chars[1] + ')'
     if (allowedType(e, size)) return size
   }
+  if (t === 'DATE' && source === 'oracle')
+    return e === 'sqlserver'
+      ? 'DATETIME2(7)'
+      : isPg(e) || e === 'duckdb'
+        ? 'TIMESTAMP'
+        : isMysql(e)
+          ? 'DATETIME'
+          : text
   if (t === 'DATE') return 'DATE'
-  if (t === 'UUID') return isPg(e) || e === 'duckdb' ? 'UUID' : 'VARCHAR(64)'
+  if (t === 'UUID' || t === 'UNIQUEIDENTIFIER')
+    return e === 'sqlserver'
+      ? 'UNIQUEIDENTIFIER'
+      : e === 'oracle'
+        ? 'VARCHAR2(64 CHAR)'
+        : isPg(e) || e === 'duckdb'
+          ? 'UUID'
+          : 'VARCHAR(64)'
+  if (/^(?:DATETIME2?|TIMESTAMP)(?:\(\d\))?(?: WITHOUT TIME ZONE)?$/.test(t)) {
+    if (e === 'oracle') return 'TIMESTAMP(9)'
+    if (e === 'sqlserver' && !/\([89]\)/.test(t)) return 'DATETIME2(7)'
+  }
   if ((isPg(e) || e === 'duckdb') && /^(?:DATETIME|TIMESTAMP(?: WITHOUT TIME ZONE)?)$/.test(t))
     return 'TIMESTAMP'
   if ((isPg(e) || e === 'duckdb') && t === 'TIMESTAMP WITH TIME ZONE') return 'TIMESTAMPTZ'
@@ -42,29 +84,28 @@ export function copyColumns(e: Engine, columns: Column[], source?: Engine): Copy
   const keepKey = !columns.some((c) => c.pk && isBinary(c.type))
   return columns.map((c) => ({
     name: c.name,
-    type: source === e && allowedType(e, c.type.toUpperCase()) ? c.type.toUpperCase() : mapType(e, c),
+    type: source === e && allowedType(e, c.type.toUpperCase()) ? c.type.toUpperCase() : mapType(e, c, source),
     primary: keepKey && c.pk,
     required: !c.nullable,
   }))
 }
 
 export function fileColumns(e: Engine, names: string[], rows: Cell[][]): CopyColumn[] {
-  const text = isMysql(e) ? 'LONGTEXT' : 'TEXT'
+  const text = textType(e)
   return names.map((name, i) => {
     let type = text
     const values = rows.map((r) => r[i]).filter((v) => v !== null)
     if (values.length) {
-      if (values.every((v) => typeof v === 'boolean')) type = 'BOOLEAN'
+      if (values.every((v) => typeof v === 'boolean')) type = boolType(e)
       else if (values.every((v) => typeof v === 'number' && Number.isSafeInteger(v)))
-        type = e === 'sqlite' ? 'INTEGER' : 'BIGINT'
-      else if (values.every((v) => typeof v === 'number'))
-        type = isMysql(e) ? 'DOUBLE' : e === 'sqlite' ? 'REAL' : 'DOUBLE PRECISION'
+        type = e === 'sqlite' ? 'INTEGER' : e === 'oracle' ? 'NUMBER(19)' : 'BIGINT'
+      else if (values.every((v) => typeof v === 'number')) type = realType(e)
     }
     return { name, type, primary: false, required: false }
   })
 }
 
-export function copySql(e: Engine, name: string, columns: CopyColumn[]) {
+export function copySql(e: Engine, name: string, columns: CopyColumn[], schema?: string) {
   if (!columns.length || columns.length > 1000) throw new Error('请至少选择一列，且不超过 1,000 列')
   for (const n of [name, ...columns.map((c) => c.name)]) {
     if (n.trim() !== n) throw new Error('请去除名称首尾的空白')
@@ -74,11 +115,13 @@ export function copySql(e: Engine, name: string, columns: CopyColumn[]) {
   }
   const draft = columns.map((c) => {
     if (isBinary(c.type)) throw new Error('不能直接传输二进制列')
+    if (c.primary && (c.type === 'CLOB' || c.type === 'NVARCHAR(MAX)'))
+      throw new Error('主键请使用有长度限制的文本类型')
     if (isMysql(e) && c.primary && c.type.endsWith('TEXT'))
       throw new Error('MySQL 文本主键请使用 VARCHAR 类型')
     // Explicit assignments avoid adding defaults, references or AUTO
     // attributes from a serialized request.
     return { ...newColumn(e), name: c.name, type: c.type, primary: c.primary, required: c.required }
   })
-  return createSql(e, name, draft)
+  return createSql(e, name, draft, schema)
 }

@@ -1,5 +1,5 @@
 import type { Engine, Table, Cell, Filter, Field } from './model'
-import { quote, isBinary } from './sql'
+import { quote, isBinary, tableName, limitSelect } from './sql'
 
 export type Relation = {
   from: string
@@ -37,9 +37,19 @@ export function joinCondition(r: Relation, left: string, right: string, engine?:
   const q = (s: string) => (engine ? quote(engine, s) : s)
   return r.pairs.map((p) => q(left) + '.' + q(p.column) + ' = ' + q(right) + '.' + q(p.target)).join(' AND ')
 }
-export function relationQuery(engine: Engine, r: Relation) {
-  const q = (s: string) => quote(engine, s)
-  return `SELECT a.*, b.*\nFROM ${q(r.from)} AS a\nJOIN ${q(r.to)} AS b\n  ON ${joinCondition(r, 'a', 'b', engine)}\nLIMIT 100;`
+export function relationQuery(engine: Engine, r: Relation, schema?: string) {
+  const q = (s: string) => tableName(engine, s, schema)
+  const as = engine === 'oracle' ? ' ' : ' AS '
+  const condition =
+    engine === 'oracle' ? joinCondition(r, 'A', 'B', engine) : joinCondition(r, 'a', 'b', engine)
+  return (
+    limitSelect(
+      engine,
+      `SELECT a.*, b.*\nFROM ${q(r.from)}${as}a\nJOIN ${q(r.to)}${as}b\n  ON ${condition}`,
+      100,
+      '\n',
+    ) + ';'
+  )
 }
 
 export interface RowLink {

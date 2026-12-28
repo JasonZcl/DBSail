@@ -40,6 +40,17 @@ test('Team mode requires credentials, same origin, scoped databases and author-o
   assert.equal(a.mode, 'team')
   assert.equal(a.canSavePassword, false)
   assert.equal(a.profiles[0].file, 'sail-demo.db')
+  for (const engine of ['redis', 'mongodb', 'oracle', 'sqlserver', 'seekdb', 'oceanbase'] as const) {
+    const disallowed = {
+      ...blankProfile(engine),
+      database: engine === 'redis' ? '0' : 'sailtest',
+      user: 'sailapp',
+    }
+    for (const method of ['save', 'test']) {
+      const refused = await request(users.alice, method, { profile: disallowed })
+      assert.match(refused.error, /允许列表/)
+    }
+  }
   const profile = { ...blankProfile('sqlite'), name: 'test', file: 'user.db' }
   assert.equal(
     (await request(users.alice, 'save', { profile: { ...blankProfile('mysql'), database: 'test' } })).ok,

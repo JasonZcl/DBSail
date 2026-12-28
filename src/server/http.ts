@@ -192,7 +192,7 @@ export async function startWeb(config: Config) {
       return send(200, { ok: true })
     }
     const result = await s.service.request(packet.method, packet.payload, page.data)
-    if ((packet.method === 'exportTable' || packet.method === 'backup') && result.ok) {
+    if (['exportTable', 'mongoExport', 'backup'].includes(packet.method) && result.ok) {
       const token = (result.data as { token?: string } | null)?.token
       if (token)
         res.setHeader(

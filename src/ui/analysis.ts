@@ -1,15 +1,19 @@
 import type { SyntaxNode } from '@lezer/common'
-import { MariaSQL, MySQL, PostgreSQL, SQLite, SQLDialect } from '@codemirror/lang-sql'
+import { MSSQL, PLSQL, MariaSQL, MySQL, PostgreSQL, SQLite, SQLDialect } from '@codemirror/lang-sql'
 import type { Diagnostic } from '@codemirror/lint'
-import type { Engine, Table } from '../shared/model'
+import { isNonSql, isPg, type Engine, type Table } from '../shared/model'
 import { quote } from '../shared/sql'
 
-export const dialects: Record<Engine, SQLDialect> = {
+export const dialects: Record<Exclude<Engine, 'redis' | 'mongodb'>, SQLDialect> = {
   postgres: PostgreSQL,
+  sqlserver: MSSQL,
+  oracle: SQLDialect.define({ ...PLSQL.spec, doubleQuotedStrings: false }),
   sqlite: SQLite,
   mysql: MySQL,
   mariadb: MariaSQL,
   tidb: MySQL,
+  oceanbase: MySQL,
+  seekdb: MySQL,
   cockroachdb: PostgreSQL,
   duckdb: SQLDialect.define({
     ...PostgreSQL.spec,
@@ -53,7 +57,7 @@ function closest(word: string, names: string[]) {
 }
 function issue(n: SyntaxNode, message: string, word: string, names: string[], e: Engine): Diagnostic {
   const alt = closest(word, names)
-  const fix = alt && (/^[a-z_][a-z0-9_]*$/.test(alt) ? alt : quote(e, alt))
+  const fix = alt && (e !== 'oracle' && /^[a-z_][a-z0-9_]*$/.test(alt) ? alt : quote(e, alt))
   return {
     from: n.from,
     to: n.to,
@@ -73,15 +77,58 @@ function issue(n: SyntaxNode, message: string, word: string, names: string[], e:
   }
 }
 const ident = (n?: SyntaxNode | null) => n?.name === 'Identifier' || n?.name === 'QuotedIdentifier'
-const unquote = (s: string) =>
-  s
-    .replace(/^["`]|["`]$/g, '')
-    .replaceAll('""', '"')
-    .replaceAll('``', '`')
+const unquote = (s: string) => {
+  if (s.startsWith('[') && s.endsWith(']')) return s.slice(1, -1).replaceAll(']]', ']')
+  if ((s[0] === '"' || s[0] === '`') && s.endsWith(s[0])) return s.slice(1, -1).replaceAll(s[0] + s[0], s[0])
+  return s
+}
+const identifiers = (node: SyntaxNode) =>
+  [...node.getChildren('Identifier'), ...node.getChildren('QuotedIdentifier')].sort((a, b) => a.from - b.from)
+// SQL exports can only suggest a destination for a single, named source.
+// Ignore comments, strings and nested SELECTs, and keep T-SQL's schema
+// separate from the table. An unqualified statement uses the login default.
+export function resultSource(
+  text: string,
+  engine: Engine,
+  scope: string,
+): { name: string; schema?: string } | undefined {
+  if (isNonSql(engine) || !text || text.length > 100000) return
+  const statements = dialects[engine].language.parser.parse(text).topNode.getChildren('Statement')
+  if (statements.length !== 1) return
+  const nodes: SyntaxNode[] = []
+  for (let n = statements[0].firstChild; n; n = n.nextSibling) if (!n.name.includes('Comment')) nodes.push(n)
+  const raw = (n: SyntaxNode) => text.slice(n.from, n.to)
+  const keyword = (n: SyntaxNode) => (n.name === 'Keyword' ? raw(n).toUpperCase() : '')
+  if (!nodes.length || keyword(nodes[0]) !== 'SELECT') return
+  const from = nodes.findIndex((n) => keyword(n) === 'FROM')
+  const token = nodes[from + 1]
+  if (from < 0 || !token || nodes[from + 2]?.name === 'Parens') return
+  let sources = true
+  for (const n of nodes.slice(from + 2)) {
+    const word = keyword(n)
+    if (n.type.isError || ['JOIN', 'APPLY', 'UNION', 'INTERSECT', 'EXCEPT', 'FROM'].includes(word)) return
+    if (['WHERE', 'ORDER', 'GROUP', 'LIMIT', 'OFFSET', 'FETCH', 'HAVING'].includes(word)) sources = false
+    if (sources && raw(n) === ',') return
+  }
+  const parts = ident(token) ? [token] : token.name === 'CompositeIdentifier' ? identifiers(token) : []
+  if (!parts.length || parts.length > 2 || token.getChildren('⚠').length) return
+  const normalized = (n: SyntaxNode) => {
+    if (n.name === 'QuotedIdentifier') return unquote(raw(n))
+    return engine === 'oracle' ? raw(n).toUpperCase() : isPg(engine) ? raw(n).toLowerCase() : raw(n)
+  }
+  const name = normalized(parts.at(-1)!)
+  if (!name) return
+  if (parts.length === 2) {
+    const schema = normalized(parts[0])
+    if (engine === 'sqlserver') return { name, schema }
+    if (schema !== scope) return
+  }
+  return { name }
+}
 // Conservative, statement-scoped name checks. Omit unresolved references in
 // nested queries and CTEs, where names are not necessarily catalog objects.
 export function analyze(text: string, engine: Engine, tables: Table[]): Diagnostic[] {
-  if (!tables.length || text.length > 100000) return []
+  if (isNonSql(engine) || !tables.length || text.length > 100000) return []
   const tree = dialects[engine].language.parser.parse(text)
   const diagnostics: Diagnostic[] = []
   const raw = (n: SyntaxNode) => text.slice(n.from, n.to)
@@ -105,7 +152,15 @@ export function analyze(text: string, engine: Engine, tables: Table[]): Diagnost
     let unqualified = true
     for (let i = 0; i < nodes.length; i++) {
       if (!['FROM', 'JOIN', 'UPDATE', 'INTO'].includes(keyword(i))) continue
-      const token = nodes[i + 1]
+      let token = nodes[i + 1]
+      if (engine === 'sqlserver' && token?.name === 'CompositeIdentifier') {
+        const parts = identifiers(token)
+        if (
+          parts.length === 2 &&
+          tables.some((t) => t.schema?.toLowerCase() === name(parts[0]).toLowerCase())
+        )
+          token = parts[1]
+      }
       if (
         !token ||
         !ident(token) ||
@@ -122,6 +177,7 @@ export function analyze(text: string, engine: Engine, tables: Table[]): Diagnost
         unqualified = false
         if (
           !created.has(key) &&
+          !(engine === 'oracle' && /^(dual$|(?:all|user|dba)_|v\$)/.test(key)) &&
           !key.startsWith('sqlite_') &&
           !key.startsWith('pg_') &&
           diagnostics.length < 40
@@ -168,7 +224,7 @@ export function analyze(text: string, engine: Engine, tables: Table[]): Diagnost
       const n = nodes[i]
       if (ignored.has(n.from)) continue
       if (n.name === 'CompositeIdentifier') {
-        const parts = n.getChildren('Identifier')
+        const parts = identifiers(n)
         if (parts.length !== 2) continue
         const t = sources.get(name(parts[0]).toLowerCase())
         if (t) check(parts[1], t)
@@ -180,7 +236,7 @@ export function analyze(text: string, engine: Engine, tables: Table[]): Diagnost
         first &&
         distinct.size === 1 &&
         i < start &&
-        n.name === 'Identifier' &&
+        (n.name === 'Identifier' || ((engine === 'oracle' || engine === 'sqlserver') && ident(n))) &&
         (i === 1 || raw(nodes[i - 1]) === ',') &&
         (i + 1 === start || raw(nodes[i + 1]) === ',' || keyword(i + 1) === 'AS')
       )

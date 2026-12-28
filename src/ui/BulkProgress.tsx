@@ -50,14 +50,17 @@ export function BulkProgress({
   const [error, setError] = useState('')
   const [sent, setSent] = useState(false)
   const duck = kind === 'backup' && profileBy(id)?.engine === 'duckdb'
-  const { title, icon, unit, note } = duck
-    ? {
-        title: '备份 DuckDB',
-        icon: HardDriveDownload,
-        unit: 'MiB',
-        note: '正在生成独立副本，完成后会以只读方式打开并检查目录。',
-      }
-    : tasks[kind]
+  const mongo = kind === 'export' && profileBy(id)?.engine === 'mongodb'
+  const { title, icon, unit, note } = mongo
+    ? { ...tasks.export, title: '导出文档', unit: '篇' }
+    : duck
+      ? {
+          title: '备份 DuckDB',
+          icon: HardDriveDownload,
+          unit: 'MiB',
+          note: '正在生成独立副本，完成后会以只读方式打开并检查目录。',
+        }
+      : tasks[kind]
   useEffect(() => {
     let live = true,
       timer: number

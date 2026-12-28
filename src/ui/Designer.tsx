@@ -19,7 +19,7 @@ import {
   type DraftColumn,
   type Operation,
 } from '../shared/design'
-import { isMysql } from '../shared/sql'
+import { implicitDdl } from '../shared/model'
 import { call, message } from './api'
 import { Button, cx, Field, IconButton, Modal, Toggle } from './primitives'
 import { ask, dismiss, get, profileBy, set, tableBy, toast, useApp } from './state'
@@ -52,7 +52,9 @@ export default function Designer({ profile, name }: { profile: string; name?: st
   let sql = '',
     validation = ''
   try {
-    sql = name ? alterSql(e, name, op, columns[0], selected, target, unique) : createSql(e, title, columns)
+    sql = name
+      ? alterSql(e, name, op, columns[0], selected, target, unique, p.schema)
+      : createSql(e, title, columns, p.schema)
   } catch (err) {
     validation = message(err)
   }
@@ -77,8 +79,8 @@ export default function Designer({ profile, name }: { profile: string; name?: st
           ' · ' +
           (drop
             ? '此列中的全部数据将被删除，建议先备份。'
-            : isMysql(e)
-              ? 'MySQL 系列的结构变更可能隐式提交。'
+            : implicitDdl(e)
+              ? '结构变更可能隐式提交当前事务。'
               : '请检查生成的 SQL 和目标数据库。'),
         code: sql,
         accept: drop ? '删除列' : '执行',
@@ -116,7 +118,8 @@ export default function Designer({ profile, name }: { profile: string; name?: st
     )
   const ref = relation !== undefined ? columns[relation] : undefined
   const row = (c: DraftColumn, i: number) => {
-    const autoOK = e !== 'duckdb' && /^(INTEGER|INT|BIGINT|SMALLINT)$/.test(c.type)
+    const vector = c.type.startsWith('VECTOR(')
+    const autoOK = e !== 'duckdb' && /^(INTEGER|INT|BIGINT|SMALLINT|NUMBER\(\d+\))$/.test(c.type)
     return (
       <div key={i} className={cx('design-row', edit && 'alter')}>
         <input
@@ -131,10 +134,11 @@ export default function Designer({ profile, name }: { profile: string; name?: st
           onChange={(ev) =>
             patch(i, {
               type: ev.target.value,
-              auto: c.auto && /^(INTEGER|INT|BIGINT|SMALLINT)$/.test(ev.target.value),
+              auto: c.auto && /^(INTEGER|INT|BIGINT|SMALLINT|NUMBER\(\d+\))$/.test(ev.target.value),
             })
           }
         >
+          {vector && !fieldTypes[e].includes(c.type) && <option>{c.type}</option>}
           {fieldTypes[e].map((type) => (
             <option key={type}>{type}</option>
           ))}
@@ -144,6 +148,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
             type="checkbox"
             aria-label={'主键 ' + (i + 1)}
             checked={c.primary}
+            disabled={vector && !c.primary}
             onChange={(ev) =>
               patch(i, {
                 primary: ev.target.checked,
@@ -179,7 +184,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
           type="checkbox"
           aria-label={'唯一 ' + (i + 1)}
           checked={c.unique || c.primary}
-          disabled={c.primary || (edit && (e === 'sqlite' || e === 'duckdb'))}
+          disabled={c.primary || (vector && !c.unique) || (edit && (e === 'sqlite' || e === 'duckdb'))}
           onChange={(ev) => patch(i, { unique: ev.target.checked })}
         />
         <input
@@ -194,6 +199,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
             <IconButton
               small
               title="设置外键"
+              disabled={vector && !c.ref}
               className={c.ref ? 'fk-active' : ''}
               icon={Link2}
               onClick={() => rel(relation === i ? undefined : i)}
@@ -217,6 +223,21 @@ export default function Designer({ profile, name }: { profile: string; name?: st
               }}
             />
           </div>
+        )}
+        {vector && (
+          <label className="row vector-dimension">
+            向量维度
+            <input
+              type="number"
+              min={1}
+              max={16000}
+              step={1}
+              aria-label={'向量维度 ' + (i + 1)}
+              value={c.type.slice(7, -1)}
+              onChange={(ev) => patch(i, { type: 'VECTOR(' + ev.target.value + ')' })}
+            />
+            <small>1 到 16,000，输入向量时用数字数组，例如 [1, 2, 3]</small>
+          </label>
         )}
       </div>
     )

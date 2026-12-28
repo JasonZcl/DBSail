@@ -35,7 +35,7 @@ function advice(step: PlanStep) {
   if (step.kind === 'scan')
     return '引擎计划扫描数据。小表和需要大量记录的查询常用这种方式。若只需要少量记录，可检查筛选条件和可用索引。'
   if (step.kind === 'index')
-    return /^SCAN$/i.test(step.operation) || step.operation === 'index'
+    return /(?:^| )SCAN$/i.test(step.operation) || step.operation === 'index'
       ? '计划遍历索引。若仍需读取大量条目，可结合过滤范围检查。'
       : '计划通过索引或主键访问数据，可核对命中字段和查询条件。'
   if (step.kind === 'temp' || step.kind === 'sort')
@@ -167,7 +167,12 @@ export function PlanPane({ grid, engine, profile }: { grid: QueryResult; engine:
         <span className="grow" />
         <small>
           {truncated ? '部分计划 · ' : ''}
-          {items.length} 个节点 · 预估计划，未使用 ANALYZE
+          {items.length} 个节点 ·{' '}
+          {engine === 'sqlserver'
+            ? 'SHOWPLAN_ALL 预估计划'
+            : engine === 'oracle'
+              ? 'EXPLAIN PLAN 预估计划'
+              : '预估计划，未使用 ANALYZE'}
         </small>
       </div>
       <div className="plan-main">

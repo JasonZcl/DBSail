@@ -1,3 +1,5 @@
+import type { MongoCollection, MongoPage, MongoQuery, MongoSelection } from './mongo'
+import type { RedisScan, RedisType, RedisDetail } from './redis'
 export const engines = [
   'mysql',
   'mariadb',
@@ -7,6 +9,12 @@ export const engines = [
   'cockroachdb',
   'clickhouse',
   'duckdb',
+  'sqlserver',
+  'oracle',
+  'oceanbase',
+  'seekdb',
+  'redis',
+  'mongodb',
 ] as const
 export type Engine = (typeof engines)[number]
 export const engineNames: Record<Engine, string> = {
@@ -18,6 +26,12 @@ export const engineNames: Record<Engine, string> = {
   cockroachdb: 'CockroachDB',
   clickhouse: 'ClickHouse',
   duckdb: 'DuckDB',
+  sqlserver: 'SQL Server',
+  oracle: 'Oracle',
+  oceanbase: 'OceanBase',
+  seekdb: 'seekdb',
+  redis: 'Redis',
+  mongodb: 'MongoDB',
 }
 export const ports: Record<Engine, number> = {
   sqlite: 0,
@@ -28,11 +42,21 @@ export const ports: Record<Engine, number> = {
   cockroachdb: 26257,
   clickhouse: 8123,
   duckdb: 0,
+  sqlserver: 1433,
+  oracle: 1521,
+  oceanbase: 2881,
+  seekdb: 2881,
+  redis: 6379,
+  mongodb: 27017,
 }
 export const isFileEngine = (e: Engine) => e === 'sqlite' || e === 'duckdb'
 export const isPg = (e: Engine) => e === 'postgres' || e === 'cockroachdb'
-export const isMysql = (e: Engine) => e === 'mysql' || e === 'mariadb' || e === 'tidb'
-export const queryOnly = (e: Engine) => e === 'clickhouse'
+export const hasSchemas = (e: Engine) => isPg(e) || e === 'sqlserver' || e === 'oracle'
+export const isOceanBase = (e: Engine) => e === 'oceanbase' || e === 'seekdb'
+export const isMysql = (e: Engine) => e === 'mysql' || e === 'mariadb' || e === 'tidb' || isOceanBase(e)
+export const implicitDdl = (e: Engine) => isMysql(e) || e === 'oracle'
+export const isNonSql = (e: Engine | undefined): e is 'redis' | 'mongodb' => e === 'redis' || e === 'mongodb'
+export const queryOnly = (e: Engine) => e === 'clickhouse' || isNonSql(e)
 export const environments = { local: '本地', dev: '开发', test: '测试', prod: '生产' }
 export type Environment = keyof typeof environments
 export interface TunnelOptions {
@@ -45,6 +69,7 @@ export interface TunnelOptions {
 }
 export interface Profile {
   ssh?: TunnelOptions
+  authDatabase?: string
   id: string
   name: string
   engine: Engine
@@ -71,6 +96,24 @@ export interface Credentials {
   remember?: boolean
   create?: boolean
 }
+const users: Partial<Record<Engine, string>> = {
+  postgres: 'postgres',
+  clickhouse: 'default',
+  mysql: 'root',
+  mariadb: 'root',
+  tidb: 'root',
+  seekdb: 'root',
+  redis: 'default',
+  cockroachdb: 'root',
+}
+const databases: Partial<Record<Engine, string>> = {
+  postgres: 'postgres',
+  cockroachdb: 'defaultdb',
+  clickhouse: 'default',
+  oracle: 'FREEPDB1',
+  redis: '0',
+  mongodb: 'test',
+}
 export function blankProfile(engine: Engine): Profile {
   return {
     id: '',
@@ -78,24 +121,12 @@ export function blankProfile(engine: Engine): Profile {
     engine,
     host: isFileEngine(engine) ? '' : '127.0.0.1',
     port: ports[engine],
-    user: isFileEngine(engine)
-      ? ''
-      : engine === 'postgres'
-        ? 'postgres'
-        : engine === 'clickhouse'
-          ? 'default'
-          : 'root',
-    database:
-      engine === 'postgres'
-        ? 'postgres'
-        : engine === 'cockroachdb'
-          ? 'defaultdb'
-          : engine === 'clickhouse'
-            ? 'default'
-            : '',
-    schema: isPg(engine) ? 'public' : isFileEngine(engine) ? 'main' : '',
+    ...(engine === 'mongodb' ? { authDatabase: 'admin' } : {}),
+    user: users[engine] ?? '',
+    database: databases[engine] ?? '',
+    schema: isPg(engine) ? 'public' : engine === 'sqlserver' ? 'dbo' : isFileEngine(engine) ? 'main' : '',
     file: '',
-    tls: false,
+    tls: engine === 'sqlserver',
     ca: '',
     env: isFileEngine(engine) ? 'local' : 'dev',
     readOnly: queryOnly(engine),
@@ -132,6 +163,7 @@ export interface IndexDef {
 }
 export interface Table {
   name: string
+  schema?: string
   kind: 'table' | 'view'
   columns: Column[]
   refs: Ref[]
@@ -140,6 +172,7 @@ export interface Table {
   comment?: string
 }
 export interface Catalog {
+  collections?: MongoCollection[]
   transaction?: boolean
   needsRollback?: boolean
   version: string
@@ -151,6 +184,7 @@ export interface Grid {
   fields: Field[]
   rows: Cell[][]
   affected: number
+  notice?: string
   warningCount?: number
   more: boolean
 }
@@ -285,6 +319,12 @@ export interface Requests {
   connect: [Id & { password?: string; sshSecret?: string; resume?: string }, Catalog]
   disconnect: [Id, void]
   catalog: [Id, Catalog]
+  mongoFind: [Id & MongoQuery, MongoPage]
+  mongoCount: [Id & MongoSelection, number]
+  mongoExport: [Id & MongoSelection & { expected: number; name: string }, SavedFile | null]
+  mongoIndexes: [Id & { collection: string }, string[]]
+  redisScan: [Id & { pattern: string; cursor: string; type?: RedisType }, RedisScan]
+  redisRead: [Id & { token: string; cursor: string }, RedisDetail]
   resetDemo: [undefined, Catalog]
   execute: [Id & ExecArgs, QueryReply]
   cancel: [Id & { taskId?: string }, void]
@@ -351,7 +391,7 @@ export const MAX_QUERY = 50000
 export const MAX_BYTES = 24 * 1024 * 1024
 export const MAX_SQL = 1_000_000
 export const DEMO_ID = 'sail-demo'
-export const VERSION = '0.3.0'
+export const VERSION = '0.4.0'
 // A cross-connection transfer uses one read cursor and bounded batches.
 export interface SavedFile {
   notice?: string
