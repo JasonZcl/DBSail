@@ -28,6 +28,20 @@ import { dismiss, get, popup, report, respond, set, useApp, type MenuEntry } fro
 import sail from '../../assets/sail.svg'
 
 export const cx = (...a: (string | false | null | undefined | 0)[]) => a.filter(Boolean).join(' ')
+export function MatchedText({ value, term }: { value: string; term: string }) {
+  if (!term) return value
+  const folded = term.toLowerCase()
+  const at = value.toLowerCase().indexOf(folded)
+  return at < 0 || value.slice(at, at + term.length).toLowerCase() !== folded ? (
+    value
+  ) : (
+    <>
+      {value.slice(0, at)}
+      <mark>{value.slice(at, at + term.length)}</mark>
+      {value.slice(at + term.length)}
+    </>
+  )
+}
 export function Logo({ size = 27 }: { size?: number }) {
   return <img src={sail} alt="" width={size} height={size} draggable={false} />
 }

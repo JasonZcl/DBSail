@@ -4,8 +4,10 @@ import type { Driver } from './drivers/base'
 
 // Internal catalog reads use the same isolation and bounded pool as browsing.
 // Only Service resolves a public target id to a database and schema.
-export type CatalogRead = Params<'pgBrowse'> & { viewTarget?: string }
-export type CatalogReply = Output<'pgBrowse'> & { views?: ViewEvidence }
+export type CatalogRead = Params<'pgBrowse'> & { viewTarget?: string; matchesOnly?: true }
+export type CatalogReply = (Output<'pgBrowse'> | { matches: Output<'searchObjects'> }) & {
+  views?: ViewEvidence
+}
 
 const limit = 300
 const definitionLimit = 65536

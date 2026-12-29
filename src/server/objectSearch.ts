@@ -1,6 +1,6 @@
 import { tr } from '../shared/i18n'
 import { hasSchemas, isMysql, isPg, type Engine, type ObjectQuery, type ObjectMatches } from '../shared/model'
-import { Binder, limitSelect, textMatch } from '../shared/sql'
+import { Binder, limitSelect, pageClause, textMatch } from '../shared/sql'
 import type { Driver } from './drivers/base'
 
 // Search server catalogs directly. Loading complete schemas (including every
@@ -76,19 +76,31 @@ export function objectSearchSql(engine: Engine, database: string, search: Object
       queries.push(`SELECT o.owner ns,o.table_name rel,c.column_name obj,'column' typ ${source}
      JOIN all_tab_columns c ON c.owner=o.owner AND c.table_name=o.table_name ${where}`)
   } else throw Error(tr('请选择目标数据库'))
-  const conditions = [
-    search.exact
-      ? engine === 'clickhouse'
-        ? `lowerUTF8(obj)=lowerUTF8(${b.bind(search.term)})`
-        : `LOWER(obj)=LOWER(${b.bind(search.term)})`
-      : textMatch(engine, 'obj', search.term, false, (v) => b.bind(v)),
-  ]
+  const lower = engine === 'clickhouse' ? 'lowerUTF8' : 'LOWER'
+  const equals = (column: 'obj' | 'rel', term: string) => `${lower}(${column})=${lower}(${b.bind(term)})`
+  const match = (column: 'obj' | 'rel', term: string) =>
+    search.exact ? equals(column, term) : textMatch(engine, column, term, false, (v) => b.bind(v))
+  const conditions = [match('obj', search.term)]
+  if (search.owner) conditions.push(match('rel', search.owner))
   if (search.kind === 'table' || search.kind === 'view') conditions.push('typ=' + b.bind(search.kind))
   if (hasSchemas(engine) && search.schemas?.length)
     conditions.push('ns IN (' + search.schemas.map((n) => b.bind(n)).join(',') + ')')
+  // Rank before paging. Keep positional binds in SQL order, including the ORDER BY.
+  const rank = search.exact
+    ? ''
+    : `CASE WHEN ${equals('obj', search.term)} THEN 0 WHEN ${textMatch(engine, 'obj', search.term, true, (v) => b.bind(v))} THEN 1 ELSE 2 END, `
+  // information_schema can collate Foo and foo equally on a case-sensitive server.
+  const tie = isMysql(engine) ? ', HEX(rel), HEX(obj)' : ''
   const sql = `SELECT ns,rel,obj,typ FROM (${queries.join(' UNION ALL ')}) m WHERE ${conditions.join(' AND ')}
-   ORDER BY CASE WHEN typ='column' THEN 1 ELSE 0 END, ns, rel, obj`
-  return { sql: limitSelect(engine, sql, search.limit + 1), params: b.values }
+   ORDER BY ${rank}CASE WHEN typ='column' THEN 1 ELSE 0 END, ns, rel, obj, typ${tie}`
+  const size = search.limit + 1
+  return {
+    sql:
+      search.offset === undefined || search.offset === 0
+        ? limitSelect(engine, sql, size)
+        : sql + pageClause(engine, search.offset, size, true),
+    params: b.values,
+  }
 }
 
 export async function findObjects(db: Driver, database: string, query: ObjectQuery): Promise<ObjectMatches> {

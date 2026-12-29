@@ -25,23 +25,11 @@ import { engineNames, type Table } from '../shared/model'
 import { call, download, message } from './api'
 import { ask, dismiss, profileBy, toast, useApp, type Modal as ModalType } from './state'
 import { cancel, job, openTable } from './workbench'
-import { Button, cx, Empty, Modal } from './primitives'
+import { Button, cx, Empty, MatchedText, Modal } from './primitives'
 import './catalogTools.css'
 
 type Match = { table: string; error?: string } & ValueMatch
 type Options = Extract<ModalType, { kind: 'catalogTools' }>
-function Snippet({ value, term }: { value: string; term: string }) {
-  const at = value.toLowerCase().indexOf(term.toLowerCase())
-  return at < 0 ? (
-    value
-  ) : (
-    <>
-      {value.slice(0, at)}
-      <mark>{value.slice(at, at + term.length)}</mark>
-      {value.slice(at + term.length)}
-    </>
-  )
-}
 const DictionaryPreview = memo(function DictionaryPreview({
   table: t,
   first,
@@ -471,7 +459,7 @@ export default function CatalogTools({ data }: { data: Options }) {
                                 {m.column || tr('匹配行')}
                               </code>
                               <span>
-                                <Snippet value={m.value} term={current.keyword} />
+                                <MatchedText value={m.value} term={current.keyword} />
                               </span>
                               <small className="truncate" title={m.key}>
                                 {m.key}

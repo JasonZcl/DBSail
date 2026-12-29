@@ -382,8 +382,12 @@ export function handleKeys(e: KeyboardEvent) {
   else if (m && k === 't') fn = e.shiftKey ? reopenTab : () => openSql()
   else if (m && e.shiftKey && k === 'o')
     fn = () => {
+      const branch =
+        tree && e.target instanceof Element ? e.target.closest<HTMLElement>('[data-search-profile]') : null
       const profile =
-        tree?.dataset.source ?? (inSidebar ? get().connection : (t?.profile ?? get().connection))
+        branch?.dataset.searchProfile ??
+        tree?.dataset.source ??
+        (inSidebar ? get().connection : (t?.profile ?? get().connection))
       if (
         !isNonSql(profileBy(profile)?.engine) &&
         (get().catalogs[profile] || get().sourceTrees[sourceId(profile)])

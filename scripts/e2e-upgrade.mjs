@@ -11,6 +11,7 @@ import { join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { chromium, expect } from '@playwright/test'
 
+const mac = process.platform === 'darwin'
 const prior = process.env.DBSAIL_PRIOR_EXE
 if (!prior || !existsSync(prior)) throw Error('Set DBSAIL_PRIOR_EXE to a trusted previous release')
 const fresh = process.env.DBSAIL_EXE
@@ -41,6 +42,8 @@ async function exercise(file, seed, restoredTargets = false) {
     file ? resolve(file) : createRequire(import.meta.url)('electron'),
     [
       ...(file ? [] : ['.']),
+      // A fresh, ad-hoc signed application should not ask to open the developer's keychain.
+      ...(mac && !local ? ['--use-mock-keychain'] : []),
       '--user-data-dir=' + dir,
       '--remote-debugging-address=127.0.0.1',
       '--remote-debugging-port=0',
@@ -64,7 +67,7 @@ async function exercise(file, seed, restoredTargets = false) {
       page = ctx.pages()[0] || (await ctx.waitForEvent('page', { timeout: 10000 }))
     page.setDefaultTimeout(8000)
     const key = (k) => page.keyboard.press(k)
-    const title = (t) => page.getByTitle(t, { exact: true })
+    const title = (t) => page.getByTitle(mac ? t.replaceAll('Ctrl+', '⌘+') : t, { exact: true })
     const dialog = () => page.locator('.dialog').last()
     const input = (label) => dialog().getByLabel(label, { exact: true })
     const button = (label) => page.getByRole('button', { name: label, exact: true })
@@ -76,7 +79,7 @@ async function exercise(file, seed, restoredTargets = false) {
       await expect(editor()).toContainText(text)
     }
     const save = async (title) => {
-      await key('Control+s')
+      await key('ControlOrMeta+s')
       const field = input('脚本名称')
       await field.fill(title)
       await expect(field).toHaveValue(title)
@@ -88,7 +91,7 @@ async function exercise(file, seed, restoredTargets = false) {
       await page.locator('.tab').filter({ hasText: '旧版登录测试' }).click()
       await expect(editor()).toContainText('current_database()')
       await expect(page.locator('.source-schema')).toContainText('postgres / public')
-      await key('Control+Enter')
+      await key('ControlOrMeta+Enter')
       await expect(page.locator('.grid-row .cell').nth(1)).toHaveText('postgres')
       await button('收藏夹').click()
       await page.locator('.favorite button').first().click()
@@ -138,7 +141,7 @@ async function exercise(file, seed, restoredTargets = false) {
       await expect(page.locator('.source-picker')).toContainText(name)
       await expect(page.locator('.source-schema')).toBeVisible()
       await type('SELECT note FROM upgrade_fixture;')
-      await key('Control+Enter')
+      await key('ControlOrMeta+Enter')
       await expect(page.locator('.grid-row').first()).toContainText(note)
       await save(script)
       await title('新建查询  Ctrl+T').click()
@@ -159,7 +162,7 @@ async function exercise(file, seed, restoredTargets = false) {
       await expect(page.locator('.script-item').filter({ hasText: script })).toHaveCount(1)
       await page.locator('.tab').filter({ hasText: script }).click()
       await expect(editor()).toContainText('SELECT note FROM upgrade_fixture;')
-      await key('Control+Enter')
+      await key('ControlOrMeta+Enter')
       await expect(page.locator('.grid-row').first()).toContainText(note)
       // Verify that the upgraded binary loads its new query tools as well.
       await button('结果工具').click()
@@ -167,7 +170,7 @@ async function exercise(file, seed, restoredTargets = false) {
       await expect(page.locator('.results-menu b')).toHaveText('1')
       await title('新建查询  Ctrl+T').click()
       await type("SELECT '新版 SQL' AS note;")
-      await key('Control+Enter')
+      await key('ControlOrMeta+Enter')
       await expect(page.locator('.grid-row').first()).toContainText('新版 SQL')
       await button('结果工具').click()
       await page.getByRole('menuitem', { name: '与固定结果比对' }).click()
@@ -176,7 +179,7 @@ async function exercise(file, seed, restoredTargets = false) {
       await expect(page.locator('.grid-row').nth(1)).toContainText('新版 SQL')
       if (vault) {
         await page.locator('.tab').filter({ hasText: '旧版登录测试' }).click()
-        await key('Control+Enter')
+        await key('ControlOrMeta+Enter')
         await expect(page.locator('.grid-row').first()).toContainText('42002')
         if (pgDirectory) {
           const rail = page.locator('nav.rail button').first()
@@ -204,7 +207,7 @@ async function exercise(file, seed, restoredTargets = false) {
           await expect(dialog()).toHaveCount(0)
           await page.locator('.tab').filter({ hasText: '旧版登录测试' }).click()
           await expect(page.locator('.source-schema')).toContainText('postgres / public')
-          await key('Control+Enter')
+          await key('ControlOrMeta+Enter')
           await expect(page.locator('.grid-row .cell').nth(1)).toHaveText('postgres')
           console.log('PASS changing default database preserves open SQL and uses the previous database')
         }
@@ -213,11 +216,12 @@ async function exercise(file, seed, restoredTargets = false) {
     // Wait for the workbench to be idle. Another foreground application can
     // take keyboard focus while an old packaged build is being exercised.
     await expect(page.locator('.dialog,.loading-line')).toHaveCount(0)
-    await title('退出')
-      .click()
-      .catch((error) => {
-        if (!page.isClosed()) throw error
-      })
+    try {
+      if (mac) await page.evaluate(() => window.dbsail.action('close'))
+      else await title('退出').click()
+    } catch (error) {
+      if (!page.isClosed()) throw error
+    }
     const deadline = Date.now() + 18000
     while (proc.exitCode === null && proc.signalCode === null && Date.now() < deadline) {
       if (

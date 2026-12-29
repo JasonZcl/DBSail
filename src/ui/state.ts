@@ -82,7 +82,7 @@ export type Tab = ScriptTab | TableTab | ERTab | InspectorTab
 export type Modal =
   | { kind: 'connection'; p?: Profile; engine?: Profile['engine'] }
   | { kind: 'tableUsages'; profile: string; table: string }
-  | { kind: 'objectSearch'; profile: string; initial?: string }
+  | { kind: 'objectSearch'; profile: string; initial?: string; scope?: 'current' | `db:${string}` }
   | { kind: 'catalogTools'; profile: string; tool: 'search' | 'dictionary'; table?: string }
   | { kind: 'manageConnections'; profile?: string }
   | { kind: 'sibling'; profile: string; tab?: string; database?: string; schema?: string; manual?: boolean }

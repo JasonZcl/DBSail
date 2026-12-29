@@ -311,7 +311,13 @@ async function launch() {
   if (desktop && installed) {
     packaged = spawn(
       resolve(installed),
-      ['--user-data-dir=' + dir, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1'],
+      [
+        // Match Playwright's isolated macOS keychain for local UI tests.
+        ...(mac && !env.DBSAIL_E2E_CONFIG ? ['--use-mock-keychain'] : []),
+        '--user-data-dir=' + dir,
+        '--remote-debugging-port=0',
+        '--remote-debugging-address=127.0.0.1',
+      ],
       { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
     )
     const portFile = join(dir, 'DevToolsActivePort')

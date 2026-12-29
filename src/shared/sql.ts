@@ -52,6 +52,21 @@ export function limitSelect(e: Engine, sql: string, limit: number, join = ' ') {
   if (e === 'oracle' || e === 'firebird') return sql + join + 'FETCH FIRST ' + limit + ' ROWS ONLY'
   return sql + join + 'LIMIT ' + limit
 }
+export function pageClause(e: Engine, offset: number, size: number, ordered: boolean) {
+  if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || size < 1 || size > 50000 || offset < 0)
+    throw new Error(tr('分页范围无效'))
+  if (e === 'sqlserver' || e === 'oracle' || e === 'firebird')
+    return (
+      (e === 'sqlserver' && !ordered ? ' ORDER BY (SELECT NULL)' : '') +
+      ' OFFSET ' +
+      offset +
+      ' ROWS FETCH NEXT ' +
+      size +
+      ' ROWS ONLY'
+    )
+  if (e === 'questdb') return ' LIMIT ' + offset + ', ' + (offset + size)
+  return ' LIMIT ' + size + ' OFFSET ' + offset
+}
 export function literal(e: Engine, v: Cell) {
   if (v === null) return 'NULL'
   if (typeof v === 'number') {
@@ -630,25 +645,7 @@ export function pageSql(e: Engine, t: Table, p: Browse, preview = false) {
     keys.unshift(orderKey(p.sort.column) + (p.sort.desc ? ' DESC' : ' ASC'))
   }
   const order = keys.length ? ' ORDER BY ' + keys.join(', ') : ''
-  if (
-    !Number.isSafeInteger(p.offset) ||
-    !Number.isSafeInteger(p.size) ||
-    p.size < 1 ||
-    p.size > 50000 ||
-    p.offset < 0
-  )
-    throw new Error(tr('分页范围无效'))
-  const paging =
-    e === 'sqlserver' || e === 'oracle' || e === 'firebird'
-      ? (e === 'sqlserver' && !order ? ' ORDER BY (SELECT NULL)' : '') +
-        ' OFFSET ' +
-        p.offset +
-        ' ROWS FETCH NEXT ' +
-        p.size +
-        ' ROWS ONLY'
-      : e === 'questdb'
-        ? ' LIMIT ' + p.offset + ', ' + (p.offset + p.size)
-        : ' LIMIT ' + p.size + ' OFFSET ' + p.offset
+  const paging = pageClause(e, p.offset, p.size, !!order)
   return {
     count: (e === 'sqlserver' ? 'SELECT COUNT_BIG(*)' : 'SELECT COUNT(*)') + base,
     // A bounded sample requires neither COUNT(*) nor a sort of all matches.

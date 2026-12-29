@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm } from 'node:fs/promises'
 import { posix, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readArchive, readEntry as buffer } from './mac-archive.mjs'
@@ -75,6 +75,31 @@ function checkBinary(data, arch, key) {
   throw Error(key + ' missing LC_CODE_SIGNATURE')
 }
 
+// Use the same checks on the staging ZIP, the portable verifier's ZIP and
+// pkgutil's expanded payload. Never follow framework links while walking it.
+async function readBundle(file, visit) {
+  if (!(await lstat(file)).isDirectory())
+    return readArchive(file, (entry, open) =>
+      visit(entry.fileName, entry.externalFileAttributes >>> 16, async () => buffer(await open())),
+    )
+  async function walk(prefix) {
+    for (const child of await readdir(join(file, prefix))) {
+      const key = prefix + child
+      const path = join(file, key)
+      const stat = await lstat(path)
+      if (stat.isDirectory()) {
+        await visit(key + '/', stat.mode)
+        await walk(key + '/')
+      } else if (stat.isSymbolicLink()) await visit(key, stat.mode, () => readlink(path))
+      else {
+        assert.ok(stat.isFile(), key)
+        await visit(key, stat.mode, () => readFile(path))
+      }
+    }
+  }
+  await walk('')
+}
+
 export async function verifyMac(file, arch) {
   const root = name + '.app/Contents/'
   const resources = root + 'Resources/'
@@ -84,6 +109,7 @@ export async function verifyMac(file, arch) {
   const required = new Set([
     root + 'MacOS/' + name,
     engine,
+    framework + 'Versions/A/Libraries/libffmpeg.dylib',
     binding + 'duckdb.node',
     binding + 'libduckdb.dylib',
   ])
@@ -97,25 +123,27 @@ export async function verifyMac(file, arch) {
     hash,
     embedded,
     images = 0
-  await readArchive(file, async (entry, open) => {
-    const key = entry.fileName
+  await readBundle(file, async (key, mode, load) => {
     assert.ok(
       !paths.has(key) &&
+        key.startsWith(name + '.app/') &&
         !key.includes('default_app.asar') &&
         !key.endsWith('.dll') &&
         !key.includes('/work/'),
       key,
     )
     paths.add(key)
-    const mode = entry.externalFileAttributes >>> 16
     if ((mode & 0o170000) === 0o120000) {
-      const target = (await buffer(await open())).toString()
+      const target = (await load()).toString()
       assert.ok(!posix.isAbsolute(target))
       links.set(key, posix.join(posix.dirname(key), target))
-    } else if (required.delete(key) || ((mode & 0o170000) === 0o100000 && !!(mode & 0o111))) {
+    } else if (
+      required.delete(key) ||
+      ((mode & 0o170000) === 0o100000 && (mode & 0o111 || key.endsWith('.dylib') || key.endsWith('.node')))
+    ) {
       images++
-      assert.ok((mode & 0o111) !== 0, 'Missing executable bit ' + key)
-      const data = await buffer(await open())
+      assert.ok((mode & 0o170000) === 0o100000 && (mode & 0o111) !== 0, 'Missing executable bit ' + key)
+      const data = await load()
       checkBinary(data, arch, key)
       if (key === engine) {
         const marker = Buffer.from('AGbevlPCksUGKNL8TSn7wGmJEuJsXb2A')
@@ -123,13 +151,13 @@ export async function verifyMac(file, arch) {
         assert.ok(i >= 0)
         embedded = data.subarray(i + marker.length, i + marker.length + 34)
       }
-    } else if (key === root + 'Info.plist') info = plist.parse((await buffer(await open())).toString())
+    } else if (key === root + 'Info.plist') info = plist.parse((await load()).toString())
     else if (key === resources + 'electron.icns') {
-      const image = await buffer(await open())
+      const image = await load()
       assert.equal(image.subarray(0, 4).toString(), 'icns')
       assert.equal(image.readUInt32BE(4), image.length)
     } else if (key === resources + 'app.asar') {
-      const data = await buffer(await open())
+      const data = await load()
       const header = data.subarray(16, 16 + data.readUInt32LE(12))
       hash = createHash('sha256').update(header).digest('hex')
       const { files } = JSON.parse(header.toString())

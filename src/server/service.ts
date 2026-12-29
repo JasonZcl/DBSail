@@ -26,6 +26,7 @@ import {
   engineNames,
   canSwitchDatabase,
   isMysql,
+  isNonSql,
   isFileEngine,
   hasSchemas,
   isSearch,
@@ -534,7 +535,11 @@ export class Service {
   private async browseCatalog(args: CatalogRead) {
     const { id, database } = args
     const source = this.saved(id).profile
-    if (!canSwitchDatabase(source.engine) || (args.schema && !hasSchemas(source.engine)))
+    if (
+      !canSwitchDatabase(source.engine) ||
+      (args.schema && !hasSchemas(source.engine)) ||
+      (args.search && isNonSql(source.engine))
+    )
       throw new Error(tr('请选择目标数据库'))
     if (source.engine === 'duckdb') {
       if (database !== source.database) throw Error(tr('本地文件请使用新建连接。'))
@@ -1131,6 +1136,11 @@ export class Service {
         return this.save(a)
       case 'pgBrowse':
         return this.browseCatalog(a)
+      case 'searchObjects': {
+        const result = await this.browseCatalog({ ...a, matchesOnly: true })
+        if (!result.matches) throw Error(tr('对象不存在，请刷新数据库结构'))
+        return result.matches
+      }
       case 'viewUsage': {
         const p = this.saved(a.id).profile
         if (!supportsViewUsage(p.engine)) throw Error(tr('不支持的操作'))

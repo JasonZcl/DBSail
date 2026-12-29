@@ -40,7 +40,9 @@ export async function enterpriseCatalog({ page, stage, snap, key, dialog, typeSq
       const p = resolveTarget(root, id)
       assert.ok(p)
       const { session, browse, mssql } = simulatedDirectory(
-        method === 'pgBrowse' && p.engine === 'sqlserver' ? { ...p, database: payload.database } : p,
+        (method === 'pgBrowse' || method === 'searchObjects') && p.engine === 'sqlserver'
+          ? { ...p, database: payload.database }
+          : p,
       )
       const send = (data) => {
         if (mssql && data?.directory) data.directory.databases.push(...extra)
@@ -53,6 +55,7 @@ export async function enterpriseCatalog({ page, stage, snap, key, dialog, typeSq
         return send(c)
       }
       if (method === 'pgBrowse') return send(await browse(payload))
+      if (method === 'searchObjects') return send((await browse({ ...payload, matchesOnly: true })).matches)
       if (method === 'disconnect') return send()
       throw Error('Unexpected request ' + method)
     } catch (e) {
@@ -84,6 +87,20 @@ export async function enterpriseCatalog({ page, stage, snap, key, dialog, typeSq
       await expect(branch.locator('.tree-object')).toContainText(['Accounts'])
       await expect(branch.locator('.group-name small')).toHaveText(['1', '1'])
       protect = true
+      const editorTarget = await scope.innerText()
+      const searches = calls.filter((m) => m === 'searchObjects').length
+      await branch.locator('.pg-schema').click({ button: 'right' })
+      await page.locator('.pop-menu button').filter({ hasText: '在此架构中搜索' }).click()
+      await expect(d.getByLabel('搜索范围')).toHaveValue('current')
+      await d.getByLabel('对象类型').selectOption('view')
+      await d.getByLabel('精确匹配').check()
+      await d.getByLabel('对象名称').fill('Inventory')
+      await d.getByLabel('对象名称').press('Enter')
+      await expect(d.locator('.object-hit b')).toHaveText('Inventory')
+      await expect(d.locator('.object-hit small')).toHaveText('catalog / ' + peer)
+      assert.equal(calls.filter((m) => m === 'searchObjects').length, searches + 1)
+      await key('Escape')
+      await expect(scope).toHaveText(editorTarget, { useInnerText: true })
       const reads = calls.filter((m) => m === 'pgBrowse').length
       const loads = calls.filter((m) => m === 'catalog').length
       await branch.locator('.tree-object .tree-title').first().focus()

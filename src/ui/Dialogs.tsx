@@ -541,7 +541,7 @@ export function Dialogs() {
     case 'tableUsages':
       return <TableUsagesDialog profile={modal.profile} table={modal.table} />
     case 'objectSearch':
-      return <ObjectSearchDialog profile={modal.profile} initial={modal.initial} />
+      return <ObjectSearchDialog {...modal} />
     case 'catalogTools':
       return (
         <Suspense fallback={<Spinner />}>

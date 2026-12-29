@@ -96,6 +96,23 @@ const indexSelection = identity
     sort: z.object({ field: searchField, desc: z.boolean() }).strict().optional(),
   })
   .strict()
+const catalogName = str.min(1).refine((s) => !s.includes('\0'))
+const searchTerm = str
+  .trim()
+  .min(1)
+  .refine((s) => !s.includes('\0'))
+const objectQuery = z
+  .object({
+    term: searchTerm,
+    kind: z.enum(['all', 'table', 'view', 'column']),
+    exact: z.boolean(),
+    limit: z.number().int().min(1).max(300),
+    offset: z.number().int().min(0).max(2147483647).optional(),
+    owner: searchTerm.optional(),
+    schemas: z.array(catalogName).min(1).max(512).optional(),
+  })
+  .strict()
+  .refine((s) => !s.owner || s.kind === 'column')
 const empty = z.nullish(z.never())
 export const validators: Record<Method, z.ZodType> = {
   init: empty,
@@ -110,31 +127,13 @@ export const validators: Record<Method, z.ZodType> = {
     resume: z.uuid().optional(),
   }),
   disconnect: identity,
+  searchObjects: sourceOnly.extend({ database: catalogName, search: objectQuery }).strict(),
   pgBrowse: sourceOnly
     .extend({
-      database: str.min(1).refine((s) => !s.includes('\0')),
-      schema: str
-        .min(1)
-        .refine((s) => !s.includes('\0'))
-        .optional(),
+      database: catalogName,
+      schema: catalogName.optional(),
       auto: z.boolean().optional(),
-      search: z
-        .object({
-          term: str
-            .trim()
-            .min(1)
-            .refine((s) => !s.includes('\0')),
-          kind: z.enum(['all', 'table', 'view', 'column']),
-          exact: z.boolean(),
-          limit: z.number().int().min(1).max(300),
-          schemas: z
-            .array(str.min(1).refine((s) => !s.includes('\0')))
-            .min(1)
-            .max(512)
-            .optional(),
-        })
-        .strict()
-        .optional(),
+      search: objectQuery.optional(),
     })
     .strict(),
   sibling: sourceOnly

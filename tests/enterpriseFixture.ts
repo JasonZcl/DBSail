@@ -11,7 +11,7 @@ export function simulatedDirectory(p: Profile) {
   const schema = "Sales.2026'中文"
   const mssql = engine === 'sqlserver'
   let limited = false
-  session.db.query = async (sql, params = []) => {
+  session.db.query = async (sql, params = [], limit) => {
     assert.doesNotMatch(sql, /Sales\.2026|ALTER SESSION|\bUSE\b/i)
     const result = EMPTY()
     if (sql.includes('FROM sys.databases')) {
@@ -24,8 +24,12 @@ export function simulatedDirectory(p: Profile) {
       ]
     else if (sql.includes('ns,rel,obj,typ FROM')) {
       assert.deepEqual(params, ['Inventory', 'view', schema])
-      if (mssql) assert.match(sql, /TOP \(6\)/)
-      else assert.match(sql, /MATERIALIZED VIEW/)
+      assert.ok(limit === 6 || limit === 101)
+      if (mssql) assert.ok(sql.startsWith('SELECT TOP (' + limit + ') '))
+      else {
+        assert.match(sql, /MATERIALIZED VIEW/)
+        assert.ok(sql.endsWith('FETCH FIRST ' + limit + ' ROWS ONLY'))
+      }
       result.rows = [[schema, 'Inventory', 'Inventory', 'view']]
     } else if (
       sql.includes('SELECT o.name,o.type,') ||

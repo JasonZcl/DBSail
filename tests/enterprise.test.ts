@@ -536,7 +536,7 @@ for (const engine of ['sqlserver', 'oracle'] as const) {
   test(
     engine +
       ' directory reads, exact searches and table counts keep the active schema and temp state unchanged (simulated catalog)',
-    async () => {
+    async (t) => {
       const p = { ...blankProfile(engine), id: 'db', schema: 'Home', database: 'catalog' }
       const { session, lookups, schema, mssql, browse, denyListing } = simulatedDirectory(p)
       const initial = await session.refresh()
@@ -554,12 +554,15 @@ for (const engine of ['sqlserver', 'oracle'] as const) {
         ],
       )
       assert.equal(p.schema, 'Home')
-      const found = await browse({
-        search: { term: 'Inventory', kind: 'view', exact: true, limit: 5, schemas: [schema] },
-      })
+      const search = { term: 'Inventory', kind: 'view', exact: true, limit: 5, schemas: [schema] }
+      const directory = t.mock.method(session.db, 'directory')
+      const found = await browse({ search })
       assert.deepEqual(found.matches!.items, [
         { schema, table: 'Inventory', name: 'Inventory', kind: 'view' },
       ])
+      assert.equal(directory.mock.callCount(), 1)
+      assert.deepEqual(await browse({ search, matchesOnly: true }), { matches: found.matches })
+      assert.equal(directory.mock.callCount(), 1)
       await assert.rejects(browse({ schema: 'inaccessible' }))
       await assert.rejects(browse({ database: 'remote', schema }))
       assert.equal((await session.refresh()).schema, 'Home')

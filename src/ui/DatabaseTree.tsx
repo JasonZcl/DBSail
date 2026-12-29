@@ -41,6 +41,18 @@ export function treeRefresh(read: () => unknown) {
   }
 }
 type RenderObjects = (p: Profile, cat: Catalog, query: string) => ReactNode
+function objectSearchEntry(profile: string, database?: string): MenuEntry {
+  return {
+    text: database === undefined ? tr('在此架构中搜索…') : tr('在此数据库中搜索…'),
+    icon: Search,
+    run: () =>
+      openModal({
+        kind: 'objectSearch',
+        profile,
+        scope: database === undefined ? 'current' : `db:${database}`,
+      }),
+  }
+}
 const includes = (name: string, q: string) => name.toLowerCase().includes(q)
 function matchesSchema(branch: DatabaseBranch, schema: string, q: string) {
   return (
@@ -244,12 +256,18 @@ function SchemaNode({
   }
   const menu: MenuEntry[] = [
     { text: tr('新建查询'), icon: SquareTerminal, run: query },
+    objectSearchEntry(id),
     { text: tr('刷新结构'), icon: RefreshCw, run: () => read(true) },
     ...(!source.readOnly ? [{ text: tr('新建表…'), icon: Plus, run: create }] : []),
   ]
   const profile = profileBy(id)!
   return (
-    <div className="pg-schema-node" ref={ref} onKeyDown={treeRefresh(() => read(true))}>
+    <div
+      className="pg-schema-node"
+      data-search-profile={id}
+      ref={ref}
+      onKeyDown={treeRefresh(() => read(true))}
+    >
       <TreeRow
         label={schema}
         stat={stat}
@@ -342,6 +360,7 @@ function DatabaseNode({ source, database, branch, filter, render }: DatabaseProp
   }
   const menu: MenuEntry[] = [
     { text: tr('新建查询'), icon: SquareTerminal, run: query },
+    objectSearchEntry(source.id, database),
     { text: tr('刷新结构'), icon: RefreshCw, run: () => read(true) },
   ]
   return (
@@ -531,12 +550,18 @@ function FlatDatabase({ source, database, branch, filter, render }: DatabaseProp
   const action = inspect ? tr('打开数据库') : tr('新建查询')
   const menu: MenuEntry[] = [
     { text: action, icon: SquareTerminal, run: query },
+    ...(!inspect ? [objectSearchEntry(id, database)] : []),
     { text: tr('刷新结构'), icon: RefreshCw, run: () => read(true) },
     ...(!p.readOnly && !inspect ? [{ text: tr('新建表…'), icon: Plus, run: create }] : []),
   ]
   const tables = cat?.tables.filter((t) => t.kind === 'table').length ?? 0
   return (
-    <div ref={row} className="pg-db-node flat-db" onKeyDown={treeRefresh(() => read(true))}>
+    <div
+      ref={row}
+      data-search-profile={id}
+      className="pg-db-node flat-db"
+      onKeyDown={treeRefresh(() => read(true))}
+    >
       <TreeRow
         depth="database"
         label={database}

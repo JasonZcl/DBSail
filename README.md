@@ -2,19 +2,19 @@
 
 中英文数据库工作台，支持 MySQL、MariaDB、PostgreSQL、SQLite、TiDB、CockroachDB、ClickHouse、DuckDB、SQL Server、Oracle、OceanBase（MySQL 模式）、seekdb、Redis、MongoDB、Elasticsearch、OpenSearch、Neo4j、QuestDB、Firebird 和 Prometheus，共 20 种数据库与数据服务连接。桌面版基于 Electron，浏览器版通过 Node.js 连接数据库。应用首次启动会创建含 520 笔模拟订单的本地 SQLite 示例库，无需外部账号即可体验查询与表格编辑。
 
-**版本 0.7.4** · [功能对照与差距](docs/功能对照.md) · [English quick start](docs/Quickstart.md) · [macOS](docs/macOS.md) · [使用指南](docs/使用指南.md) · [Web 与团队部署](docs/团队部署.md) · [验收记录](docs/验收记录.md)
+**版本 0.7.5** · [功能对照与差距](docs/功能对照.md) · [English quick start](docs/Quickstart.md) · [macOS](docs/macOS.md) · [使用指南](docs/使用指南.md) · [Web 与团队部署](docs/团队部署.md) · [验收记录](docs/验收记录.md)
 
 ## 安装与覆盖更新
 
-在 `release/0.7.4/` 选择一个安装包。请先保存工作、结束未提交的事务并退出老版本。程序文件与默认工作区分开保存。
+在 `release/0.7.5/` 选择适合本机的安装包。本次在 Mac 上生成了两种 Mac 安装包、Web 包和源码包。Windows 安装程序需在 Windows x64 上单独构建。升级前请先保存工作、结束未提交的事务并退出老版本。程序文件与默认工作区分开保存。
 
 | 系统 | 文件 | 升级方式 |
 | --- | --- | --- |
-| Windows x64 | `DBSail-0.7.4-windows-x64-setup.exe` | 双击后按向导安装。已安装的版本沿用原目录。第一次从 0.6.0 便携版升级时，可选原来包含 `DBSail.exe` 和 `resources` 的文件夹。 |
-| Apple 芯片 Mac | `DBSail-0.7.4-macos-arm64.pkg` | 在 macOS 安装器中更新 `/Applications/DBSail.app`。 |
-| Intel Mac | `DBSail-0.7.4-macos-x64.pkg` | 安装位置与 Apple 芯片版相同。 |
+| Windows x64 | `DBSail-0.7.5-windows-x64-setup.exe` | 双击后按向导安装。已安装的版本沿用原目录。第一次从 0.6.0 便携版升级时，可选原来包含 `DBSail.exe` 和 `resources` 的文件夹。 |
+| Apple 芯片 Mac | `DBSail-0.7.5-macos-arm64.pkg` | 在 macOS 安装器中更新 `/Applications/DBSail.app`。 |
+| Intel Mac | `DBSail-0.7.5-macos-x64.pkg` | 安装位置与 Apple 芯片版相同。 |
 
-本地构建的安装包没有发行者证书，Mac 包也没有公证。安装前用同目录的 `DBSail-0.7.4-SHA256SUMS.txt` 校验文件。Mac 包经过静态校验，仍需在对应硬件上验收。详见[使用指南](docs/使用指南.md)和[macOS 指南](docs/macOS.md)。
+本地构建的安装包没有发行者证书，Mac 包也没有公证。安装前用同目录的 `DBSail-0.7.5-SHA256SUMS.txt` 校验文件。各平台的验证范围见[验收记录](docs/验收记录.md)和[macOS 指南](docs/macOS.md)。
 
 ## 常用入口
 
@@ -22,7 +22,8 @@
 | --- | --- |
 | PostgreSQL 连上后看不到业务表 | 在同一个数据源下依次展开数据库和架构，双击表打开数据。右键架构可新建查询。点击数据源旁的数字选择要显示的库。 |
 | 同一服务器还有别的库 | 展开现有数据源。可切库或切架构的引擎共用一份配置。展开目录不会切换正在编辑的查询。 |
-| 不记得字段在哪个库 | 在 SQL 数据源按 `Ctrl + Shift + O`，按表、视图或字段名搜索。点击结果定位结构。 |
+| 不记得字段在哪个库 | 在 SQL 数据源按 `Ctrl + Shift + O`（Mac 用 `⌘ + Shift + O`）。选择“字段”，可再填写所属表或视图。按 Page Down 继续查看，按方向键和回车定位字段。 |
+| 只查某一个库或架构 | 在左侧右键库名或架构名，选择对应的搜索命令。搜索只读取对象名称，保留当前查询目标。 |
 | 改表前想查谁在用 | 右键表选择“查找表引用”，或按 `Alt + F7`。可跳转到脚本行、外键字段以及支持的视图定义。 |
 | 有一张视图打不开 | 选择“查看 DDL”检查定义。修复依赖或权限后按 F5。尚未填充的 PostgreSQL 物化视图可生成刷新 SQL，核对后手动执行。 |
 | 切换标签后找不到未提交的事务 | 点击数据源旁的橙色钥匙数字，选择库和架构后点“定位查询”。右键数据源可打开“会话与事务…”释放空闲会话。 |
@@ -101,7 +102,7 @@ npm.cmd start
 | `npm.cmd run package` | 在 Windows 生成 x64 安装程序，在 Mac 生成两种芯片的安装包。附带 SHA-256 清单，完成后不安装或启动应用。 |
 | `npm.cmd run test:installer` | 在 `work` 的隔离目录及独立注册表项中检查安装、回滚、修复、升级和卸载。设置 `DBSAIL_PRIOR_EXE` 可指定旧便携版。用 `DBSAIL_REGISTERED_EXE` 指定已安装的旧版程序时，还会用程序文件副本和测试注册项验证覆盖升级。 |
 | `npm.cmd run package:extras` | 按需生成 Web 和源码压缩包。 |
-| `npm.cmd run e2e:productivity` | 在 Chrome 小窗口和 Electron 中验证模板、快照、分组、差异导出、历史筛选、视图引用和失效视图恢复。 |
+| `npm.cmd run e2e:productivity` | 在 Chrome 小窗口和 Electron 中验证对象搜索翻页、字段定位、模板、快照、分组、差异导出、历史筛选、视图引用和失效视图恢复。 |
 | `npm.cmd run e2e:appearance` | 验证浏览器和桌面版的中英文、系统主题、深色模式、URL 填写与编辑状态。 |
 | `npm run package:mac` | 生成 macOS 安装包，在 Mac 上可指定 `-- arm64` 或 `-- x64`。跨平台构建方式见 [macOS 指南](docs/macOS.md)。 |
 | `npm run verify:mac` | 校验两个 Mac 安装包的目标架构、签名页、执行权限、框架链接、资源和应用完整性。 |
@@ -192,11 +193,11 @@ Remove-Item Env:DBSAIL_SCALE
 - 同实例切换测试由 `DBSAIL_SCOPE_TEST=1` 启用。它使用独立回环地址的测试服务，访问 PostgreSQL 和 CockroachDB 的 `postgres` 库并创建与移除测试架构，读取 MySQL、MariaDB、TiDB、OceanBase 和 seekdb 的 `information_schema`，以及 ClickHouse 的系统目录。界面测试还会打开 SQL Server 的 `master` 库和 Oracle 的第二个架构（默认 `DSALT`，可用 `DBSAIL_ORACLE_SCHEMA` 指定）。仅适用于专用测试实例。
 - 原生备份验证需要两组全新的本机实例，分别使用空的 `sailtest`。`DBSAIL_TEST_CONFIG` 和 `DBSAIL_RESTORE_CONFIG` 分别指向两组测试凭据，端口必须不同。`DBSAIL_DUMP_TOOLS` 指向 JSON 文件，键为 `postgres`、`mysql`、`mariadb`，对应的值中 `dump` 与 `load` 分别指定可信备份工具和还原客户端的完整路径。三组工具为 `pg_dump` 与 `pg_restore`、`mysqldump` 与 `mysql`、`mariadb-dump` 与 `mariadb`。
 - 原生还原测试必须单独运行，避免同时创建其他测试对象。先执行 `node scripts/build.mjs --server-only`，再执行 `node --import tsx --test tests/dump.test.ts`。该测试在第一个实例中创建样例表和视图，备份整个库，调用本机工具还原至第二个实例，逐字段核对并清理样例对象。
-- 使用旧版工作区验证时，程序在 `work` 下新建独立目录。旧版和新版的路径请分别指向可信的 Windows 程序。完整发布包的复验无须修改实际安装目录。
+- 用 `npm run e2e:upgrade` 验证升级时，程序在 `work` 下新建独立目录。将 `DBSAIL_PRIOR_EXE` 和 `DBSAIL_EXE` 分别指向可信的旧版和新版可执行文件。Mac 上使用应用包内的 `Contents/MacOS/DBSail`。复验无须修改实际安装目录。
 
 ## 当前边界
 
-桌面提供 Windows x64 和 macOS arm64、x64 安装包，未配置发行者签名或在线升级。当前版本在 Windows 实机验收，Mac 包使用静态校验，仍需在 Mac 实机确认启动与交互。SQL 静态提示基于本地结构和词法规则。PostgreSQL、SQL Server、Firebird 与 Oracle 的表 DDL 为依据元数据重建的参考文本。可视化比对和数据复制不涵盖所有数据库特定对象及约束。
+桌面支持 Windows x64 和 macOS arm64、x64，未配置发行者签名或在线升级。SQL 静态提示基于本地结构和词法规则。PostgreSQL、SQL Server、Firebird 与 Oracle 的表 DDL 为依据元数据重建的参考文本。可视化比对和数据复制不涵盖所有数据库特定对象及约束。
 
 Redis 和 MongoDB 使用只读直连，不提供脚本执行、写入、SQL 表间传输、集群发现或 SSH 隧道。MongoDB 扩展 JSON 只支持导出，不能原样导回文档库。
 

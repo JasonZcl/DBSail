@@ -46,14 +46,12 @@ async function verifyPostgres({ port, password, sql }) {
     assert.equal(rootDir.tables.length, 0)
     assert.deepEqual(rootDir.directory.databases, ['accounts', 'archived', 'postgres', 'warehouse'])
     assert.equal(pids('accounts'), '')
-    const find = async (database, term, options = {}) =>
-      (
-        await call('pgBrowse', {
-          id,
-          database,
-          search: { kind: 'all', term, exact: false, limit: 15, ...options },
-        })
-      ).matches
+    const find = (database, term, options = {}) =>
+      call('searchObjects', {
+        id,
+        database,
+        search: { kind: 'all', term, exact: false, limit: 15, ...options },
+      })
     const customers = await find('warehouse', 'CUSTOMERS', { exact: true })
     assert.deepEqual(
       customers.items.map((h) => h.schema),
@@ -64,6 +62,21 @@ async function verifyPostgres({ port, password, sql }) {
     ])
     assert.equal((await find('warehouse', 'hidden')).items.length, 0)
     assert.equal((await find('warehouse', 'data_', { kind: 'table', limit: 2 })).more, true)
+    const tables = []
+    for (const offset of [0, 10, 20]) {
+      const part = await find('warehouse', 'Id', {
+        kind: 'column',
+        owner: 'DATA_',
+        schemas: ['reports'],
+        offset,
+        limit: 10,
+      })
+      assert.equal(part.more, offset < 20)
+      assert.ok(part.items.every((h) => h.schema === 'reports' && h.name === 'id'))
+      tables.push(...part.items.map((h) => h.table))
+    }
+    assert.deepEqual(tables.sort(), Array.from({ length: 27 }, (_, i) => 'data_' + i).sort())
+    assert.equal((await find('warehouse', 'id', { kind: 'column', owner: 'data%' })).items.length, 0)
     assert.equal((await find('warehouse', 'data%')).items.length, 0)
     assert.equal((await find('warehouse', 'totals', { kind: 'view' })).items.length, 1)
     assert.equal((await find('archived', 'id', { kind: 'column' })).items[0].schema, 'Archive Data')
@@ -162,6 +175,14 @@ async function verifyPostgres({ port, password, sql }) {
       changes: [{ action: 'update', original: [73], values: { id: 99 } }],
     })
     assert.deepEqual((await browse()).rows, [[99]])
+    const inTx = await find('warehouse', 'id', {
+      kind: 'column',
+      owner: 'customers',
+      exact: true,
+      schemas: ['reports'],
+    })
+    assert.deepEqual(inTx.items, [{ schema: 'reports', table: 'customers', name: 'id', kind: 'column' }])
+    assert.deepEqual((await browse()).rows, [[99]])
     assert.deepEqual(await runSQL(reports, 'SELECT id FROM pg_temp.customers'), [[109]])
     await call('transaction', { id: reports, action: 'rollback' })
     assert.deepEqual((await browse()).rows, [[73]])
@@ -215,12 +236,18 @@ async function verifyPostgres({ port, password, sql }) {
     const clash = await svc.request('disconnect', { id }, {})
     assert.equal(clash.code, 'TX_BUSY')
     assert.equal((await svc.request('remove', { id }, {})).code, 'TX_BUSY')
+    await runSQL(reports, 'CREATE TABLE reports.pending_schema_change(draft_field int)')
+    assert.deepEqual(await runSQL(reports, 'SELECT draft_field FROM reports.pending_schema_change'), [])
+    const draft = await find('warehouse', 'draft_field', { kind: 'column', exact: true })
+    assert.deepEqual(draft, { items: [], more: false })
     const duringTx = await call('pgBrowse', { id, database: 'warehouse', schema: 'public' })
     assert.equal(duringTx.catalog.tables[0].name, 'customers')
     const reject = await svc.request('save', { profile: { ...p, name: 'changed' } }, {})
     assert.equal(reject.code, 'TX_BUSY')
     assert.deepEqual(await rows(reports), [['warehouse', 'reports', 73]])
     await call('transaction', { id: reports, action: 'rollback' })
+    assert.deepEqual(await runSQL(reports, "SELECT to_regclass('reports.pending_schema_change')"), [[null]])
+    console.log('PASS column searches preserve pending writes and never expose uncommitted DDL')
     await call('pgBrowse', { id, database: 'archived', auto: true })
     const changed = await svc.request('pgBrowse', { id, database: 'archived', host: 'remote.test' }, {})
     assert.equal(changed.ok, false)
@@ -307,6 +334,14 @@ async function verifyPostgres({ port, password, sql }) {
     assert.equal(revoked.ok, false)
     assert.match(revoked.error, /无权连接/)
     sql('GRANT CONNECT ON DATABASE archived TO PUBLIC;')
+    const brief = await find('archived', 'summary')
+    assert.equal(brief.items[0].name, 'summary')
+    assert.equal(Object.hasOwn(brief, 'directory'), false)
+    sql('REVOKE CONNECT ON DATABASE archived FROM PUBLIC;')
+    await assert.rejects(find('archived', 'summary'), /无权连接/)
+    sql('GRANT CONNECT ON DATABASE archived TO PUBLIC;')
+    assert.equal((await find('archived', 'summary')).items.length, 1)
+    console.log('PASS metadata-only searches recheck CONNECT and recover on renewed permissions')
     console.log('PASS revoked CONNECT on an idle metadata session blocks activation')
     await end('accounts')
     const dead = await svc.request('pgBrowse', { id, database: 'accounts', schema: 'public' }, page)

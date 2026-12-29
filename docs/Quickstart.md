@@ -34,7 +34,13 @@ If the server allows access to a database but restricts enumeration, click the d
 
 Try typing `FROM reports.` in a PostgreSQL query or `FROM sales.` in a MySQL query. Choose **Load tables and views** for an unopened branch. This retrieves metadata only when selected. It preserves your active query and transaction. Choose a suggested name to insert it with dialect-specific quoting.
 
-Use **Database → Search database objects** (Ctrl+Shift+O or ⌘+Shift+O) to find tables, views and columns across visible databases, including collapsed branches. Select a result to inspect its definition. Errors are reported per database. Narrow the scope if you reach 300 items. Use data search to find values.
+## Finding a table, view or column
+
+Use **Database → Search database objects** (Ctrl+Shift+O or ⌘+Shift+O) to search visible databases, including collapsed branches. For a narrower search, right-click a database or schema and choose **Search this database…** or **Search this schema…**. From the editor, **Current schema** follows the active SQL tab. Searching leaves the tab and its transaction in place.
+
+In Sail Demo, choose **Column**, enter `customer_id` and set **Table or view** to `orders`. **Exact match** applies to both names. To find a stored value, use data search.
+
+The current database comes first if visible. Within each database, whole names rank above prefixes, then other matches. Use Page Down and Page Up to browse 100 results at a time. Press an arrow key to select a result and Enter to inspect its definition. Results can change between pages if permissions or objects change. Expand any errors to see which databases could not be searched. You can stop and immediately start another search.
 
 The tree shows 100 databases per page, keeping the entry and active databases visible when they fall on a later page. Hidden databases remain hidden. With a table focused in the tree, use F5 to refresh the branch, F12 to inspect columns or Alt+F7 to find references.
 
@@ -74,8 +80,8 @@ Hover over a chart or use the arrow keys to inspect samples. Select a legend ent
 
 ## Platforms
 
-Save your work, finish transactions and exit DBSail before upgrading. On 64-bit Windows, double-click `DBSail-0.7.4-windows-x64-setup.exe` and choose your language, folder and desktop shortcut. Updates reuse the registered folder. For the first upgrade from a 0.6.0 portable build, choose the folder containing `DBSail.exe` and `resources`. Removing DBSail in Windows Settings preserves the default workspace.
+Save your work, finish transactions and exit DBSail before upgrading. To install a package built on 64-bit Windows, double-click `DBSail-0.7.5-windows-x64-setup.exe` and choose your language, folder and desktop shortcut. Updates reuse the registered folder. For the first upgrade from a 0.6.0 portable build, choose the folder containing `DBSail.exe` and `resources`. Removing DBSail in Windows Settings preserves the default workspace.
 
-For macOS 13 or newer, choose the `arm64.pkg` installer for Apple silicon or `x64.pkg` for Intel. The target is `/Applications/DBSail.app`. These builds lack publisher certificates and Apple notarization. The Mac packages have only been verified statically. See [macOS.md](macOS.md) for verification and local build instructions.
+For macOS 13 or newer, choose the `arm64.pkg` installer for Apple silicon or `x64.pkg` for Intel. The target is `/Applications/DBSail.app`. These builds lack publisher certificates and Apple notarization. See [macOS.md](macOS.md) for verification and local build instructions.
 
 For the standalone Web package, start `node web.cjs` inside `DBSail-Web` with Node.js 24.15 or a compatible newer version. To use DuckDB on platforms other than Windows x64, first run `npm ci --include=optional --ignore-scripts` in the extracted Web directory. Use the link printed in your terminal. Do not share the access key.

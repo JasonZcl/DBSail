@@ -168,6 +168,13 @@ export class Session {
     // Do not run catalog SQL inside a user transaction or a stream.
     if (this.tx || this.reader) return null
     if (open) await this.db.open(true)
+    // Search needs no schema counts or database list. On a reused PostgreSQL
+    // connection recheck CONNECT, and keep the directory check for MySQL reads
+    // on behalf of a different database below.
+    if (args.matchesOnly && args.search && database === args.database) {
+      if (!open && this.db instanceof PgDriver) await this.db.checkDatabaseAccess()
+      return { matches: await findObjects(this.db, database, args.search) }
+    }
     const directory = await this.db.directory()
     if (this.db instanceof MyDriver && args.database !== database) {
       // SHOW DATABASES can be disabled even when the user may connect to a

@@ -255,25 +255,25 @@ export async function createMacArchive(stage, arch, prepared, destination) {
   for (const file of guides) await cp(join('docs', file), join(resources, file))
   const engine = join(contents, framework)
   await sealFramework(engine, integrity)
+  // Intel Electron ships some unsigned libraries and tools. Sign these before
+  // the containing frameworks. Native codesign --deep skips some nested dylibs.
+  if (arch === 'x64')
+    for (const binary of runtimeFiles.executables) {
+      if (
+        !binary.startsWith(join(contents, 'Frameworks') + sep) ||
+        binary === engine ||
+        binary.includes('.app' + sep + 'Contents' + sep + 'MacOS' + sep)
+      )
+        continue
+      if (basename(dirname(binary)) === 'A') {
+        const file = join(dirname(binary), 'Resources', 'Info.plist')
+        await signBinary(binary, plist.parse(await readFile(file, 'utf8')).CFBundleIdentifier, file)
+      } else await signBinary(binary, bundleId + '.' + basename(binary))
+    }
   if (mac) {
     await run('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', '--timestamp=none', app])
     await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
   } else {
-    // The stock Intel runtime includes some unsigned helper tools. Give
-    // every shipped executable a local signature just like the arm64 build.
-    if (arch === 'x64')
-      for (const binary of runtimeFiles.executables) {
-        if (
-          !binary.startsWith(join(contents, 'Frameworks') + sep) ||
-          binary === engine ||
-          binary.includes('.app' + sep + 'Contents' + sep + 'MacOS' + sep)
-        )
-          continue
-        if (basename(dirname(binary)) === 'A') {
-          const file = join(dirname(binary), 'Resources', 'Info.plist')
-          await signBinary(binary, plist.parse(await readFile(file, 'utf8')).CFBundleIdentifier, file)
-        } else await signBinary(binary, bundleId + '.' + basename(binary))
-      }
     const metadata = join(dirname(engine), 'Resources', 'Info.plist')
     await signBinary(engine, plist.parse(await readFile(metadata, 'utf8')).CFBundleIdentifier, metadata)
     await signBinary(main.binary, main.identifier, main.file)

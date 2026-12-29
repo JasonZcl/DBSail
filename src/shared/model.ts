@@ -1,3 +1,4 @@
+import manifest from '../../package.json' with { type: 'json' }
 import { tr } from './i18n'
 import type { MetricList, MetricQuery, MetricResult } from './metrics'
 import type { GraphCatalog, GraphResult, SearchPage, SearchSelection, SearchSchema } from './explore'
@@ -258,6 +259,8 @@ export interface ObjectQuery {
   kind: ObjectKind | 'all'
   exact: boolean
   limit: number
+  offset?: number
+  owner?: string
   schemas?: string[]
 }
 export interface ObjectHit {
@@ -471,6 +474,7 @@ export interface Requests {
     { version: string; databases: string[]; schemas: string[]; schemaStats?: SchemaSummary[] },
   ]
   remove: [Id, void]
+  searchObjects: [Id & { database: string; search: ObjectQuery }, ObjectMatches]
   pgBrowse: [
     Id & { database: string; schema?: string; auto?: boolean; search?: ObjectQuery },
     { directory: DatabaseDirectory; catalog?: Catalog; matches?: ObjectMatches },
@@ -572,7 +576,7 @@ export const MAX_QUERY = 50000
 export const MAX_BYTES = 24 * 1024 * 1024
 export const MAX_SQL = 1_000_000
 export const DEMO_ID = 'sail-demo'
-export const VERSION = '0.6.0'
+export const VERSION = manifest.version
 // A cross-connection transfer uses one read cursor and bounded batches.
 export interface SavedFile {
   notice?: string
