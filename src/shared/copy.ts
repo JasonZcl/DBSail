@@ -1,7 +1,7 @@
 import { tr } from './i18n'
 import { createSql, newColumn, allowedType } from './design'
 import { isOceanBase, isPg, type Cell, type Column, type CopyColumn, type Engine } from './model'
-import { isBinary, isMysql } from './sql'
+import { type SqlScope, isBinary, isMysql } from './sql'
 
 // Only emit the target engine's known types. Unknown source types and time
 // zones are carried as text instead of interpolating DB metadata into DDL.
@@ -116,7 +116,7 @@ export function fileColumns(e: Engine, names: string[], rows: Cell[][]): CopyCol
   })
 }
 
-export function copySql(e: Engine, name: string, columns: CopyColumn[], schema?: string) {
+export function copySql(e: Engine, name: string, columns: CopyColumn[], schema?: SqlScope) {
   if (!columns.length || columns.length > 1000) throw new Error(tr('请至少选择一列，且不超过 1,000 列'))
   for (const n of [name, ...columns.map((c) => c.name)]) {
     if (n.trim() !== n) throw new Error(tr('请去除名称首尾的空白'))

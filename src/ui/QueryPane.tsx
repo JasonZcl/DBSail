@@ -1,3 +1,4 @@
+import { sourceId, targetLabel, targetPath } from '../shared/connectionScope'
 import { tr, shortcut, rowCount } from '../shared/i18n'
 import { ResultMenu, ResultPanel } from './ResultTools'
 import { PlanPane } from './PlanPane'
@@ -19,6 +20,7 @@ import {
   History,
   KeyRound,
   ListTree,
+  LoaderCircle,
   LockKeyhole,
   Maximize2,
   Minimize2,
@@ -58,10 +60,22 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
   const profiles = useApp((s) => s.profiles),
     cats = useApp((s) => s.catalogs)
   const connected = !!cats[p.id]
+  const root = profileBy(sourceId(p.id)) ?? p
+  const browsable = useApp((s) => !!s.sourceTrees[root.id])
+  const switching = tab?.switchingTo && profileBy(tab.switchingTo)
+  if (switching) {
+    const label = tr('正在切换到 {0}', targetLabel(switching))
+    return (
+      <div className="source-picker muted" role="status" aria-busy="true" title={label}>
+        <LoaderCircle className="spin" size={14} />
+        <span className="truncate">{label}</span>
+      </div>
+    )
+  }
   const btn = (
     <>
       <EngineIcon engine={p.engine} size={16} />
-      <span className="truncate">{p.name}</span>
+      <span className="truncate">{root.name}</span>
       <i className={cx('dot', connected && 'online')} />
     </>
   )
@@ -78,9 +92,10 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
     environments[p.env] +
     ' / ' +
     (scope || '') +
+    (hasSchemas(p.engine) ? ' / ' + p.schema : '') +
     (connected ? '' : tr(' · 未连接'))
   return (
-    <div className="source-picker">
+    <div className={canSwitchDatabase(p.engine) ? 'source-picker postgres-source' : 'source-picker'}>
       {tab ? (
         <MenuButton
           title={tr('选择连接 · ') + title}
@@ -90,10 +105,13 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
               .filter((x) => !isNonSql(x.engine))
               .map((x) => ({
                 text: x.name,
-                checked: x.id === p.id,
+                checked: x.id === root.id,
                 icon: Database,
                 key: engineNames[x.engine],
-                run: () => switchSource(tab, x.id),
+                run: () =>
+                  x.id === root.id && browsable
+                    ? set({ modal: { kind: 'sibling', profile: p.id, tab: tab.id } })
+                    : switchSource(tab, x.id),
               })),
             null,
             { text: tr('新建连接…'), icon: Plug, run: () => set({ modal: { kind: 'connection' } }) },
@@ -108,15 +126,19 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
       )}
       {p.env === 'prod' && <b className="prod-tag">{tr('生产')}</b>}
       {p.readOnly && <LockKeyhole size={14} />}
-      {connected && canSwitchDatabase(p.engine) && (
+      {(connected || browsable) && canSwitchDatabase(p.engine) && (
         <button
           className="source-schema"
           title={
-            (p.engine === 'oracle' ? tr('打开其他架构 · ') : tr('打开其他数据库 · ')) +
+            (hasSchemas(p.engine) && p.engine !== 'oracle'
+              ? tr('选择数据库或架构') + ' · '
+              : p.engine === 'oracle'
+                ? tr('打开其他架构 · ')
+                : tr('打开其他数据库 · ')) +
             p.database +
             (hasSchemas(p.engine) ? ' / ' + p.schema : '')
           }
-          onClick={() => set({ modal: { kind: 'sibling', profile: p.id } })}
+          onClick={() => set({ modal: { kind: 'sibling', profile: p.id, tab: tab?.id } })}
         >
           <span>/</span>
           <span className="truncate">
@@ -126,19 +148,24 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
           <ChevronDown size={12} />
         </button>
       )}
+      {!connected && !browsable && canSwitchDatabase(p.engine) && (
+        <span className="source-schema truncate" title={title}>
+          {targetPath(p)}
+        </span>
+      )}
       {connected && !canSwitchDatabase(p.engine) && !isFileEngine(p.engine) && (
         <span className="source-schema truncate" title={scope}>
           <span>/</span>
           {scope}
         </span>
       )}
-      {connected && isFileEngine(p.engine) && (
+      {connected && isFileEngine(p.engine) && !canSwitchDatabase(p.engine) && (
         <span className="source-schema truncate" title={cats[p.id]?.schema}>
           <span>/</span>
           {cats[p.id]?.schema}
         </span>
       )}
-      {!connected && (
+      {!connected && !browsable && (
         <Button tone="soft" small onClick={() => connect(p.id)}>
           {tr('连接')}
         </Button>
@@ -200,7 +227,7 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
         <Button
           icon={Play}
           tone="primary"
-          disabled={!!job}
+          disabled={!!job || !!tab.switchingTo}
           title={tr('执行当前语句或选中片段  Ctrl+Enter')}
           onClick={() => runQuery()}
         >
@@ -208,7 +235,7 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
         </Button>
         <Button
           tone="primary"
-          disabled={!!job}
+          disabled={!!job || !!tab.switchingTo}
           icon={ChevronDown}
           size={13}
           title={tr('执行选项')}
@@ -250,7 +277,7 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
         tone="ghost"
         aria-label={tr('解释')}
         title={tr('查看执行计划  Ctrl+Alt+E')}
-        disabled={!!job}
+        disabled={!!job || !!tab.switchingTo}
         onClick={() => runQuery('explain')}
       >
         <span>{tr('解释')}</span>
@@ -265,11 +292,16 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
       >
         <span>{tr('格式化')}</span>
       </Button>
-      <IconButton icon={Save} title={tr('保存到脚本库  Ctrl+S')} onClick={() => saveScript(tab)} />
+      <IconButton
+        icon={Save}
+        title={tr('保存到脚本库  Ctrl+S')}
+        disabled={!!tab.switchingTo}
+        onClick={() => saveScript(tab)}
+      />
       <span className="sep" />
       <SourcePicker p={p} tab={tab} />
       <span className="grow" />
-      <TxButtons p={p} />
+      {!tab.switchingTo && <TxButtons p={p} />}
       <IconButton
         icon={mode === 'editor' ? Minimize2 : Maximize2}
         title={mode === 'editor' ? tr('恢复分栏') : tr('最大化编辑区')}
@@ -281,7 +313,7 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
         title={tr('更多编辑器操作')}
         align="right"
         items={[
-          { text: tr('运行所有语句'), icon: Play, run: () => runQuery('all') },
+          { text: tr('运行所有语句'), icon: Play, disabled: !!tab.switchingTo, run: () => runQuery('all') },
           {
             text: tr('查找与替换'),
             icon: Search,
@@ -591,7 +623,14 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
           grid={data}
           profile={tab.profile}
           name={source?.name || 'query_result'}
-          schema={source?.schema}
+          schema={
+            source?.schema ??
+            (p.engine === 'postgres' &&
+            source &&
+            data.fields.some((field) => field.origin?.table === source.name)
+              ? p.schema
+              : undefined)
+          }
         />
       )}
       {running && <div className="loading-line" />}
@@ -600,6 +639,7 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
 }
 export function QueryPane({ tab }: { tab: ScriptTab }) {
   const p = profileBy(tab.profile)!
+  const defaultSchema = useApp((s) => s.catalogs[tab.profile]?.defaultSchema)
   const mode = useApp((s) => s.mode),
     split = useApp((s) => s.prefs.split)
   const area = useRef<HTMLDivElement>(null)
@@ -608,6 +648,15 @@ export function QueryPane({ tab }: { tab: ScriptTab }) {
   return (
     <div className="query-pane">
       {mode !== 'result' && <Toolbar tab={tab} p={p} />}
+      {mode !== 'result' && p.engine === 'sqlserver' && defaultSchema && p.schema !== defaultSchema && (
+        <div className="schema-notice">
+          {tr(
+            '账号默认架构为「{0}」。手写 SQL 请使用「{1}」限定当前架构。',
+            defaultSchema,
+            '[' + p.schema.replaceAll(']', ']]') + '].[…]',
+          )}
+        </div>
+      )}
       <div className={'split-area ' + mode} ref={area}>
         <div
           className="editor-wrap"

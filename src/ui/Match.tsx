@@ -1,3 +1,4 @@
+import { targetProfiles } from './catalogTree'
 import { tr } from '../shared/i18n'
 import { useMemo, useState } from 'react'
 import {
@@ -15,7 +16,7 @@ import { isNonSql, type Cell, type MatchSummary, type RowDelta, isPg, MAX_SQL } 
 import { asChange, matchPlan } from '../shared/match'
 import { changeSql } from '../shared/sql'
 import { call, message } from './api'
-import { ask, dismiss, get, profileBy, tableBy, toast, useApp } from './state'
+import { ask, dismiss, profileBy, tableBy, toast, useApp } from './state'
 import { Button, Empty, Modal, IconButton, cx } from './primitives'
 import { connect, invalidatePages, job } from './workbench'
 import { PickTable } from './DataTools'
@@ -51,7 +52,7 @@ export default function Match({ profile, initial }: { profile: string; initial?:
     jobs = useApp((s) => s.jobs)
   const [source, from] = useState(profile)
   const [target, to] = useState(
-    () => get().profiles.find((p) => !isNonSql(p.engine) && p.id !== profile && catalogs[p.id])?.id ?? '',
+    () => targetProfiles().find((p) => !isNonSql(p.engine) && p.id !== profile && catalogs[p.id])?.id ?? '',
   )
   const [table, origin] = useState(initial ?? '')
   const [destination, dest] = useState(() =>

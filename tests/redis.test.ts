@@ -89,7 +89,10 @@ test('Redis worker follows empty SCAN pages, preserves binary keys and never tre
         seen.push(cmd)
         if (cmd === 'PING') socket.write('+PONG\r\n')
         else if (cmd === 'HELLO') socket.write('*2\r\n$7\r\nversion\r\n$5\r\n7.2.0\r\n')
-        else if (cmd === 'DBSIZE') socket.write('-NOPERM not permitted\r\n')
+        else if (cmd === 'INFO') {
+          assert.deepEqual(args.map(String), ['keyspace'])
+          socket.write('-NOPERM not permitted\r\n')
+        } else if (cmd === 'DBSIZE') socket.write('-NOPERM not permitted\r\n')
         else if (cmd === 'SCAN') {
           if (String(args[1]) === 'MATCH') assert.equal(String(args[2]), pattern)
           if (String(args[0]) === '0') socket.write('*2\r\n$2\r\n17\r\n*0\r\n')
@@ -121,6 +124,7 @@ test('Redis worker follows empty SCAN pages, preserves binary keys and never tre
   const { id } = await run('save', { profile })
   const result = await run('connect', { id })
   assert.equal(result.version, 'Redis 7.2.0')
+  assert.deepEqual(result.directory?.databases, ['0'])
   const page = await run('redisScan', { id, pattern, cursor: '0' })
   assert.equal(page.next, undefined)
   assert.equal(page.total, undefined)

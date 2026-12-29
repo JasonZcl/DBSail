@@ -1,6 +1,7 @@
 import { tr } from './i18n'
 import type { Column, Engine, Operator, Table } from './model'
 import {
+  scopeOf,
   lobCompare,
   checkVectorFilter,
   isVector,
@@ -111,7 +112,7 @@ export function queryText(e: Engine, tables: Table[], spec: SelectSpec) {
     return alias(f.at) + '.' + q(c.name)
   }
   const from = (i: number) =>
-    tableName(e, selected[i].name, selected[i].schema) + (e === 'oracle' ? ' ' : ' AS ') + alias(i)
+    tableName(e, selected[i].name, scopeOf(selected[i])) + (e === 'oracle' ? ' ' : ' AS ') + alias(i)
   const expr = spec.selection.map((item) => {
     if (item.at === -1 && item.fn === 'COUNT') return 'COUNT(*) AS ' + q('row_count')
     const key = ref(item)

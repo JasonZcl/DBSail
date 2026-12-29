@@ -309,6 +309,148 @@
   background: var(--purple-bg);
   color: var(--purple);
 }
+
+.pg-count {
+  flex: none;
+  white-space: nowrap;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.pg-count:hover,
+.pg-count:focus-visible {
+  background: var(--accentbg);
+}
+.connection-node:has(.pg-count):hover .env {
+  display: none;
+}
+.pg-tree {
+  --pg-step: 16px;
+  padding-bottom: 2px;
+}
+.pg-db-node,
+.pg-schema-node {
+  position: relative;
+}
+.pg-node {
+  gap: 4px;
+  padding-left: var(--pg-step);
+  padding-right: 7px;
+}
+.pg-node.pg-schema {
+  padding-left: calc(var(--pg-step) * 2);
+}
+.pg-expand {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  justify-content: flex-start;
+  font-size: 12.75px;
+  gap: 6px;
+  border-radius: 4px;
+}
+.pg-node.pg-active {
+  color: var(--accent-strong);
+  font-weight: 550;
+}
+.pg-node.pg-schema.pg-active {
+  background: var(--accentbg);
+}
+.pg-node.pg-active:hover {
+  background: var(--hover);
+}
+.pg-database .pg-expand > svg {
+  color: #568ac4;
+}
+.pg-schema .pg-expand > svg {
+  color: var(--purple);
+}
+.pg-expand small {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+.pg-schema-node > .pg-node {
+  scroll-margin-block: 60px 100px;
+}
+.pg-schema-node::before,
+.pg-objects::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  width: 1px;
+  left: calc(var(--pg-step) + 4px);
+  background: var(--line);
+  pointer-events: none;
+}
+.pg-objects {
+  position: relative;
+}
+.pg-objects::before {
+  left: calc(var(--pg-step) * 2 + 4px);
+}
+.pg-objects .group-name {
+  padding-left: calc(var(--pg-step) * 3);
+}
+.pg-objects .tree-object {
+  padding-left: calc(var(--pg-step) * 4);
+}
+.pg-objects .tree-field {
+  padding-left: calc(var(--pg-step) * 5 + 12px);
+}
+.pg-objects .small-empty {
+  margin-left: calc(var(--pg-step) * 4 + 19px);
+}
+.pg-objects .load-more {
+  padding-left: calc(var(--pg-step) * 4 + 12px);
+}
+.pg-empty,
+.pg-retry {
+  margin: 5px 7px 6px 39px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.empty-object-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  width: 100%;
+}
+.pg-empty .link {
+  gap: 2px;
+  font-size: 12px;
+}
+.pg-objects .pg-empty,
+.pg-objects .pg-retry {
+  margin-left: 52px;
+}
+.pg-retry {
+  justify-content: flex-start;
+  color: var(--red);
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.pg-retry:hover {
+  text-decoration: underline;
+}
+@container (max-width: 238px) {
+  .pg-tree {
+    --pg-step: 13px;
+  }
+}
 .group-name {
   padding-left: 21px;
   padding-right: 10px;
@@ -344,6 +486,11 @@
 }
 .table-icon {
   color: #5b84b3;
+}
+.materialized-kind {
+  color: var(--purple);
+  font-size: 11px;
+  margin-inline: 4px;
 }
 .view-icon {
   color: var(--purple);
@@ -1614,4 +1761,76 @@ button.source-schema:hover {
   .window-buttons button {
     width: 39px;
   }
+}
+
+/* Only repeated tab names need a second line to identify the target. */
+.tab-caption {
+  display: grid;
+  min-width: 0;
+  line-height: 16px;
+}
+.tab-caption small {
+  font-weight: 400;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 13px;
+}
+.tab.active .tab-caption small {
+  color: var(--accent);
+}
+.postgres-source .source-schema {
+  max-width: clamp(165px, 25cqi, 310px);
+}
+@container (max-width: 730px) {
+  .postgres-source > .btn {
+    max-width: 138px;
+    gap: 4px;
+    padding-inline: 4px;
+  }
+  .postgres-source .source-schema {
+    max-width: 166px;
+  }
+}
+
+.flat-db .pg-objects::before {
+  left: calc(var(--pg-step) + 4px);
+}
+.flat-db .group-name {
+  padding-left: calc(var(--pg-step) * 2);
+}
+.flat-db .tree-object {
+  padding-left: calc(var(--pg-step) * 3);
+}
+.flat-db .tree-field {
+  padding-left: calc(var(--pg-step) * 4 + 12px);
+}
+.flat-db .pg-objects .small-empty {
+  margin-left: calc(var(--pg-step) * 3 + 19px);
+}
+.flat-db .pg-objects .load-more {
+  padding-left: calc(var(--pg-step) * 3 + 12px);
+}
+.flat-db .pg-node {
+  scroll-margin-block: 60px 100px;
+}
+
+.schema-notice {
+  padding: 6px 14px;
+  background: var(--accentbg);
+  color: var(--accent);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.directory-note {
+  display: block;
+  max-width: calc(100% - 38px);
+  margin: 4px 6px 4px 32px;
+  white-space: normal;
+  font-size: 11.5px;
+  line-height: 1.45;
+  text-align: left;
+  color: var(--muted);
+}
+button.directory-note.link {
+  color: var(--accent);
 }

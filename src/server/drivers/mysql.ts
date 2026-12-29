@@ -1,7 +1,7 @@
 import { tr } from '../../shared/i18n'
 import mysql, { type Connection, type ConnectionOptions, type FieldPacket } from 'mysql2'
 import { engineNames, isOceanBase, type Cell, type Table } from '../../shared/model'
-import { isVector } from '../../shared/sql'
+import { isVector, tableName } from '../../shared/sql'
 import { Driver, EMPTY, col, collector, obj } from './base'
 
 const typeNames: Record<number, string> = {
@@ -36,6 +36,9 @@ const typeNames: Record<number, string> = {
 export class MyDriver extends Driver {
   private db!: Connection
   private broken = false
+  get disconnected() {
+    return this.broken
+  }
   private connectionId = ''
   private vectorColumns = new Map<string, string>()
   private async options(test = false): Promise<ConnectionOptions> {
@@ -63,9 +66,12 @@ export class MyDriver extends Driver {
   }
   async open(testOnly = false) {
     this.db = mysql.createConnection(await this.options(testOnly && !this.profile.database))
-    this.db.on('error', () => {
-      this.broken = true
-    })
+    const session = this.db
+    const lost = () => {
+      if (this.db === session) this.broken = true
+    }
+    session.on('error', lost)
+    session.on('end', lost)
     await this.db.promise().connect()
     // Distributed servers can report a different connection ID from the
     // 32-bit handshake field. Use the SQL session ID for cancellation.
@@ -143,7 +149,10 @@ export class MyDriver extends Driver {
           reject(e)
         }
       })
-      command.once('error', reject)
+      command.once('error', (error: Error & { fatal?: boolean }) => {
+        if (error.fatal) this.broken = true
+        reject(error)
+      })
       command.once('end', () => resolve())
     })
     if (this.profile.engine === 'tidb' && grid.warningCount && params.length) {
@@ -155,9 +164,18 @@ export class MyDriver extends Driver {
     }
     return grid
   }
-  async probe() {
+  async directory() {
+    try {
+      const databases = (await this.rows('SHOW DATABASES')).map((row) => String(row[0]))
+      return { databases, schemaStats: [] }
+    } catch (error) {
+      if (!this.profile.database || ![1044, 1142, 1227].includes((error as { errno?: number }).errno ?? 0))
+        throw error
+      return { databases: [this.profile.database], schemaStats: [], limited: true }
+    }
+  }
+  private async versionLabel() {
     const version = String(await this.scalar('SELECT VERSION()'))
-    const databases = (await this.rows('SHOW DATABASES')).map((r) => String(r[0]))
     const engine = this.profile.engine
     const label = isOceanBase(engine)
       ? engineNames[engine] + ' ' + version.replace(/^.*-OceanBase(?:_CE| seekdb)?-v/i, '')
@@ -166,10 +184,43 @@ export class MyDriver extends Driver {
         : /mariadb|tidb|oceanbase/i.test(version)
           ? version
           : 'MySQL ' + version
-    return { version: label, databases, schemas: [] }
+    return label
   }
-  async catalog() {
-    const database = String(await this.scalar('SELECT DATABASE()'))
+  async probe() {
+    return { version: await this.versionLabel(), databases: (await this.directory()).databases, schemas: [] }
+  }
+  private async currentDatabase() {
+    const current = String(await this.scalar('SELECT DATABASE()'))
+    if (
+      current !== this.profile.database &&
+      !(
+        current.toLowerCase() === this.profile.database.toLowerCase() &&
+        Number(await this.scalar('SELECT @@lower_case_table_names'))
+      )
+    )
+      throw new Error(tr('当前会话的数据库已改变，请断开并重新连接，再核对查询目标。'))
+    return this.profile.database
+  }
+
+  // In MySQL and MariaDB even db.table can resolve to a session-local
+  // temporary table. Check the resolved object, not information_schema.
+  async checkTable(t: Table) {
+    const name = tableName(this.profile.engine, t.name, this.profile.database)
+    let ddl: string
+    try {
+      ddl = String((await this.rows('SHOW CREATE TABLE ' + name))[0]?.[1] ?? '')
+    } catch (e) {
+      // A real view may be readable without SHOW VIEW. Session temporary
+      // tables do not require SHOW VIEW, including when hiding a view.
+      if (t.kind === 'view' && (e as { errno?: number }).errno === 1142) return
+      throw e
+    }
+    if (!ddl || /^CREATE\s+(?:LOCAL\s+)?TEMPORARY\s+TABLE\b/i.test(ddl))
+      throw new Error(tr('同名临时表遮挡了 {0}，已停止操作。请先处理临时表，或结束事务并重新连接。', name))
+  }
+
+  async catalog(database = this.profile.database) {
+    await this.currentDatabase()
     const defs = new Map<string, Table>()
     const tables = await this.rows(
       `SELECT t.TABLE_NAME,t.TABLE_TYPE,t.TABLE_COMMENT,e.TRANSACTIONS
@@ -179,6 +230,7 @@ export class MyDriver extends Driver {
     )
     for (const [name, kind, comment, transactions] of tables) {
       const table = obj(String(name), String(kind).includes('VIEW') ? 'view' : 'table', String(comment || ''))
+      table.schema = database
       table.transactional = transactions === 'YES'
       defs.set(table.name, table)
     }
@@ -187,9 +239,10 @@ export class MyDriver extends Driver {
       FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? ORDER BY TABLE_NAME,ORDINAL_POSITION`,
       [database],
     )
-    this.vectorColumns.clear()
+    const active = database === this.profile.database
+    if (active) this.vectorColumns.clear()
     for (const [name, n, type, nullable, d, pk, extra, comment] of columns) {
-      if (isVector(this.profile.engine, String(type)))
+      if (active && isVector(this.profile.engine, String(type)))
         this.vectorColumns.set(String(name) + '\0' + String(n), String(type))
       defs.get(String(name))?.columns.push(
         col(String(n), String(type), {
@@ -202,6 +255,9 @@ export class MyDriver extends Driver {
         }),
       )
     }
+    // An invalid view can still be listed in TABLES while COLUMNS has
+    // no rows. Avoid presenting it as a usable view with zero fields.
+    for (const t of defs.values()) if (t.kind === 'view' && !t.columns.length) t.columnError = true
     const refs = await this.rows(
       `SELECT TABLE_NAME,COLUMN_NAME,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME,CONSTRAINT_NAME
       FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=? AND REFERENCED_TABLE_SCHEMA=TABLE_SCHEMA AND REFERENCED_TABLE_NAME IS NOT NULL
@@ -227,9 +283,17 @@ export class MyDriver extends Driver {
       }
       index.columns.push(String(c ?? tr('(表达式)')))
     }
-    return { version: (await this.probe()).version, database, schema: database, tables: [...defs.values()] }
+    return { version: await this.versionLabel(), database, schema: database, tables: [...defs.values()] }
   }
   async ddl(t: Table) {
-    return String((await this.rows('SHOW CREATE TABLE ' + this.q(t.name)))[0][1]) + ';'
+    return (
+      String(
+        (
+          await this.rows(
+            'SHOW CREATE TABLE ' + tableName(this.profile.engine, t.name, this.profile.database),
+          )
+        )[0][1],
+      ) + ';'
+    )
   }
 }

@@ -1,3 +1,5 @@
+import { canSwitchDatabase } from '../shared/model'
+import { storedTarget, targetLabel } from '../shared/connectionScope'
 import { tr } from '../shared/i18n'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -44,6 +46,33 @@ export class Store {
   }
   put(entries: Saved[]) {
     write(join(this.root, 'connections.json'), entries)
+  }
+  // Older releases represented the default database by the bare source id.
+  // Anchor only those references before changing the default. Explicit targets
+  // stay untouched, and neither shared SQL nor the script timestamps change.
+  pinSourceReferences(previous: Profile, next: Profile) {
+    if (
+      !canSwitchDatabase(previous.engine) ||
+      next.engine !== previous.engine ||
+      previous.id !== next.id ||
+      (previous.database === next.database && previous.schema === next.schema)
+    )
+      return
+    const pinned = storedTarget(previous)
+    const scripts = this.scripts(false)
+    const history = this.history()
+    if (scripts.some((s) => s.profileId === previous.id))
+      write(
+        this.path(false),
+        scripts.map((s) => (s.profileId === previous.id ? { ...s, profileId: pinned } : s)),
+      )
+    if (history.some((h) => h.profile === previous.id))
+      write(
+        join(this.root, 'history.json'),
+        history.map((h) =>
+          h.profile === previous.id ? { ...h, profile: pinned, name: targetLabel(previous) } : h,
+        ),
+      )
   }
   history() {
     return read<HistoryEntry[]>(join(this.root, 'history.json'), [])

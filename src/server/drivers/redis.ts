@@ -48,6 +48,9 @@ export class RedisDriver extends InspectorDriver {
   private blob = 0
   private version = 'Redis'
   private showTotal = true
+  get disconnected() {
+    return !!this.client && !this.client.isReady
+  }
   async open() {
     if (this.tunnel) throw new Error(tr('Redis 当前仅支持直连。'))
     const { createClient, RESP_TYPES } = await import('@redis/client')
@@ -90,8 +93,23 @@ export class RedisDriver extends InspectorDriver {
   async close() {
     if (this.client?.isOpen) this.client.destroy()
   }
+  async directory() {
+    // INFO keyspace only reports nonempty logical DBs. Never call CONFIG
+    // or change SELECT on the worker currently reading a key.
+    const databases = new Set([this.profile.database])
+    try {
+      const info = await this.command<Buffer>(['INFO', 'keyspace'])
+      for (const line of String(info).split(/\r?\n/)) {
+        const name = line.match(/^db(\d+):keys=/)?.[1]
+        if (name && databases.size < 2048) databases.add(name)
+      }
+    } catch (error) {
+      if (!denied(error) && !/unknown command.*INFO/i.test(String(error))) throw error
+    }
+    return { databases: [...databases], schemaStats: [], limited: true }
+  }
   async probe() {
-    return { version: this.version, databases: [this.profile.database], schemas: [] }
+    return { version: this.version, databases: (await this.directory()).databases, schemas: [] }
   }
   async catalog() {
     await this.command(['PING'])

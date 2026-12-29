@@ -1,3 +1,5 @@
+import { useTargets } from './catalogTree'
+import { targetLabel } from '../shared/connectionScope'
 import { tr } from '../shared/i18n'
 import { useMemo, useState } from 'react'
 import { ArrowRightLeft, Copy, FileCode2, GitCompareArrows, RefreshCw } from 'lucide-react'
@@ -8,7 +10,7 @@ import { copyText, dismiss, profileBy, useApp } from './state'
 import { connect, openSql, refresh } from './workbench'
 
 export default function Compare({ profile }: { profile: string }) {
-  const profiles = useApp((s) => s.profiles).filter((p) => !isNonSql(p.engine)),
+  const profiles = useTargets().filter((p) => !isNonSql(p.engine)),
     catalogs = useApp((s) => s.catalogs),
     jobs = useApp((s) => s.jobs)
   const [source, from] = useState(profile),
@@ -61,7 +63,7 @@ export default function Compare({ profile }: { profile: string }) {
           <option value="">{tr('选择连接')}</option>
           {profiles.map((p) => (
             <option value={p.id} key={p.id}>
-              {p.name} · {engineNames[p.engine]}
+              {targetLabel(p)} · {engineNames[p.engine]}
               {catalogs[p.id] ? '' : tr(' · 未连接')}
             </option>
           ))}

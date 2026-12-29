@@ -312,3 +312,28 @@ for (const input of [{ profile: blankProfile('sqlite'), password: '' }, ...exter
     }
   })
 }
+
+for (const input of external.filter(({ profile }) => ['mysql', 'mariadb'].includes(profile.engine))) {
+  test(
+    input.profile.engine + ' · expired idle sessions are discarded before explicit reconnect',
+    async (t) => {
+      const { svc, close } = setup()
+      t.after(close)
+      const saved = await svc.request('save', input)
+      assert.ok(saved.ok, saved.error)
+      const { id } = saved.data as Profile
+      const connect = () => svc.request('connect', { id })
+      const execute = (sql: string) => svc.request('execute', { id, sql, maxRows: 1, approved: true })
+      assert.ok((await connect()).ok)
+      const idle = await execute('SET SESSION wait_timeout = 1')
+      assert.ok(idle.ok, idle.error)
+      assert.ifError((idle.data as QueryReply).results[0].error)
+      await wait(2200)
+      const lost = await execute('SELECT 1')
+      assert.equal(lost.code, 'DISCONNECTED')
+      const resumed = await connect()
+      assert.ok(resumed.ok, resumed.error)
+      assert.deepEqual(((await execute('SELECT 42')).data as QueryReply).results[0].rows, [[42]])
+    },
+  )
+}

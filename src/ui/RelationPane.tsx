@@ -1,3 +1,4 @@
+import { objectScope } from '../shared/sql'
 import { tr } from '../shared/i18n'
 import { useEffect, useMemo, useState } from 'react'
 import {
@@ -155,7 +156,7 @@ function Diagram({ tab }: { tab: ERTab }) {
   const generate = () => {
     if (active)
       openSql(
-        relationQuery(profileBy(tab.profile)!.engine, active, profileBy(tab.profile)!.schema),
+        relationQuery(profileBy(tab.profile)!.engine, active, objectScope(profileBy(tab.profile)!, cat)),
         tab.profile,
         active.from + ' · ' + active.to + '.sql',
       )

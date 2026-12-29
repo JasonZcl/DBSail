@@ -1,7 +1,20 @@
+import { objectScope, scopeOf } from '../shared/sql'
 import { metricPrefix } from '../shared/metrics'
 import { tr } from '../shared/i18n'
 import { randomUUID, createHash } from 'node:crypto'
 import { isIP } from 'node:net'
+import {
+  databaseKey,
+  targetId,
+  liveTarget,
+  resolveTarget,
+  sourceId,
+  storedTarget,
+  targetLabel,
+} from '../shared/connectionScope'
+import { DuckChannels } from './duckChannels'
+import type { CatalogRead, CatalogReply } from './viewUsage'
+import { CatalogReaders } from './catalogReaders'
 import { unpackConnections, profileKey } from '../shared/connections'
 import { indexName } from './drivers/searchQuery'
 import { validateMongoProfile } from './mongoProfile'
@@ -11,6 +24,8 @@ import { join, isAbsolute, basename, dirname } from 'node:path'
 import {
   blankProfile,
   engineNames,
+  canSwitchDatabase,
+  isMysql,
   isFileEngine,
   hasSchemas,
   isSearch,
@@ -23,6 +38,7 @@ import {
   type Method,
   type ResponsePacket,
   type Params,
+  supportsViewUsage,
   type QueryReply,
   type HistoryEntry,
   type Catalog,
@@ -60,16 +76,30 @@ export class Service {
   private imports = new ImportJobs(this.bulk)
   private files: FileStore
   private sessions = new Map<string, Bridge>()
+  private browsers = new CatalogReaders()
+  private browsing = new Set<string>()
+  private opening = new Map<string, Promise<unknown>>()
   private transactions = new WebTransactions()
+  private versions = new Map<string, string>()
+  private sourceVersion(id: string) {
+    let current = this.versions.get(id)
+    if (!current) {
+      current = randomUUID()
+      this.versions.set(id, current)
+    }
+    return current
+  }
   private workers = new Set<Bridge>()
   private dumping = new Map<string, { abort: AbortController; done: Promise<unknown> }>()
   private configuring = new Set<string>()
   private assertOpen() {
     if (this.disposed) throw new Error(tr('工作区已经关闭'))
   }
-  private createWorker(engine: Profile['engine'], onClose: () => void) {
+  private readonly ducks: DuckChannels
+  private createWorker(engine: Profile['engine'], onClose: () => void, source?: string) {
     this.assertOpen()
-    const bridge = new Bridge(this.opts.spawn, engine, onClose)
+    const spawn = source && engine === 'duckdb' ? () => this.ducks.open(source) : this.opts.spawn
+    const bridge = new Bridge(spawn, engine, onClose)
     this.workers.add(bridge)
     void bridge.exited.then(() => this.workers.delete(bridge))
     return bridge
@@ -85,6 +115,7 @@ export class Service {
   private restoring = false
   constructor(opts: Options) {
     this.opts = opts
+    this.ducks = new DuckChannels(opts.spawn)
     this.store = new Store(opts.root, opts.shared, opts.user)
     this.files = new FileStore(opts.root, opts.saveFile)
     this.databaseRoot = join(opts.root, 'databases')
@@ -112,9 +143,15 @@ export class Service {
   }
   private saved(id: string): Saved {
     if (id === DEMO_ID) return { profile: this.demo }
-    const record = this.store.profiles.find((x) => x.profile.id === id)
-    if (!record) throw new AppError(tr('找不到这个连接，请刷新连接列表'))
-    return record
+    const root = sourceId(id)
+    const record = this.store.profiles.find((x) => x.profile.id === root)
+    const profile = record && resolveTarget(record.profile, id)
+    if (!record || !profile) throw new AppError(tr('找不到这个连接，请刷新连接列表'))
+    // The default entry has a single live key, including when restored from a draft.
+    // A stale explicit key must not create a second session for that target.
+    if (id !== root && liveTarget(record.profile, id) !== id)
+      throw new AppError(tr('该目标已是默认库和架构，请重新选择查询目标。'), 'DISCONNECTED', id)
+    return { ...record, profile }
   }
   private init(): Info {
     const { mode, user, vault, root } = this.opts
@@ -140,7 +177,7 @@ export class Service {
   private sshCredential(p: Profile, value?: string) {
     if (!p.ssh || p.ssh.auth === 'agent') return
     if (value !== undefined) return value
-    if (p.id && this.sameTunnel(this.saved(p.id).profile, p)) return this.sshSecrets.get(p.id)
+    if (p.id && this.sameTunnel(this.saved(p.id).profile, p)) return this.sshSecrets.get(sourceId(p.id))
   }
   private checkHost(p: Profile) {
     if (isSearch(p.engine) || p.engine === 'neo4j' || p.engine === 'questdb' || p.engine === 'prometheus') {
@@ -346,7 +383,8 @@ export class Service {
       orig.serverKey !== p.serverKey
     )
       return ''
-    if (this.passwords.has(p.id)) return this.passwords.get(p.id)!
+    const owner = sourceId(p.id)
+    if (this.passwords.has(owner)) return this.passwords.get(owner)!
     if (saved.secret && this.opts.vault?.available()) {
       try {
         return await this.opts.vault.decrypt(saved.secret)
@@ -357,7 +395,7 @@ export class Service {
     return ''
   }
   private async sibling(args: Params<'sibling'>) {
-    const current = this.saved(args.id).profile
+    const { profile: current, secret } = this.saved(args.id)
     if (
       isSearch(current.engine) ||
       current.engine === 'questdb' ||
@@ -374,19 +412,20 @@ export class Service {
     if (hasSchemas(current.engine) && !schema) throw new Error(tr('请选择目标架构。'))
     if (args.database === current.database && (!hasSchemas(current.engine) || schema === current.schema))
       throw new Error(tr('所选目标就是当前连接。'))
-    // Derive every endpoint, access, and trust setting from the stored
-    // profile. The client may only select a different database or schema.
-    const profile = { ...current, id: '', name: args.name, database: args.database, schema }
-    const input = {
-      profile,
-      password: await this.password(current),
-      sshSecret: this.sshCredential(current),
-      remember: args.remember,
-    }
-    await this.test(input)
+    // Legacy clients can still ask for a sibling, but the endpoint and
+    // credentials belong to one saved source for every switchable engine.
+    const id = targetId(current, args.database, schema)
+    const target = resolveTarget(this.public(current, secret), id)
+    if (!target) throw new Error(tr('请选择目标数据库'))
+    await this.browseCatalog({
+      id: current.id,
+      database: target.database,
+      schema: target.schema || undefined,
+      auto: true,
+    })
     this.assertOpen()
-    this.get(args.id)
-    return this.save(input)
+    this.get(current.id)
+    return target
   }
   private async save(input: Credentials) {
     if (input.profile.id && this.sessions.get(input.profile.id)?.busy)
@@ -401,12 +440,13 @@ export class Service {
     this.assertOpen()
     const entries = this.store.profiles
     const index = entries.findIndex((x) => x.profile.id === p.id)
-    if (index >= 0) entries[index] = { profile: p, secret }
-    else entries.push({ profile: p, secret })
+    if (index >= 0) {
+      this.store.pinSourceReferences(entries[index].profile, p)
+      entries[index] = { profile: p, secret }
+    } else entries.push({ profile: p, secret })
     this.store.put(entries)
-    const previous = this.sessions.get(p.id)
-    previous?.close()
-    if (previous?.engine === 'duckdb') await previous.exited
+    this.versions.delete(p.id)
+    await this.closeSessions(p.id)
     this.passwords.delete(p.id)
     this.sshSecrets.delete(p.id)
     if (sshSecret !== undefined) this.sshSecrets.set(p.id, sshSecret)
@@ -417,7 +457,11 @@ export class Service {
     if (this.pending.size >= 3) throw new Error(tr('请等待其他连接测试完成'))
     const profile = this.normalize(args, true)
     // A new process cannot acquire a DuckDB file already open for writing.
-    const current = this.sessions.get(profile.id)
+    const current =
+      this.sessions.get(profile.id) ??
+      this.family(profile.id)
+        .map((k) => this.sessions.get(k))
+        .find((b) => b?.engine === 'duckdb')
     if (
       profile.engine === 'duckdb' &&
       current?.engine === 'duckdb' &&
@@ -447,8 +491,132 @@ export class Service {
       if (profile.engine === 'duckdb') await worker.exited
     }
   }
-  private async connect(id: string, password?: string, secret?: string) {
+  private family(id: string) {
+    return [id, ...Array.from(this.sessions.keys()).filter((key) => key !== id && sourceId(key) === id)]
+  }
+  private async closeSessions(id: string) {
+    this.browsers.close(id)
+    const pending: Promise<void>[] = []
+    for (const key of this.family(id)) {
+      const session = this.sessions.get(key)
+      session?.close()
+      if (session?.engine === 'duckdb') pending.push(session.exited)
+    }
+    if (pending.length) await Promise.all(pending)
+  }
+  private sessionWorker(engine: Profile['engine'], owner: string) {
+    const worker: Bridge = this.createWorker(
+      engine,
+      () => {
+        this.browsers.forget(worker)
+        for (const [key, current] of this.sessions) {
+          if (current !== worker) continue
+          this.sessions.delete(key)
+          this.transactions.clear(key)
+        }
+      },
+      owner,
+    )
+    return worker
+  }
+  // Only serialize acquiring a worker for the same database. Expanding
+  // another database must not block a query or a transaction.
+  private async acquireTarget<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.opening.get(key)
+    const task = previous ? previous.then(run, run) : run()
+    this.opening.set(key, task)
+    try {
+      return await task
+    } finally {
+      if (this.opening.get(key) === task) this.opening.delete(key)
+    }
+  }
+  private async browseCatalog(args: CatalogRead) {
+    const { id, database } = args
+    const source = this.saved(id).profile
+    if (!canSwitchDatabase(source.engine) || (args.schema && !hasSchemas(source.engine)))
+      throw new Error(tr('请选择目标数据库'))
+    if (source.engine === 'duckdb') {
+      if (database !== source.database) throw Error(tr('本地文件请使用新建连接。'))
+      this.duckFile(source)
+    }
+    if (source.engine === 'oracle' && database !== source.database)
+      throw new Error(tr('连接其他 Oracle 服务请新建连接。'))
+    if (!isFileEngine(source.engine)) this.checkHost({ ...source, database, schema: args.schema ?? '' })
+    const key = databaseKey(id, database)
+    if (this.browsing.has(key) || this.browsing.size >= 4) throw new Error(tr('请等待其他连接测试完成'))
+    this.browsing.add(key)
+    try {
+      return await this.acquireTarget(key, () => this.readDirectory(key, source, args))
+    } finally {
+      this.browsing.delete(key)
+    }
+  }
+  private async readDirectory(key: string, source: Profile, args: CatalogRead) {
+    this.assertOpen()
+    const { id, database } = args
+    const live = this.family(id).filter((key) => this.sessions.has(key))
+    if (!live.length) throw new AppError(tr('连接已断开，请重新连接'), 'DISCONNECTED')
+    for (const session of live) {
+      const worker = this.sessions.get(session)
+      if (
+        !worker ||
+        worker.busy ||
+        this.bulk.busy(session) ||
+        (!isMysql(source.engine) && this.saved(session).profile.database !== database)
+      )
+        continue
+      try {
+        const result = await worker.request<CatalogReply | null>('pgBrowse', args)
+        if (result) return result
+      } catch (error) {
+        if (error instanceof AppError && error.code === 'DISCONNECTED')
+          throw new AppError(error.message, error.code, session)
+        throw error
+      }
+    }
+    const profile = { ...source, database, schema: '' }
+    if (!isFileEngine(profile.engine)) this.checkHost(profile)
+    // An idle metadata session may have expired on the server. Only the
+    // catalog read on that unused connection is safe to repeat.
+    let idle = this.browsers.take(key)
+    for (;;) {
+      const worker = idle ?? this.sessionWorker(source.engine, id)
+      try {
+        const config = idle
+          ? undefined
+          : { profile, password: await this.password(source), sshSecret: this.sshCredential(source) }
+        this.assertOpen()
+        const result = await worker.request<CatalogReply>(
+          idle ? 'pgBrowse' : 'openCatalog',
+          args,
+          config,
+          profile.ssh ? 45000 : 30000,
+        )
+        this.assertOpen()
+        if (source.engine === 'duckdb') {
+          worker.close()
+          await worker.exited
+        } else this.browsers.park(key, worker)
+        return result
+      } catch (e) {
+        worker.close()
+        if (!idle || !(e instanceof AppError) || e.code !== 'DISCONNECTED') throw e
+        this.assertOpen()
+        idle = undefined
+      }
+    }
+  }
+  private async connect(id: string, password?: string, secret?: string): Promise<Catalog> {
     const p = this.saved(id).profile
+    if (canSwitchDatabase(p.engine) && !this.sessions.has(id)) {
+      return this.acquireTarget(databaseKey(id, p.database), () => this.openSession(p, password, secret))
+    }
+    return this.openSession(p, password, secret)
+  }
+  private async openSession(p: Profile, password?: string, secret?: string, reuse = true): Promise<Catalog> {
+    this.assertOpen()
+    const id = p.id
     if (!isFileEngine(p.engine)) this.checkHost(p)
     else if (p.engine === 'duckdb') this.duckFile(p)
     const existing = this.sessions.get(id)
@@ -461,26 +629,30 @@ export class Service {
     if (p.ssh?.auth === 'password' && !sshSecret) throw new AppError(tr('请输入 SSH 密码'), 'SSH_PASSWORD')
     const pw = await this.password(p, password)
     if (this.sessions.size >= 16) throw new Error(tr('最多同时打开 16 个连接，请先断开不用的连接'))
-    const bridge: Bridge = this.createWorker(p.engine, () => {
-      if (this.sessions.get(id) === bridge) {
-        this.sessions.delete(id)
-        this.transactions.clear(id)
-      }
-    })
+    const owner = sourceId(id)
+    const reader =
+      reuse && canSwitchDatabase(p.engine) && password === undefined && secret === undefined
+        ? this.browsers.take(databaseKey(id, p.database))
+        : undefined
+    const bridge = reader ?? this.sessionWorker(p.engine, owner)
     this.sessions.set(id, bridge)
     try {
       const data = await bridge.request<Catalog>(
-        'connect',
-        {},
-        { profile: p, password: pw, sshSecret },
+        reader ? 'activateTarget' : 'connect',
+        reader ? { id, name: p.name, database: p.database, schema: p.schema } : {},
+        reader ? undefined : { profile: p, password: pw, sshSecret },
         p.ssh ? 45000 : 30000,
       )
       this.assertOpen()
-      if (sshSecret !== undefined) this.sshSecrets.set(id, sshSecret)
-      if (password !== undefined) this.passwords.set(id, password)
+      if (sshSecret !== undefined) this.sshSecrets.set(owner, sshSecret)
+      if (password !== undefined) this.passwords.set(owner, password)
       return data
     } catch (err) {
       bridge.close()
+      if (reader && err instanceof AppError && err.code === 'DISCONNECTED') {
+        this.assertOpen()
+        return this.openSession(p, password, secret, false)
+      }
       if (p.ssh && (err as Error).message.startsWith('SSH')) {
         if (
           p.ssh.auth !== 'agent' &&
@@ -517,8 +689,8 @@ export class Service {
     if (args.history !== false) {
       const list: HistoryEntry[] = data.results.map((r) => ({
         id: randomUUID(),
-        profile: profile.id,
-        name: profile.name,
+        profile: storedTarget(profile),
+        name: targetLabel(profile),
         time: Date.now(),
         sql: r.sql,
         error: r.error && args.parameters?.length ? tr('参数化语句执行失败') : r.error,
@@ -560,6 +732,10 @@ export class Service {
     const db = this.get(args.id)
     const engine = this.saved(args.id).profile.engine
     if (db.busy) throw new Error(tr('请等待当前操作完成'))
+    const scope =
+      engine === 'duckdb' && args.format === 'sql'
+        ? scopeOf(await db.request<Table>('describe', { table: args.source.table }))
+        : objectScope(this.saved(args.id).profile)
     return this.bulk.run([args.id], 'export', args.expected, (task) =>
       this.files.create(args.name, args.format, task, (path) =>
         writeExport(
@@ -568,7 +744,7 @@ export class Service {
           engine,
           task,
           readBatches(db, task, args.source.table, args.columns, args.source),
-          this.saved(args.id).profile.schema,
+          scope,
         ),
       ),
     )
@@ -578,7 +754,8 @@ export class Service {
       if (this.opts.mode === 'desktop' || this.disposed) throw new Error(tr('当前工作区无法上传文件。'))
       const data = validate('restore', raw) as Params<'restore'>
       if (data.source !== undefined) throw new Error(tr('请上传本地备份文件。'))
-      return { ok: true, data: await this.restore(data, upload) }
+      const saved = await this.restore(data, upload)
+      return { ok: true, data: saved, versions: { [saved.id]: this.sourceVersion(saved.id) } }
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : tr('无法恢复备份') }
     }
@@ -667,7 +844,8 @@ export class Service {
     const profile = this.saved(id).profile
     const stamp = new Date().toISOString().slice(0, 19).replaceAll(':', '-').replace('T', '_')
     if (profile.engine === 'duckdb') {
-      if (this.sessions.has(id) && !profile.readOnly) throw new Error(tr('请先断开 DuckDB 写连接再备份。'))
+      if (this.family(sourceId(id)).some((k) => this.sessions.has(k)) && !profile.readOnly)
+        throw new Error(tr('请先断开 DuckDB 写连接再备份。'))
       const source = this.duckFile(profile)
       return this.bulk.run([id], 'backup', undefined, (task) =>
         this.files.create(profile.name + '_' + stamp + 'Z', 'duckdb', task, async (path) => {
@@ -797,7 +975,12 @@ export class Service {
       }),
     )
   }
-  async request(method: Method, payload?: unknown, page?: PageTransactions): Promise<ResponsePacket> {
+  async request(
+    method: Method,
+    payload?: unknown,
+    page?: PageTransactions,
+    versions?: Record<string, string>,
+  ): Promise<ResponsePacket> {
     try {
       this.assertOpen()
       const args = validate(method, payload)
@@ -816,15 +999,40 @@ export class Service {
       const id = usesProfile ? a.profile?.id : method === 'resetDemo' ? DEMO_ID : a?.id
       const usesPair = method === 'transfer' || method === 'compareRows'
       const web = this.opts.mode !== 'desktop'
+      // A second page may still label a SQL tab with the previous database
+      // after this user changed a saved endpoint in the first page.
+      if (web && versions) {
+        for (const [key, version] of Object.entries(versions)) {
+          if (this.versions.get(key) !== version) {
+            return {
+              ok: false,
+              code: 'SOURCE_CHANGED',
+              connection: key,
+              error: tr('此数据源已在其他页面更改或移除。本次操作未执行，请先保存草稿，再刷新页面。'),
+            }
+          }
+        }
+      }
+      const cascade = id && sourceId(id) === id && ['save', 'remove', 'disconnect'].includes(method)
+      const affected = cascade ? this.family(id!) : undefined
+      if (affected) {
+        if ([...this.configuring, ...this.browsing].some((key) => sourceId(key) === id))
+          throw new Error(tr('正在连接或保存配置，请稍候'))
+        if (
+          affected.some((key) => this.bulk.busy(key) || (method === 'save' && this.sessions.get(key)?.busy))
+        )
+          throw new Error(tr('此连接正在处理数据，请稍候或先停止数据任务'))
+      }
       if (web && !['deleteScript', 'saveScript', 'deleteTemplate', 'saveTemplate'].includes(method)) {
         const reconnect = method === 'connect' && a.password === undefined && a.sshSecret === undefined
-        for (const key of usesPair ? [a.source, a.target] : [id]) {
+        for (const key of usesPair ? [a.source, a.target] : (affected ?? [id])) {
           if (!key) continue
           const rejected = this.transactions.check(key, page, reconnect, a?.resume)
           if (rejected) return rejected
         }
       }
-      const configuring = (key?: string) => key && this.configuring.has(key)
+      const configuring = (key?: string) =>
+        key && (this.configuring.has(key) || this.configuring.has(sourceId(key)))
       if (
         method !== 'cancel' &&
         method !== 'progress' &&
@@ -836,6 +1044,7 @@ export class Service {
       const reserve =
         id &&
         (method === 'connect' ||
+          (method === 'disconnect' && sourceId(id) !== id) ||
           method === 'resetDemo' ||
           method === 'save' ||
           method === 'sibling' ||
@@ -847,6 +1056,23 @@ export class Service {
       if (reserve) this.configuring.add(id)
       try {
         const data = await this.route(method, args, id)
+        const result: ResponsePacket = { ok: true, data }
+        if (web && ['init', 'importProfiles', 'save', 'sibling', 'restore'].includes(method)) {
+          const profiles =
+            method === 'init'
+              ? (data as Info).profiles
+              : method === 'importProfiles'
+                ? (data as Profile[])
+                : [data as Profile]
+          result.versions = Object.fromEntries(
+            profiles
+              .filter((p) => !p.demo)
+              .map((p) => {
+                const root = sourceId(p.id)
+                return [root, this.sourceVersion(root)]
+              }),
+          )
+        }
         if (
           web &&
           id &&
@@ -861,9 +1087,9 @@ export class Service {
           ) {
             this.transactions.claim(id, page, true)
           }
-          return { ok: true, data, ...this.transactions.state(id) }
+          return { ...result, ...this.transactions.state(id) }
         }
-        return { ok: true, data }
+        return result
       } catch (error) {
         if (beginning) this.transactions.clear(id)
         throw error
@@ -875,6 +1101,7 @@ export class Service {
         ok: false,
         error: error instanceof Error ? error.message : tr('请求未完成'),
         code: (error as AppError)?.code,
+        ...(error instanceof AppError && error.connection ? { connection: error.connection } : {}),
       }
     }
   }
@@ -902,23 +1129,47 @@ export class Service {
         return this.importProfiles(a.file)
       case 'save':
         return this.save(a)
+      case 'pgBrowse':
+        return this.browseCatalog(a)
+      case 'viewUsage': {
+        const p = this.saved(a.id).profile
+        if (!supportsViewUsage(p.engine)) throw Error(tr('不支持的操作'))
+        if (p.engine === 'sqlite') return this.get(a.id).request(method, a)
+        const result = await this.browseCatalog({
+          id: sourceId(a.id),
+          database: p.database,
+          schema: hasSchemas(p.engine) ? p.schema : undefined,
+          viewTarget: a.table,
+        })
+        if (!result.views) throw Error(tr('对象不存在，请刷新数据库结构'))
+        return result.views
+      }
       case 'sibling':
         return this.sibling(a)
       case 'test':
         return this.test(a)
       case 'remove':
         if (a.id === DEMO_ID) throw new Error(tr('示例连接不能删除'))
-        this.sessions.get(a.id)?.close()
+        await this.closeSessions(a.id)
         this.passwords.delete(a.id)
         this.sshSecrets.delete(a.id)
         this.store.put(this.store.profiles.filter((x) => x.profile.id !== a.id))
+        this.versions.delete(a.id)
         return
       case 'connect':
         return this.connect(a.id, a.password, a.sshSecret)
       case 'disconnect': {
         const session = this.sessions.get(a.id)
-        session?.close()
-        if (session?.engine === 'duckdb') await session.exited
+        const root = sourceId(a.id)
+        if (root !== a.id && session) {
+          if (this.bulk.busy(a.id) || session.busy) throw new Error(tr('当前连接正在执行操作，请稍候'))
+          // Releasing an individual target must never end a transaction.
+          // Hold the reservation until the worker has confirmed that it is idle.
+          await session.request('canRelease', {})
+        }
+        await this.closeSessions(a.id)
+        if (root !== a.id && !this.family(root).some((key) => this.sessions.has(key)))
+          this.browsers.close(root)
         return
       }
       case 'resetDemo':

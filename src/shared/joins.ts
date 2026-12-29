@@ -1,5 +1,5 @@
 import type { Engine, Table, Cell, Filter, Field } from './model'
-import { quote, isBinary, tableName, limitSelect } from './sql'
+import { type SqlScope, quote, isBinary, tableName, limitSelect } from './sql'
 
 export type Relation = {
   from: string
@@ -37,7 +37,7 @@ export function joinCondition(r: Relation, left: string, right: string, engine?:
   const q = (s: string) => (engine ? quote(engine, s) : s)
   return r.pairs.map((p) => q(left) + '.' + q(p.column) + ' = ' + q(right) + '.' + q(p.target)).join(' AND ')
 }
-export function relationQuery(engine: Engine, r: Relation, schema?: string) {
+export function relationQuery(engine: Engine, r: Relation, schema?: SqlScope) {
   const q = (s: string) => tableName(engine, s, schema)
   const as = engine === 'oracle' ? ' ' : ' AS '
   const condition =

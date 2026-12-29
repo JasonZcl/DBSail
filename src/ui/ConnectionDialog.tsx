@@ -32,6 +32,7 @@ import {
 } from '../shared/model'
 import { parseConnectionUri } from '../shared/connectionUri'
 import { call, message, native, readFile, uploadBackup } from './api'
+import { SchemaOptions } from './TargetDialogs'
 import { EnginePicker, EngineDetails } from './EnginePicker'
 import { Button, cx, Field, IconButton, Modal, Toggle } from './primitives'
 import { dismiss, get } from './state'
@@ -176,12 +177,17 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
       name: p.name || base + tr(' 恢复副本'),
     })
   }
-  const run = async (action: 'test' | 'save') => {
+  const pgDatabase = p.database.trim() || 'postgres'
+  const pgSchema = p.schema.trim() || 'public'
+  const pgStats = test?.schemaStats?.find((s) => s.name === pgSchema)
+  const systemSchema = pgSchema.startsWith('pg_') || pgSchema === 'information_schema'
+  const pgUnavailable = !!test?.schemaStats && !pgStats && !systemSchema
+  const run = async (action: 'test' | 'save', target?: string) => {
     if (busy) return
     setError('')
     setBusy(action)
     const data: Credentials = {
-      profile: p,
+      profile: p.engine === 'postgres' ? { ...p, schema: pgSchema } : p,
       password,
       sshSecret: ssh ? sshSecret : undefined,
       remember,
@@ -199,7 +205,22 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
             : await uploadBackup(p, source, setUpload, abort.signal)
         await showProfile(profile)
       } else if (action === 'test') {
-        const res = await call('test', data)
+        // Discover usable schemas even if the default public schema is missing.
+        // On save, the selected schema must still pass the server's normal check.
+        const inspect = p.engine === 'postgres' && (target !== undefined || !systemSchema)
+        const res = await call(
+          'test',
+          inspect
+            ? {
+                ...data,
+                profile: { ...p, database: target ?? pgDatabase, schema: '' },
+              }
+            : data,
+        )
+        if (target !== undefined) {
+          const schema = res.schemas.includes('public') ? 'public' : (res.schemas[0] ?? '')
+          change((prev) => ({ ...prev, database: target, schema }))
+        }
         setTest(res)
       } else {
         if (local ? !creating : p.database.trim() || scoped || clickhouse || quest || search || neo || prom)
@@ -259,7 +280,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
           <Button
             tone="primary"
             busy={busy === 'save'}
-            disabled={!!busy || uriOpen}
+            disabled={!!busy || uriOpen || pgUnavailable}
             onClick={() => run('save')}
           >
             {recover ? tr('恢复并连接') : creating && local ? tr('创建并连接') : tr('保存并连接')}
@@ -581,11 +602,13 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                                 ? tr('输入非负整数，默认使用 0。支持 Redis 单机直连。')
                                 : oracle
                                   ? tr('使用服务名直连，例如 FREEPDB1。')
-                                  : scoped
-                                    ? tr('切换数据库后重新测试可更新架构列表。')
-                                    : clickhouse
-                                      ? tr('请使用 HTTP 端口（通常为 8123）或 HTTPS 端口（通常为 8443）。')
-                                      : tr('测试连接后可从下拉列表选择数据库。')
+                                  : p.engine === 'postgres'
+                                    ? tr('测试连接后可选择数据库和架构，并查看对象数量。')
+                                    : scoped
+                                      ? tr('切换数据库后重新测试可更新架构列表。')
+                                      : clickhouse
+                                        ? tr('请使用 HTTP 端口（通常为 8123）或 HTTPS 端口（通常为 8443）。')
+                                        : tr('测试连接后可从下拉列表选择数据库。')
                   }
                 >
                   <input
@@ -875,6 +898,47 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
           <CircleAlert size={15} />
           {error}
         </p>
+      ) : test?.schemaStats ? (
+        <div className="pg-probe">
+          <div className="inline-ok" role="status">
+            <CheckCircle size={15} />
+            {tr('连接成功 · ')}
+            {test.version}
+            {pgUnavailable && (
+              <span className="pg-unavailable">
+                {test.schemaStats.length
+                  ? tr('架构「{0}」不可用，请另选架构。', pgSchema)
+                  : tr('当前账号没有可访问的用户架构。')}
+              </span>
+            )}
+            {pgStats && !pgStats.tables && !pgStats.views && <span>{tr('当前架构没有表或视图')}</span>}
+          </div>
+          <div className="pg-pickers">
+            <select
+              aria-label={tr('选择数据库')}
+              disabled={!!busy}
+              value={pgDatabase}
+              onChange={(e) => run('test', e.target.value)}
+            >
+              {[...new Set([pgDatabase, ...test.databases])].map((d) => (
+                <option key={d}>{d}</option>
+              ))}
+            </select>
+            <select
+              aria-label={tr('选择架构')}
+              disabled={!!busy || !test.schemaStats.length}
+              value={pgSchema}
+              onChange={(e) => change({ ...p, schema: e.target.value })}
+            >
+              {!pgStats && (
+                <option value={pgSchema} disabled={pgUnavailable}>
+                  {pgUnavailable ? tr('选择架构') : pgSchema}
+                </option>
+              )}
+              <SchemaOptions stats={test.schemaStats} />
+            </select>
+          </div>
+        </div>
       ) : test ? (
         <p className="inline-ok">
           <CheckCircle size={16} />

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { analyze, dialects, resultSource } from '../src/ui/analysis'
+import { analyze, dialects, completionRelation, sqlReferences, resultSource } from '../src/ui/analysis'
 import { col, obj } from '../src/server/drivers/base'
 import { sampleQuery } from '../src/shared/demo'
 const tables = [
@@ -74,19 +74,129 @@ test('Result exports preserve quoted object names, schema and identifier case wi
   )
   assert.deepEqual(resultSource('SELECT * FROM orders', 'sqlserver', 'sales'), { name: 'orders' })
   assert.deepEqual(resultSource('SELECT * FROM orders', 'oracle', 'APP'), { name: 'ORDERS' })
-  assert.deepEqual(resultSource('SELECT * FROM "APP"."Mixed Name"', 'oracle', 'APP'), { name: 'Mixed Name' })
-  assert.deepEqual(resultSource('SELECT * FROM `sail`.`向量 数据`', 'seekdb', 'sail'), { name: '向量 数据' })
+  assert.deepEqual(resultSource('SELECT * FROM "APP"."Mixed Name"', 'oracle', 'APP'), {
+    name: 'Mixed Name',
+    schema: 'APP',
+  })
+  assert.deepEqual(resultSource('SELECT * FROM `sail`.`向量 数据`', 'seekdb', 'sail'), {
+    name: '向量 数据',
+    schema: 'sail',
+  })
   assert.deepEqual(resultSource('SELECT * FROM public.Orders ORDER BY id, name', 'postgres', 'public'), {
     name: 'orders',
+    schema: 'public',
   })
+  assert.deepEqual(resultSource('SELECT id FROM public.orders', 'postgres', 'reports'), {
+    name: 'orders',
+    schema: 'public',
+  })
+  assert.deepEqual(resultSource('SELECT * FROM "Sales / 月""度"."order.items"', 'postgres', 'reports'), {
+    name: 'order.items',
+    schema: 'Sales / 月"度',
+  })
+  assert.deepEqual(resultSource('SELECT * FROM orders', 'postgres', 'reports'), { name: 'orders' })
   for (const sql of [
     'SELECT * FROM a,b',
     'SELECT * FROM (SELECT * FROM b) x',
     'SELECT * FROM a JOIN b ON a.id=b.id',
     'SELECT * FROM a UNION SELECT * FROM b',
-    'SELECT * FROM other_db.dbo.orders',
-    'SELECT * FROM [s].[a]]b]',
+    'SELECT * FROM server.other_db.dbo.orders',
     'SELECT * FROM a; SELECT * FROM b',
   ])
     assert.equal(resultSource(sql, 'sqlserver', 'dbo'), undefined)
+})
+
+test('PostgreSQL navigation resolves the statement, schema, escaped identifier and alias under the cursor', () => {
+  const pgReferences = (text: string, pos: number) => sqlReferences(text, pos, 'postgres')
+  const text = `SELECT c.id FROM public.customers AS c; SELECT c.id FROM "Sales / 月""度"."order.items" c`
+  for (const pos of [text.indexOf('c.id'), text.indexOf('customers'), text.indexOf('AS c') + 3]) {
+    const { hit } = pgReferences(text, pos)
+    assert.equal(hit?.name, 'customers')
+    assert.equal(hit?.schema, 'public')
+  }
+  for (const pos of [text.lastIndexOf('c.id'), text.indexOf('order.items') + 2, text.length]) {
+    const { hit } = pgReferences(text, pos)
+    assert.equal(hit?.name, 'order.items')
+    assert.equal(hit?.schema, 'Sales / 月"度')
+  }
+  const query = "SELECT 'from public.orders' FROM /* public.orders */ reports.orders"
+  assert.equal(pgReferences(query, query.indexOf('public')).hit, undefined)
+  assert.equal(pgReferences(query, query.lastIndexOf('orders')).hit?.schema, 'reports')
+  const cte = 'WITH orders AS (SELECT 1) SELECT * FROM orders'
+  assert.equal(pgReferences(cte, cte.length).hit, undefined)
+  const ambiguous = 'SELECT t.id FROM reports.orders t JOIN public.orders t ON t.id=t.id'
+  assert.equal(pgReferences(ambiguous, ambiguous.indexOf('t.id')).hit, undefined)
+})
+test('PostgreSQL column checks stay within the selected schema', () => {
+  const selected = tables.map((t) => ({ ...t, schema: 'reports' }))
+  assert.equal(analyze('SELECT o.amout FROM "reports"."orders" AS o', 'postgres', selected).length, 1)
+  assert.deepEqual(analyze('SELECT o.other_field FROM "public"."orders" AS o', 'postgres', selected), [])
+  assert.deepEqual(analyze('SELECT "amount" FROM "reports"."orders"', 'postgres', selected), [])
+  assert.deepEqual(analyze('SELECT o.other_field FROM "Reports"."orders" AS o', 'postgres', selected), [])
+})
+
+test('Qualified F12 targets, aliases and SQL result destinations stay on the named database', () => {
+  for (const engine of ['mysql', 'mariadb', 'tidb', 'oceanbase', 'seekdb', 'clickhouse'] as const) {
+    const sql = 'SELECT c.id FROM `other``db`.`a.b` AS c; SELECT c.id FROM current_db.customers c'
+    const hit = sqlReferences(sql, sql.indexOf('c.id'), engine).hit
+    assert.equal(hit?.schema, 'other`db', engine)
+    assert.equal(hit?.name, 'a.b', engine)
+    assert.equal(sqlReferences(sql, sql.lastIndexOf('c.id'), engine).hit?.schema, 'current_db')
+    assert.deepEqual(resultSource(sql.split(';')[0], engine, 'current_db'), {
+      name: 'a.b',
+      schema: 'other`db',
+    })
+    const nested = 'SELECT * FROM (SELECT * FROM elsewhere.customers) t'
+    assert.equal(sqlReferences(nested, nested.indexOf('customers'), engine).hit, undefined)
+  }
+  for (const [engine, identifier, catalog, schema] of [
+    ['sqlserver', '[Acme].[s]]ales].[Orders]', 'Acme', 's]ales'],
+    ['duckdb', '"region.q1"."main"."Orders"', 'region.q1', 'main'],
+  ] as const) {
+    const sql = 'SELECT o.id FROM ' + identifier + ' AS o'
+    const hit = sqlReferences(sql, sql.indexOf('o.id'), engine).hit
+    assert.equal(hit?.catalog, catalog)
+    assert.equal(hit?.schema, schema)
+    assert.equal(hit?.name, 'Orders')
+    assert.deepEqual(resultSource(sql, engine, 'other'), { name: 'Orders', schema: { catalog, schema } })
+  }
+  const simple = 'select t.id from sales.orders t'
+  assert.equal(sqlReferences(simple, 7, 'oracle').hit?.schema, 'SALES')
+  assert.equal(sqlReferences(simple, 7, 'cockroachdb').hit?.schema, 'sales')
+  assert.deepEqual(resultSource('SELECT * FROM [s].[a]]b]', 'sqlserver', 'dbo'), { name: 'a]b', schema: 's' })
+})
+
+test('Only a qualified relation starts table completion, preserving delimiters, dialect casing, catalogs and nested SQL', () => {
+  assert.deepEqual(completionRelation('select * from REPORTS.', 'postgres'), { name: '', schema: 'reports' })
+  assert.deepEqual(completionRelation('select * from (select * from "Sales.a""1".', 'postgres'), {
+    name: '',
+    schema: 'Sales.a"1',
+  })
+  assert.deepEqual(completionRelation('UPDATE `reports.数据`.', 'mysql'), {
+    name: '',
+    schema: 'reports.数据',
+  })
+  assert.deepEqual(completionRelation('select * from a t join [Other].[ops].', 'sqlserver'), {
+    name: '',
+    catalog: 'Other',
+    schema: 'ops',
+  })
+  assert.deepEqual(completionRelation('insert into payroll.', 'oracle'), { name: '', schema: 'PAYROLL' })
+  assert.deepEqual(completionRelation('delete from "file"."schema".', 'duckdb'), {
+    name: '',
+    catalog: 'file',
+    schema: 'schema',
+  })
+  for (const prefix of [
+    'select 1.',
+    "select 'from foo.",
+    'select * from a t where t.',
+    'select t.',
+    'select * from a t on t.',
+    'select 1 -- from bad.',
+    '/* join b.',
+    'select * from db.reports.',
+  ]) {
+    assert.equal(completionRelation(prefix, 'postgres'), undefined, prefix)
+  }
 })

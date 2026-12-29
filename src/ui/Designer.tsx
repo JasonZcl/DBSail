@@ -1,4 +1,7 @@
+import { objectScope } from '../shared/sql'
+import { targetLabel } from '../shared/connectionScope'
 import { tr } from '../shared/i18n'
+import { useTableUsages, usageSummary } from './TableUsages'
 import { useState } from 'react'
 import {
   ArrowDown,
@@ -60,12 +63,16 @@ export default function Designer({ profile, name }: { profile: string; name?: st
     [busy, setBusy] = useState(false)
   const edit = !!name,
     drop = op === 'drop'
+  const checkUsage = (drop || op === 'rename' || op === 'rename-table') && !!name
+  const { summary, foreign, views } = useTableUsages(id, checkUsage ? name : undefined)
+  const checking = checkUsage && (!summary || views === 'loading')
+  const impact = summary ? usageSummary(summary, foreign.length, views) : ''
   let sql = '',
     validation = ''
   try {
     sql = name
-      ? alterSql(e, name, op, columns[0], selected, target, unique, p.schema)
-      : createSql(e, title, columns, p.schema)
+      ? alterSql(e, name, op, columns[0], selected, target, unique, objectScope(p, cat))
+      : createSql(e, title, columns, objectScope(p, cat))
   } catch (err) {
     validation = message(err)
   }
@@ -80,19 +87,20 @@ export default function Designer({ profile, name }: { profile: string; name?: st
     rel(undefined)
   }
   async function submit() {
-    if (!sql || busy) return
+    if (!sql || busy || checking) return
     if (
       (edit || p.env === 'prod') &&
       !(await ask({
         title: drop ? tr('确认永久删除这一列？') : tr('确认执行结构变更？'),
         description:
-          p.name +
+          targetLabel(p) +
           ' · ' +
           (drop
             ? tr('此列中的全部数据将被删除，建议先备份。')
             : implicitDdl(e)
               ? tr('结构变更可能隐式提交当前事务。')
-              : tr('请检查生成的 SQL 和目标数据库。')),
+              : tr('请检查生成的 SQL 和目标数据库。')) +
+          (impact ? '\n' + tr('当前表的引用') + ' · ' + impact : ''),
         code: sql,
         accept: drop ? tr('删除列') : tr('执行'),
         danger: drop || p.env === 'prod',
@@ -102,7 +110,14 @@ export default function Designer({ profile, name }: { profile: string; name?: st
     setBusy(true)
     try {
       const result = await job(id, tr('修改表结构'), () =>
-        call('execute', { id, sql, maxRows: 10, approved: true, history: get().prefs.keepHistory }),
+        call('execute', {
+          id,
+          sql,
+          object: name,
+          maxRows: 10,
+          approved: true,
+          history: get().prefs.keepHistory,
+        }),
       )
       if (result.results[0].error) throw new Error(result.results[0].error)
       if (get().prefs.keepHistory) set({ history: await call('history') })
@@ -281,7 +296,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
           <Button
             tone={drop ? 'danger' : 'primary'}
             busy={busy}
-            disabled={!sql || pending || p.readOnly}
+            disabled={!sql || pending || p.readOnly || checking}
             icon={drop ? Trash2 : Play}
             onClick={submit}
           >
@@ -293,7 +308,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
       <div className="column design-body">
         <div className="row design-target">
           <Database size={15} />
-          {p.name} / {cat?.schema}
+          {p.engine === 'postgres' ? targetLabel(p) : p.name + ' / ' + cat?.schema}
           {!edit && (
             <>
               <span className="sep" />
@@ -426,6 +441,11 @@ export default function Designer({ profile, name }: { profile: string; name?: st
         )}
         <h4>{tr('SQL 预览')}</h4>
         <pre className="preview">{sql || validation}</pre>
+        {impact && (
+          <p className="inline-usage">
+            {tr('当前表的引用')} · {impact} · {tr('不会自动修改引用。')}
+          </p>
+        )}
         {pending && <p className="inline-error">{tr('请先提交或撤销该表的暂存数据。')}</p>}
         {error && <p className="inline-error">{error}</p>}
       </div>

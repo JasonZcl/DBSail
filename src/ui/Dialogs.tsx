@@ -24,12 +24,18 @@ import { call, message, native } from './api'
 import Parameters from './Parameters'
 import { ConnectionManager } from './ConnectionManager'
 import { ConnectionDialog } from './ConnectionDialog'
-import { SiblingDialog } from './SiblingDialog'
+import { TableUsagesDialog } from './TableUsages'
+import { ObjectSearchDialog } from './ObjectSearch'
+import { SessionListDialog } from './SessionList'
+import { TargetDialog, VisibilityDialog } from './TargetDialogs'
+import { targetProfiles } from './catalogTree'
 import { menus } from './commands'
 import { scriptClick } from './Navigator'
 import { Button, cx, Empty, Field, Logo, Modal, Spinner, Toggle } from './primitives'
 import {
   copyText,
+  catalogBy,
+  savedKey,
   defaults,
   dismiss,
   get,
@@ -60,7 +66,12 @@ function ScriptDialog({ id }: { id: string }) {
   const save = async () => {
     wait(true)
     try {
-      const s = await call('saveScript', { name: name.trim(), sql: t.sql, shared, profileId: t.profile })
+      const s = await call('saveScript', {
+        name: name.trim(),
+        sql: t.sql,
+        shared,
+        profileId: savedKey(t.profile),
+      })
       patchTab(id, {
         autoTitle: undefined,
         title: s.name.replace(/\.sql$/i, '') + '.sql',
@@ -265,10 +276,11 @@ function Palette() {
     [i, choose] = useState(0)
   const el = useRef<HTMLDivElement>(null)
   const items = useMemo(() => {
-    const { profiles, catalogs, library } = get()
+    const { library } = get()
+    const profiles = targetProfiles()
     const out: { text: string; sub: string; icon: LucideIcon; run: () => unknown }[] = []
     for (const p of profiles) {
-      for (const t of catalogs[p.id]?.tables ?? [])
+      for (const t of catalogBy(p.id)?.tables ?? [])
         out.push({
           text: t.name,
           sub: p.name + ' · ' + (t.kind === 'table' ? tr('表') : tr('视图')),
@@ -366,6 +378,8 @@ const keys = () => [
   [tr('代码补全'), shortcut('Ctrl + Space')],
   [tr('切换注释'), shortcut('Ctrl + /')],
   [tr('跳转到表结构'), tr('F12 / Ctrl + 单击')],
+  [tr('搜索数据库对象'), shortcut('Ctrl + Shift + O')],
+  [tr('查找表引用'), shortcut('Alt + F7')],
   [tr('查找与替换'), shortcut('Ctrl + F')],
   [tr('搜索工作区'), shortcut('Ctrl + K')],
   [tr('切换侧边栏'), shortcut('Ctrl + B')],
@@ -429,6 +443,11 @@ function Help({ kind }: { kind: 'about' | 'shortcuts' | 'help' }) {
         <p>
           {tr(
             '点击已连接的服务器库名，另开一个数据库或架构。点击“解释”查看估算执行计划。结果列有来源信息时，可以右键按主键定位原记录或查看同值记录。',
+          )}
+        </p>
+        <p>
+          {tr(
+            '用 Ctrl + Shift + O 按名称查找表、视图和字段。将光标放在表名或别名上，按 F12 打开结构，按 Alt+F7 查找引用。',
           )}
         </p>
         <h3>{tr('复用与比对查询')}</h3>
@@ -519,6 +538,10 @@ export function Dialogs() {
           <Templates id={modal.tab} />
         </Suspense>
       )
+    case 'tableUsages':
+      return <TableUsagesDialog profile={modal.profile} table={modal.table} />
+    case 'objectSearch':
+      return <ObjectSearchDialog profile={modal.profile} initial={modal.initial} />
     case 'catalogTools':
       return (
         <Suspense fallback={<Spinner />}>
@@ -527,8 +550,12 @@ export function Dialogs() {
       )
     case 'manageConnections':
       return <ConnectionManager selected={modal.profile} />
+    case 'sessions':
+      return <SessionListDialog profile={modal.profile} />
+    case 'visibility':
+      return <VisibilityDialog {...modal} />
     case 'sibling':
-      return <SiblingDialog profile={modal.profile} />
+      return <TargetDialog {...modal} />
     case 'connection':
       return <ConnectionDialog profile={modal.p} engine={modal.engine} />
     case 'parameters':

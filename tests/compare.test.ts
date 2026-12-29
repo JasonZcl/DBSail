@@ -27,17 +27,22 @@ test('Structural comparison generates only additive SQL and leaves unsafe change
   assert.equal(changes.find((row) => row.object === '列 · date')?.status, 'missing')
   assert.deepEqual(
     changes.flatMap((row) => (row.sql ? [row.sql] : [])),
-    ['ALTER TABLE "order" ADD COLUMN "date" DATE;'],
+    ['ALTER TABLE "main"."order" ADD COLUMN "date" DATE;'],
   )
   assert.equal(differences(source, schema(), 'sqlite')[0].sql, undefined)
 })
 test('Table creation drafts use destination syntax and leave existing target-only objects alone', () => {
   const table = obj('sales', 'table')
   table.columns = [col('id', 'INTEGER', { pk: true }), col('comment', 'TEXT')]
-  const list = differences(schema(table), schema(obj('extra', 'view')), 'mysql', 'postgres')
+  const list = differences(
+    schema(table),
+    { ...schema(obj('extra', 'view')), schema: 'destination', database: 'destination' },
+    'mysql',
+    'postgres',
+  )
   assert.equal(list.find((d) => d.table === 'extra')?.sql, undefined)
   const ddl = list.find((d) => d.table === 'sales')?.sql ?? ''
-  assert.match(ddl, /CREATE TABLE `sales`/)
+  assert.match(ddl, /CREATE TABLE `destination`.`sales`/)
   assert.match(ddl, /PRIMARY KEY \(`id`\)/)
   assert.ok(!ddl.includes('DROP'))
 })

@@ -30,7 +30,11 @@ export class SqlServerDriver extends Driver {
   private db!: Connection
   private active?: Request
   private broken = false
+  get disconnected() {
+    return this.broken
+  }
   private version = ''
+  private defaultSchema?: string
   private tables: Table[] = []
   private get schema() {
     return this.profile.schema || 'dbo'
@@ -74,11 +78,17 @@ export class SqlServerDriver extends Driver {
     await new Promise<void>((resolve, reject) =>
       this.db.connect((error) => (error ? reject(error) : resolve())),
     )
-    this.version =
-      'SQL Server ' +
-      String(await this.scalar("SELECT CONVERT(nvarchar(64),SERVERPROPERTY('ProductVersion'))"))
-    if ((!testOnly || p.schema) && (await this.scalar('SELECT SCHEMA_ID(@dbsail_1)', [this.schema])) === null)
-      throw new Error(tr('找不到架构 ') + this.schema)
+    const [[version, defaultSchema]] = await this.rows(
+      "SELECT CONVERT(nvarchar(64),SERVERPROPERTY('ProductVersion')), SCHEMA_NAME()",
+    )
+    this.version = 'SQL Server ' + String(version)
+    this.defaultSchema = defaultSchema ? String(defaultSchema) : undefined
+    if (!testOnly || p.schema) await this.useSchema(this.schema)
+  }
+  async useSchema(schema: string) {
+    if ((await this.scalar('SELECT SCHEMA_ID(@dbsail_1)', [schema])) === null)
+      throw new Error(tr('找不到架构 ') + schema)
+    this.profile.schema = schema
   }
   async close() {
     this.broken = true
@@ -226,22 +236,40 @@ export class SqlServerDriver extends Driver {
       }
     }
   }
-  async probe() {
-    return {
-      version: this.version,
-      databases: (
+  async directory() {
+    let databases: string[]
+    let limited = false
+    try {
+      databases = (
         await this.rows('SELECT name FROM sys.databases WHERE state=0 AND HAS_DBACCESS(name)=1 ORDER BY name')
-      ).map(([v]) => String(v)),
-      schemas: (
-        await this.rows(
-          "SELECT name FROM sys.schemas WHERE name NOT IN (N'sys',N'INFORMATION_SCHEMA') AND schema_id < 16384 ORDER BY name",
-        )
-      ).map(([v]) => String(v)),
+      ).map(([name]) => String(name))
+    } catch (error) {
+      if (![229, 297, 300, 916].includes((error as { number?: number }).number ?? 0)) throw error
+      // A login may read sys.schemas in this DB but not the server directory.
+      databases = [this.profile.database]
+      limited = true
+    }
+    const groups = await this
+      .rows(`SELECT s.name,COUNT(CASE WHEN o.type='U' THEN 1 END),COUNT(CASE WHEN o.type='V' THEN 1 END)
+      FROM sys.schemas s LEFT JOIN sys.objects o ON o.schema_id=s.schema_id AND o.is_ms_shipped=0 AND o.type IN ('U','V')
+      WHERE s.name NOT IN (N'sys',N'INFORMATION_SCHEMA') AND s.schema_id<16384 GROUP BY s.name ORDER BY s.name`)
+    return {
+      databases,
+      limited,
+      schemaStats: groups.map(([name, tables, views]) => ({
+        name: String(name),
+        tables: Number(tables),
+        views: Number(views),
+      })),
     }
   }
-  async catalog() {
+  async probe() {
+    const { databases, schemaStats } = await this.directory()
+    return { version: this.version, databases, schemaStats, schemas: schemaStats.map((s) => s.name) }
+  }
+  async catalog(schema = this.schema) {
     const tables = new Map<string, Table>()
-    const scope = [this.schema]
+    const scope = [schema]
     const objects = await this.rows(
       `SELECT o.name,o.type,CONVERT(nvarchar(4000),e.value)
       FROM sys.objects o LEFT JOIN sys.extended_properties e ON e.class=1 AND e.major_id=o.object_id AND e.minor_id=0 AND e.name=N'MS_Description'
@@ -250,7 +278,7 @@ export class SqlServerDriver extends Driver {
     )
     for (const [name, kind, comment] of objects) {
       const t = obj(String(name), String(kind).trim() === 'V' ? 'view' : 'table', String(comment ?? ''))
-      t.schema = this.schema
+      t.schema = schema
       tables.set(t.name, t)
     }
     const columns = await this.rows(
@@ -327,12 +355,14 @@ export class SqlServerDriver extends Driver {
       tables
         .get(String(table))
         ?.refs.push({ name: String(name), column: String(column), table: String(to), target: String(target) })
-    this.tables = [...tables.values()]
+    const list = [...tables.values()]
+    if (schema === this.schema) this.tables = list
     return {
       version: this.version,
       database: this.profile.database,
-      schema: this.schema,
-      tables: this.tables,
+      defaultSchema: this.defaultSchema,
+      schema,
+      tables: list,
     }
   }
   async ddl(t: Table) {

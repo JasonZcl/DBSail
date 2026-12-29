@@ -1,3 +1,4 @@
+import { targetLabel } from '../shared/connectionScope'
 import { tr } from '../shared/i18n'
 import { useState } from 'react'
 import { Check, ListFilter, Plus, Trash2, X, FileCheck2, RotateCcw, PencilLine } from 'lucide-react'
@@ -381,7 +382,7 @@ export function CommitModal({ tab, table, close }: { tab: TableTab; table: Table
     >
       <p className="explain">
         {p.env === 'prod' ? tr('生产环境 · ') : ''}
-        {p.name} / {table.name}　{tr('　共 ')}
+        {targetLabel(p)} / {table.name}　{tr('　共 ')}
         {changes.length} {tr('项 ')}
         {deletes ? tr('，含删除 ') + deletes + tr(' 行') : ''}
       </p>

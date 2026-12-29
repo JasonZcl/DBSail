@@ -239,6 +239,18 @@ for (const config of explorers)
       assert.ok(page.cursor)
       const next = await run('indexSearch', { id, ...search, size: 25, query: 'hello', cursor: page.cursor })
       assert.equal(next.offset, 25)
+      const other = await run('save', {
+        ...config,
+        profile: { ...config.profile, name: engine + ' alias', id: '', database: 'sail_recent' },
+      })
+      const only = await run('connect', { id: other.id })
+      assert.deepEqual(only.indices, ['sail_recent'])
+      await assert.rejects(run('indexSearch', { id: other.id, ...search, size: 25 }), /范围|scope/i)
+      assert.equal(
+        (await run('indexSearch', { id: other.id, ...search, index: 'sail_recent', size: 25 })).total,
+        2,
+      )
+      assert.equal((await run('indexSearch', { id, ...search, size: 25 })).total, 207)
     } else if (engine === 'neo4j') {
       assert.ok(c.graph)
       const args = { id, cypher: 'RETURN $n', parameters: '{"n":9007199254740993}', limit: 5 }

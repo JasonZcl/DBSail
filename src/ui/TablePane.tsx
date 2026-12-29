@@ -1,5 +1,8 @@
 import { tr, language } from '../shared/i18n'
-import { useEffect } from 'react'
+import { tableName, scopeOf } from '../shared/sql'
+import { columnProblem } from '../shared/catalogTools'
+import { sourceId } from '../shared/connectionScope'
+import { useEffect, useRef } from 'react'
 import {
   BookKey,
   CircleAlert,
@@ -12,6 +15,7 @@ import {
   Network,
   PencilRuler,
   RefreshCw,
+  Search,
   SquareTerminal,
   Table2,
   TableProperties,
@@ -20,22 +24,25 @@ import {
 } from 'lucide-react'
 import { call, message } from './api'
 import { Button, cx, Empty, IconButton, Spinner } from './primitives'
-import {
-  copyText,
-  openModal,
-  patchTab,
-  profileBy,
-  toast,
-  useApp,
-  type TableSection,
-  type TableTab,
-} from './state'
-import { connect, job, loadTable, openER, openSql, openTable, refresh, selectFrom } from './workbench'
+import { copyText, openModal, patchTab, profileBy, useApp, type TableSection, type TableTab } from './state'
+import { connect, job, loadTable, openER, openSql, openTable, reloadTable, selectFrom } from './workbench'
 import { SourcePicker, TxButtons } from './QueryPane'
 import DataGrid, { TypeIcon } from './DataGrid'
 import type { Table } from '../shared/model'
 
-export function MetaTable({ headers, rows }: { headers: string[]; rows: React.ReactNode[][] }) {
+export function MetaTable({
+  headers,
+  rows,
+  highlight,
+}: {
+  headers: string[]
+  rows: React.ReactNode[][]
+  highlight?: number
+}) {
+  const current = useRef<HTMLTableRowElement>(null)
+  useEffect(() => {
+    current.current?.scrollIntoView({ block: 'nearest' })
+  }, [highlight])
   return (
     <div className="meta-scroll">
       <table className="meta-table">
@@ -48,7 +55,11 @@ export function MetaTable({ headers, rows }: { headers: string[]; rows: React.Re
         </thead>
         <tbody>
           {rows.map((r, i) => (
-            <tr key={i}>
+            <tr
+              key={i}
+              ref={i === highlight ? current : undefined}
+              className={i === highlight ? 'found-column' : undefined}
+            >
               {r.map((c, j) => (
                 <td key={j}>{c == null || c === '' ? <span className="muted">—</span> : c}</td>
               ))}
@@ -146,6 +157,13 @@ function Meta({ tab, table }: { tab: TableTab; table: Table }) {
           <span className="grow" />
           <Button
             small
+            icon={Search}
+            onClick={() => openModal({ kind: 'tableUsages', profile: id, table: table.name })}
+          >
+            {tr('查找表引用')}
+          </Button>
+          <Button
+            small
             icon={PencilRuler}
             onClick={() => openModal({ kind: 'designer', profile: id, table: table.name })}
             disabled={p.readOnly || table.kind === 'view'}
@@ -154,6 +172,7 @@ function Meta({ tab, table }: { tab: TableTab; table: Table }) {
           </Button>
         </div>
         <MetaTable
+          highlight={tab.focusColumn ? table.columns.findIndex((c) => c.name === tab.focusColumn) : undefined}
           headers={['#', tr('列名'), tr('类型'), tr('允许 NULL'), tr('默认值'), tr('属性'), tr('备注')]}
           rows={table.columns.map((c, i) => [
             i + 1,
@@ -233,6 +252,7 @@ export function TablePane({ tab }: { tab: TableTab }) {
     p = profileBy(id)!
   const cat = useApp((s) => s.catalogs[id]),
     busy = useApp((s) => s.jobs[id])
+  const activeSource = useApp((s) => !!s.sourceTrees[sourceId(id)])
   const t = cat?.tables.find((t) => t.name === tab.table)
   const mismatched =
     tab.page &&
@@ -243,14 +263,18 @@ export function TablePane({ tab }: { tab: TableTab }) {
     patchTab(tab.id, { section: key, error: undefined })
   }
   useEffect(() => {
-    if (tab.section === 'rows' && !tab.page && t && !busy && !tab.error) void loadTable(tab)
+    if (
+      tab.section === 'rows' &&
+      !tab.page &&
+      t &&
+      !t.columnError &&
+      t.materialized !== 'unpopulated' &&
+      !busy &&
+      !tab.error
+    )
+      void loadTable(tab)
   }, [tab.id, tab.section, tab.page, t, busy, tab.error])
-  async function reload() {
-    if (!(await refresh(id, true))) return
-    patchTab(tab.id, { error: undefined, ddl: undefined })
-    if (tab.section === 'rows') await loadTable(tab)
-    else toast(tr('对象信息已刷新'))
-  }
+  const reload = () => reloadTable(tab)
   return (
     <div className="table-pane">
       <div className="toolbar table-tools">
@@ -276,15 +300,61 @@ export function TablePane({ tab }: { tab: TableTab }) {
       </div>
       {tab.error ? (
         <Empty title={tr('加载失败')} icon={CircleAlert} description={tab.error}>
-          <Button onClick={reload}>{tr('重试')}</Button>
+          <div className="row">
+            <Button onClick={reload}>{tr('重试')}</Button>
+            {t?.kind === 'view' && tab.section !== 'ddl' && (
+              <Button icon={Code2} onClick={() => section('ddl')}>
+                {tr('查看 DDL')}
+              </Button>
+            )}
+          </div>
         </Empty>
       ) : !cat ? (
-        <Empty icon={Database} title={tr('尚未连接')}>
-          <Button onClick={() => connect(id)}>{tr('连接数据库')}</Button>
+        <Empty icon={Database} title={activeSource ? tr('此表的查询会话已关闭') : tr('尚未连接')}>
+          <Button onClick={() => connect(id, false)}>
+            {activeSource ? tr('重新打开表格') : tr('连接数据库')}
+          </Button>
         </Empty>
       ) : !t ? (
         <Empty title={tr('找不到该对象')} description={tr('此表可能已重命名或删除。')}>
           <Button onClick={reload}>{tr('刷新结构')}</Button>
+        </Empty>
+      ) : t.columnError && tab.section !== 'ddl' ? (
+        <Empty title={tr('字段不可用')} icon={CircleAlert} description={columnProblem(t)}>
+          <div className="row">
+            <Button icon={Code2} onClick={() => section('ddl')}>
+              {tr('查看 DDL')}
+            </Button>
+            <Button icon={RefreshCw} disabled={!!busy} onClick={reload}>
+              {tr('刷新结构')}
+            </Button>
+          </div>
+        </Empty>
+      ) : t.materialized === 'unpopulated' && tab.section === 'rows' ? (
+        <Empty
+          icon={Database}
+          title={tr('物化视图尚未填充')}
+          description={tr('该视图暂时无法读取。可先查看定义，或在编辑器中审核并执行刷新语句。')}
+        >
+          <div className="row">
+            <Button icon={Code2} onClick={() => section('ddl')}>
+              {tr('查看 DDL')}
+            </Button>
+            {!p.readOnly && (
+              <Button
+                icon={FileCode2}
+                onClick={() =>
+                  openSql(
+                    'REFRESH MATERIALIZED VIEW ' + tableName(p.engine, t.name, scopeOf(t)) + ';',
+                    id,
+                    t.name + '-refresh.sql',
+                  )
+                }
+              >
+                {tr('生成刷新 SQL')}
+              </Button>
+            )}
+          </div>
         </Empty>
       ) : mismatched && tab.section === 'rows' ? (
         <Empty

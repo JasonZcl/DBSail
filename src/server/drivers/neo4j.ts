@@ -51,11 +51,19 @@ export class NeoDriver extends InspectorDriver {
       await s.close()
     }
   }
+  async directory() {
+    try {
+      const databases = await this.list(
+        "SHOW DATABASES YIELD name, currentStatus WHERE currentStatus = 'online' AND name <> 'system' RETURN name ORDER BY name LIMIT 2001",
+        'system',
+      )
+      return { databases: databases.slice(0, 2000), schemaStats: [], limited: databases.length > 2000 }
+    } catch {
+      return { databases: [this.profile.database], schemaStats: [], limited: true }
+    }
+  }
   async probe() {
-    const databases = await this.list(
-      "SHOW DATABASES YIELD name, currentStatus WHERE currentStatus = 'online' AND name <> 'system' RETURN name ORDER BY name LIMIT 2000",
-      'system',
-    ).catch(() => [this.profile.database])
+    const { databases } = await this.directory()
     return { version: this.version, databases, schemas: [] }
   }
   async catalog() {

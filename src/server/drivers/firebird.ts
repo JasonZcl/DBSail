@@ -109,6 +109,9 @@ export class FirebirdDriver extends Driver {
   private version = ''
   private tables: Table[] = []
   private lost = false
+  get disconnected() {
+    return this.lost
+  }
   async open() {
     const p = this.profile
     this.db = await fb.attachAsync({

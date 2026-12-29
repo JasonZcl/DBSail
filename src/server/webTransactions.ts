@@ -1,3 +1,4 @@
+import { isSource, validSessionId } from '../shared/connectionScope'
 import { tr } from '../shared/i18n'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -7,10 +8,16 @@ import { AppError } from './bridge'
 // This coordinates pages of one authenticated user. It does not grant access
 // to an account or a database. Never persist the per-transaction handles.
 export const pageTransactions = z
-  .record(z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/), z.uuid())
+  .record(z.string().refine(validSessionId), z.uuid())
   .refine((entries) => Object.keys(entries).length <= 256)
   .optional()
 export type PageTransactions = z.infer<typeof pageTransactions>
+// The client supplies versions only for the sources involved in a request.
+// These are stale-page checks, separate from authentication and transaction ownership.
+export const sourceVersions = z
+  .record(z.string().refine(isSource), z.uuid())
+  .refine((entries) => Object.keys(entries).length <= 4)
+  .optional()
 type Claim = { ticket?: string; challenge: string }
 export class WebTransactions {
   private active = new Map<string, Claim>()

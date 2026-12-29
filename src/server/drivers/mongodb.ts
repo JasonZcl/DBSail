@@ -70,16 +70,19 @@ export class MongoDriver extends InspectorDriver {
       this.active = undefined
     }
   }
-  async probe() {
-    let databases: string[] = []
+  async directory() {
     try {
       const reply = await this.db
         .admin()
         .listDatabases({ nameOnly: true, authorizedDatabases: true, maxTimeMS })
-      databases = reply.databases.map((d) => d.name).sort()
+      return { databases: reply.databases.map((d) => d.name).sort(), schemaStats: [] }
     } catch (error) {
       if (!denied(error)) throw error
+      return { databases: [this.profile.database], schemaStats: [], limited: true }
     }
+  }
+  async probe() {
+    const { databases } = await this.directory()
     // ping alone also succeeds on an authentication-required endpoint.
     const cursor = this.db.listCollections(
       {},

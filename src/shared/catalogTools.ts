@@ -2,6 +2,13 @@ import { tr } from './i18n'
 import { engineNames, type Catalog, type Engine, type Table, type Grid, type Browse } from './model'
 import { isBinary } from './sql'
 
+export function columnProblem(t: Table) {
+  return (
+    tr('未能读取「{0}」的字段，请检查对象依赖或访问权限。', t.name) +
+    (typeof t.columnError === 'string' ? ' ' + t.columnError : '')
+  )
+}
+
 export interface ValueMatch {
   rows: { key: string; column: string; value: string }[]
   more: boolean

@@ -1,3 +1,6 @@
+import { objectScope } from '../shared/sql'
+import { sourceId, rebaseTarget, targetLabel } from '../shared/connectionScope'
+import { mergeSourceTree } from './catalogTree'
 import { tr } from '../shared/i18n'
 import { call, message, native, logout, readFile, RequestError, safeParse, uid, download } from './api'
 import {
@@ -7,6 +10,12 @@ import {
   dismiss,
   get,
   loadPrefs,
+  mapFavorites,
+  markDisconnected,
+  invalidatePages,
+  persistFavorites,
+  savedKey,
+  sessionKey,
   ns,
   openModal,
   patchTab,
@@ -26,6 +35,7 @@ import {
 import {
   DEMO_ID,
   isNonSql,
+  canSwitchDatabase,
   isSearch,
   MAX_SQL,
   type Browse,
@@ -42,6 +52,7 @@ import { sampleQuery } from '../shared/demo'
 import { currentStatement, isRead, tableName, limitSelect, splitSql, warning } from '../shared/sql'
 import { editor } from './editorBridge'
 
+export { invalidatePages } from './state'
 type Draft = {
   autoTitle?: ScriptTab['autoTitle']
   pinned?: boolean
@@ -57,7 +68,7 @@ export function saveWorkspace() {
   if (!info || !prefs.restore || info.mode === 'team') return
   const queries = tabs.filter((t): t is ScriptTab => t.kind === 'sql')
   const drafts = queries.map((t) => ({
-    profile: t.profile,
+    profile: savedKey(t.profile),
     title: tabTitle(t),
     autoTitle: t.autoTitle,
     sql: t.sql,
@@ -86,7 +97,7 @@ export async function boot() {
       .filter((d) => d && typeof d.title === 'string' && typeof d.sql === 'string' && profileBy(d.profile))
       .map((d) => ({
         ...sqlTab(
-          d.profile,
+          sessionKey(d.profile),
           d.title,
           d.sql,
           library.find((s) => s.id === d.scriptId),
@@ -102,7 +113,7 @@ export async function boot() {
     const active = tabs[cached?.active ?? 0] ?? tabs[0]
     set({
       prefs: pref,
-      favorites: safeParse(ns('favorites'), []),
+      favorites: mapFavorites(safeParse(ns('favorites'), []), (id) => sessionKey(id)),
       tabs,
       active: active.id,
       connection: active.profile,
@@ -164,15 +175,7 @@ export async function requestClose() {
 export function hasRisk() {
   return exitWarnings().length > 0
 }
-export function markDisconnected(id: string) {
-  set((s) => {
-    const catalogs = { ...s.catalogs },
-      tx = { ...s.tx }
-    delete catalogs[id]
-    delete tx[id]
-    return { catalogs, tx }
-  })
-}
+const belongs = (key: string, id: string) => key === id || sourceId(key) === id
 function requireRollback(id: string) {
   const catalog = get().catalogs[id]
   if (catalog && !catalog.needsRollback)
@@ -184,11 +187,15 @@ export async function job<T>(id: string, action: string, fn: () => Promise<T>, t
   try {
     return await fn()
   } catch (e) {
-    if (e instanceof RequestError && e.code === 'DISCONNECTED') markDisconnected(id)
+    if (e instanceof RequestError && e.code === 'DISCONNECTED') {
+      const lost = e.connection ?? id
+      markDisconnected(lost)
+    }
+    if (e instanceof RequestError && e.code === 'SOURCE_CHANGED' && e.connection)
+      markDisconnected(e.connection, true)
     if (e instanceof RequestError && e.code === 'TX_FAILED') requireRollback(id)
     if (e instanceof RequestError && e.connection && (e.code === 'TX_BUSY' || e.code === 'TX_CHANGED')) {
       markDisconnected(e.connection)
-      invalidatePages(e.connection)
     }
     throw e
   } finally {
@@ -199,23 +206,15 @@ export async function job<T>(id: string, action: string, fn: () => Promise<T>, t
     })
   }
 }
-export function invalidatePages(profile: string, only?: string, except?: string) {
-  set((s) => ({
-    tabs: s.tabs.map((t) =>
-      t.kind === 'table' &&
-      t.profile === profile &&
-      t.id !== except &&
-      (!only || only === t.table) &&
-      !tabWithChanges(t)
-        ? { ...t, page: undefined, ddl: undefined, error: undefined }
-        : t,
-    ),
-  }))
-}
 function setCatalog(id: string, catalog: Catalog) {
   const old = get().catalogs[id]
   if (old && JSON.stringify(old.tables) !== JSON.stringify(catalog.tables)) invalidatePages(id)
+  const source = profileBy(sourceId(id))
   set((s) => ({
+    sourceTrees:
+      source && catalog.directory
+        ? mergeSourceTree(s.sourceTrees, source, catalog.database, catalog.directory, catalog)
+        : s.sourceTrees,
     catalogs: { ...s.catalogs, [id]: catalog },
     tx: { ...s.tx, [id]: !!catalog.transaction },
     refreshTick: s.refreshTick + 1,
@@ -226,8 +225,10 @@ export async function connect(id: string, select = true, password?: string) {
   if (select) set({ connection: id, pane: 'objects' })
   if (get().catalogs[id]) return get().catalogs[id]
   if (connecting.has(id)) return connecting.get(id)
+  const parent = id !== sourceId(id) ? connecting.get(sourceId(id)) : undefined
   const promise = (async () => {
     try {
+      if (parent && !(await parent)) return
       let result: Catalog
       let sshSecret: string | undefined
       let resume: string | undefined
@@ -322,34 +323,72 @@ export async function saveProfile(args: Credentials) {
   const id = args.profile.id
   if (
     id &&
-    (get().tx[id] || get().tabs.some((t) => t.profile === id && t.kind === 'table' && tabWithChanges(t)))
+    (Object.keys(get().tx).some((key) => belongs(key, id) && get().tx[key]) ||
+      get().tabs.some((t) => belongs(t.profile, id) && t.kind === 'table' && tabWithChanges(t)))
   )
     throw new Error(tr('请先处理该连接的待提交变更'))
   const p = await call('save', args)
   await showProfile(p, id)
 }
 export async function showProfile(p: Profile, id = '') {
-  if (id) markDisconnected(id)
+  const old = id ? profileBy(id) : undefined
+  const changed =
+    !!old &&
+    old.engine === p.engine &&
+    canSwitchDatabase(p.engine) &&
+    (old.database !== p.database || old.schema !== p.schema)
+  const move = (key: string) => (old && changed ? rebaseTarget(old, p, key) : key)
+  if (id) markDisconnected(id, true)
   set((s) => ({
     profiles: id ? s.profiles.map((x) => (x.id === id ? p : x)) : [...s.profiles, p],
     tabs: s.tabs
-      .filter((t) => t.profile !== id || t.kind === 'sql')
-      .map((t) => (t.profile === id ? { ...t, result: undefined } : t)),
+      .filter((t) => !belongs(t.profile, id) || t.kind === 'sql')
+      .map((t) =>
+        belongs(t.profile, id)
+          ? {
+              ...t,
+              profile: move(t.profile),
+              switchingTo: undefined,
+              result: undefined,
+              resultIndex: 0,
+              time: undefined,
+              errorPos: undefined,
+            }
+          : t,
+      ),
+    recent: changed ? s.recent.map((t) => ({ ...t, profile: move(t.profile) })) : s.recent,
+    favorites: changed ? mapFavorites(s.favorites, move) : s.favorites,
+    focused: s.focused && belongs(s.focused.profile, id) ? undefined : s.focused,
     connection: p.id,
     pane: 'objects',
     hideSide: false,
   }))
+  if (changed) {
+    persistFavorites()
+    saveWorkspace()
+    try {
+      const [history, library] = await Promise.all([call('history'), call('library')])
+      set({ history, library })
+    } catch (e) {
+      report(e)
+    }
+  }
+  // Choose the tab synchronously. Finishing a background connection must
+  // never override a more recent tab selection.
+  const sql = !isNonSql(p.engine)
+  if (sql && activeTab()?.profile !== p.id) openSql('', p.id)
+  const opening = get().active
   dismiss()
-  if (await connect(p.id)) {
-    if (activeTab()?.profile !== p.id) openSql('', p.id)
+  if (await connect(p.id, false)) {
+    if (!sql && get().active === opening && activeTab()?.profile !== p.id) openInspector(p.id)
     toast(tr('已连接到 ') + p.name)
-  } else if (!activeTab()) openSql('', p.id)
+  } else if (!activeTab() && !sql) openSql('', p.id)
 }
 export async function disconnect(id: string, remove = false) {
   const risky =
-    get().tx[id] ||
-    get().jobs[id] ||
-    get().tabs.some((t) => t.profile === id && tabWithChanges(t) && (remove || t.kind === 'table'))
+    Object.keys(get().tx).some((key) => belongs(key, id) && get().tx[key]) ||
+    Object.keys(get().jobs).some((key) => belongs(key, id)) ||
+    get().tabs.some((t) => belongs(t.profile, id) && tabWithChanges(t) && (remove || t.kind === 'table'))
   if (
     (remove || risky) &&
     !(await ask({
@@ -364,13 +403,14 @@ export async function disconnect(id: string, remove = false) {
     return
   try {
     await call(remove ? 'remove' : 'disconnect', { id })
-    markDisconnected(id)
-    const tabs = get().tabs.filter((t) => t.profile !== id || (!remove && t.kind === 'sql'))
+    markDisconnected(id, true)
+    const tabs = get().tabs.filter((t) => !belongs(t.profile, id) || (!remove && t.kind === 'sql'))
     set((s) => ({
-      recent: remove ? s.recent.filter((t) => t.profile !== id) : s.recent,
+      recent: remove ? s.recent.filter((t) => !belongs(t.profile, id)) : s.recent,
+      focused: s.focused && belongs(s.focused.profile, id) ? undefined : s.focused,
       profiles: remove ? s.profiles.filter((p) => p.id !== id) : s.profiles,
       tabs,
-      connection: remove && s.connection === id ? DEMO_ID : s.connection,
+      connection: remove && belongs(s.connection, id) ? DEMO_ID : s.connection,
     }))
     if (!activeTab()) activate(tabs[0]?.id ?? '')
     toast(remove ? tr('已移除连接') : tr('已断开连接'))
@@ -403,7 +443,9 @@ export async function resetDemo() {
     report(e)
   }
 }
+let openRequest = 0
 export function activate(id: string) {
+  openRequest++
   const tab = get().tabs.find((t) => t.id === id)
   set({
     active: id,
@@ -447,7 +489,15 @@ function reopenable(t: Tab): Tab {
   if (t.kind === 'table')
     return { ...t, edits: {}, undo: [], redo: [], page: undefined, error: undefined, ddl: undefined }
   if (t.kind === 'sql')
-    return { ...t, result: undefined, resultIndex: 0, show: 'data', time: undefined, errorPos: undefined }
+    return {
+      ...t,
+      switchingTo: undefined,
+      result: undefined,
+      resultIndex: 0,
+      show: 'data',
+      time: undefined,
+      errorPos: undefined,
+    }
   return t
 }
 export function closeTab(id: string, force = false) {
@@ -538,10 +588,13 @@ export function openInspector(profile: string) {
       title:
         p.engine === 'prometheus'
           ? p.name + ' · PromQL'
-          : p.name + (p.engine === 'redis' ? ' · DB ' : ' · ') + p.database,
+          : (profileBy(sourceId(profile))?.name ?? p.name) +
+            (p.engine === 'redis' ? ' · DB ' : ' · ') +
+            p.database,
     })
 }
 export function openSql(sql = '', profile = get().connection, title?: string, script?: Script) {
+  profile = sessionKey(profile)
   if (isNonSql(profileBy(profile)?.engine)) {
     if (!sql && !script && !title) return openInspector(profile)
     profile = DEMO_ID
@@ -549,12 +602,41 @@ export function openSql(sql = '', profile = get().connection, title?: string, sc
   const previous = script && get().tabs.find((t) => t.kind === 'sql' && t.script?.id === script.id)
   if (previous) {
     activate(previous.id)
+    patchTab(previous.id, { reveal: 'focus' })
     return
   }
   const count = get().tabs.filter((t) => t.kind === 'sql').length + 1
   const query = sqlTab(profile, title || tr('查询 ') + count + '.sql', sql, script)
+  query.reveal = 'focus'
   if (!title && !script) query.autoTitle = count
   addTab(query)
+}
+export async function openStoredSql(
+  sql: string,
+  profile: string | undefined,
+  title: string,
+  script?: Script,
+) {
+  if (!profile || profileBy(profile)) return openSql(sql, profile ?? get().connection, title, script)
+  // Removing a connection does not remove its SQL. Never bind that SQL to an
+  // unrelated active database or overwrite the old script without consent.
+  const current = profileBy(activeTab()?.profile ?? get().connection)
+  const destination = current && !isNonSql(current.engine) ? current : profileBy(DEMO_ID)!
+  if (
+    await ask({
+      title: tr('原数据源已移除'),
+      description: tr(
+        '将 SQL 作为新草稿打开到「{0}」？不会自动执行，也不会修改原脚本。',
+        targetLabel(destination),
+      ),
+      accept: tr('打开为草稿'),
+    })
+  )
+    openSql(sql, destination.id, title)
+}
+export async function openConnectedQuery(id: string) {
+  const request = ++openRequest
+  if ((await connect(id, false)) && request === openRequest) openSql('', id)
 }
 export const tableTab = (profile: string, table: string, section: TableSection): TableTab => ({
   kind: 'table',
@@ -571,16 +653,19 @@ export async function openTable(
   table: string,
   section: TableSection = 'rows',
   extra?: Partial<Browse>,
+  focusColumn?: string,
 ) {
-  if (!(await connect(profile, false))) return
+  const request = ++openRequest
+  if (!(await connect(profile, false)) || request !== openRequest) return
   const prev = get().tabs.find(
     (t): t is TableTab => t.kind === 'table' && t.profile === profile && t.table === table,
   )
   if (prev && !extra) {
-    patchTab(prev.id, { section })
+    patchTab(prev.id, { section, focusColumn, error: undefined })
     activate(prev.id)
   } else {
     const next = tableTab(profile, table, section)
+    next.focusColumn = focusColumn
     if (extra) next.browse = { ...next.browse, ...extra }
     addTab(next)
   }
@@ -593,6 +678,20 @@ export function openER(profile = get().connection, focus?: string) {
     activate(prev.id)
   } else addTab({ kind: 'erd', id: uid(), profile, title: tr('关系图'), focus })
   if (!get().catalogs[profile]) void connect(profile, false)
+}
+export async function reloadTable(tab: TableTab) {
+  const catalog = await refresh(tab.profile, true)
+  const current = get().tabs.find((t) => t.id === tab.id)
+  if (!catalog || current?.kind !== 'table') return
+  patchTab(current.id, { error: undefined, ddl: undefined })
+  if (current.section !== 'rows') toast(tr('对象信息已刷新'))
+  // The pane loads an empty page when a missing object recovers. Reload
+  // retained data explicitly, keeping the existing discard-edits prompt.
+  else if (
+    current.page &&
+    catalog.tables.some((x) => x.name === current.table && !x.columnError && x.materialized !== 'unpopulated')
+  )
+    await loadTable(current)
 }
 export async function loadTable(tab: TableTab, options: Partial<Browse> = {}, discard = false) {
   if (
@@ -650,8 +749,33 @@ export function undoGrid(tab: TableTab, dir: 'undo' | 'redo') {
   if (next) patchTab(tab.id, next)
 }
 export async function switchSource(tab: ScriptTab, id: string) {
-  if (!(await connect(id))) return
-  patchTab(tab.id, { profile: id, result: undefined, resultIndex: 0, errorPos: undefined })
+  if (tab.profile === id) return
+  const allowed = (switchingTo?: string) => {
+    const current = get().tabs.find((t) => t.id === tab.id)
+    if (current?.kind !== 'sql' || current.profile !== tab.profile || current.switchingTo !== switchingTo)
+      return false
+    if (get().jobs[tab.profile]) {
+      toast(tr('当前连接正在执行操作，请稍候'), 'info')
+      return false
+    }
+    if (get().tx[tab.profile]) {
+      toast(tr('请先提交或回滚当前事务。'), 'info')
+      return false
+    }
+    return true
+  }
+  if (!allowed()) return
+  // While a new connection is opening the previous target is still live.
+  // Never send a shortcut or a menu command to it during the handoff.
+  patchTab(tab.id, { switchingTo: id })
+  try {
+    if (!(await connect(id, false)) || !allowed(id)) return
+    patchTab(tab.id, { profile: id, result: undefined, resultIndex: 0, time: undefined, errorPos: undefined })
+    if (get().active === tab.id) set({ connection: id, pane: 'objects', focused: undefined })
+  } finally {
+    const current = get().tabs.find((t) => t.id === tab.id)
+    if (current?.kind === 'sql' && current.switchingTo === id) patchTab(tab.id, { switchingTo: undefined })
+  }
 }
 export async function runQuery(
   mode: 'current' | 'all' | 'explain' = 'current',
@@ -659,7 +783,8 @@ export async function runQuery(
   previous?: string,
 ) {
   const tab = activeTab()
-  if (!tab || tab.kind !== 'sql' || get().jobs[tab.profile]) return
+  if (!tab || tab.kind !== 'sql' || (get().jobs[tab.profile] && !connecting.has(tab.profile))) return
+  if (tab.switchingTo) return toast(tr('正在切换查询目标，本次 SQL 未执行。'), 'info')
   const p = profileBy(tab.profile)
   if (!p) return
   const view = editor.tab === tab.id ? editor.current : undefined
@@ -681,7 +806,7 @@ export async function runQuery(
     risk &&
     !(await ask({
       title: tr('确认执行 SQL？'),
-      description: p.name + ' · ' + risk,
+      description: targetLabel(p) + ' · ' + risk,
       code: sql,
       danger: true,
       accept: tr('确认执行'),
@@ -694,11 +819,22 @@ export async function runQuery(
   let parameters: ParamValue[] | undefined
   if (names.length) {
     parameters = await new Promise<ParamValue[] | undefined>((resolve) =>
-      openModal({ kind: 'parameters', names, resolve, label: p.name }),
+      openModal({ kind: 'parameters', names, resolve, label: targetLabel(p) }),
     )
     if (!parameters) return
   }
   if (!(await connect(p.id, false))) return
+  // The tab can be closed or retargeted while waiting for credentials.
+  const currentTab = activeTab()
+  if (
+    currentTab?.kind !== 'sql' ||
+    currentTab.id !== tab.id ||
+    currentTab.profile !== p.id ||
+    currentTab.switchingTo ||
+    get().jobs[p.id]
+  )
+    return
+  if (!previous && currentTab.sql !== text) return toast(tr('等待连接期间 SQL 已修改，本次未执行。'), 'info')
   const { prefs } = get()
   try {
     patchTab(tab.id, { errorPos: undefined })
@@ -789,10 +925,15 @@ export async function transaction(id: string, action: TxOp) {
 }
 export const cancel = (id: string) => call('cancel', { id }).catch(report)
 export async function saveScript(tab: ScriptTab, saveAs = false) {
+  if (tab.switchingTo) return toast(tr('正在切换查询目标，请稍候。'), 'info')
   if (!tab.sql.trim()) return toast(tr('请输入 SQL 后再保存'), 'info')
   if (!saveAs && tab.script && tab.script.owner === get().info?.user) {
     try {
-      const saved = await call('saveScript', { ...tab.script, sql: tab.sql, profileId: tab.profile })
+      const saved = await call('saveScript', {
+        ...tab.script,
+        sql: tab.sql,
+        profileId: savedKey(tab.profile),
+      })
       patchTab(tab.id, { script: saved, saved: tab.sql })
       set({ library: await call('library') })
       toast(tr('脚本已保存'))
@@ -817,7 +958,12 @@ export function downloadScript(t: ScriptTab) {
 export function selectFrom(profile: string, table: string) {
   const p = profileBy(profile)!
   openSql(
-    limitSelect(p.engine, 'SELECT *\nFROM ' + tableName(p.engine, table, p.schema), 100, '\n') + ';',
+    limitSelect(
+      p.engine,
+      'SELECT *\nFROM ' + tableName(p.engine, table, objectScope(p, get().catalogs[p.id])),
+      100,
+      '\n',
+    ) + ';',
     profile,
     table + '.sql',
   )

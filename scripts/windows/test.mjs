@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, writeFile, copyFile, readFile, readdir, mkdtemp, rm, unlink } from 'node:fs/promises'
 import { join, dirname, resolve, relative, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { extractFile } from '@electron/asar'
 import { buildSetup, uninstaller, setupName } from './setup.mjs'
 import { work, run, version, checksum } from '../package-common.mjs'
 
@@ -131,6 +132,51 @@ export async function testInstaller(app, stage) {
       assert.deepEqual(await readdir(folder), ['保留资料.sql'])
       assert.equal(await readFile(marker, 'utf8'), markerSQL)
       console.log('PASS uninstall keeps user files')
+    }
+    // Only touch a copy of the prior payload and the test registration.
+    // Never run the installed application or copy its uninstaller.
+    const registeredExe = process.env.DBSAIL_REGISTERED_EXE
+    if (registeredExe) {
+      const old = dirname(resolve(registeredExe))
+      const snapshot = join(root, 'prior')
+      for (const rel of files) {
+        const from = join(old, rel)
+        if (!existsSync(from)) continue
+        const copy = join(snapshot, rel)
+        await mkdir(dirname(copy), { recursive: true })
+        await copyFile(from, copy)
+        await copyFile(copy, join(folder, rel))
+      }
+      const oldPackage = JSON.parse(
+        extractFile(join(snapshot, 'resources', 'app.asar'), 'package.json').toString(),
+      )
+      assert.equal(oldPackage.name, 'dbsail')
+      assert.match(oldPackage.version, /^\d+\.\d+\.\d+$/)
+      assert.notEqual(oldPackage.version, version)
+      await run(
+        reg,
+        ['add', key, '/v', 'DisplayVersion', '/t', 'REG_SZ', '/d', oldPackage.version, '/f', '/reg:64'],
+        hidden,
+      )
+      assert.equal(await registered(), oldPackage.version)
+      await install()
+      await checkInstalled(false)
+      await run(process.execPath, ['scripts/e2e-upgrade.mjs'], {
+        ...hidden,
+        env: {
+          ...process.env,
+          DBSAIL_EXE: exe,
+          DBSAIL_PRIOR_EXE: join(snapshot, 'DBSail.exe'),
+          DBSAIL_E2E_CONFIG: '',
+        },
+      })
+      console.log(
+        'PASS registered upgrade from',
+        oldPackage.version,
+        'to',
+        version,
+        'including workspace, scripts, history, settings and draft',
+      )
     }
     await remove()
     if (existsSync(previous)) {

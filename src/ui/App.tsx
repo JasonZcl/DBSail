@@ -1,3 +1,5 @@
+import { canSwitchDatabase } from '../shared/model'
+import { sourceId, targetPath } from '../shared/connectionScope'
 import { tr, shortcut, asTheme, columnCount } from '../shared/i18n'
 import { Activity, Component, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
@@ -140,12 +142,12 @@ function Titlebar({ dark }: { dark: boolean }) {
     </header>
   )
 }
-function TabItem({ tab, active }: { tab: Tab; active: boolean }) {
+function TabItem({ tab, active, detail }: { tab: Tab; active: boolean; detail?: string }) {
   const ref = useRef<HTMLDivElement>(null)
   const pending = useApp((s) => s.jobs[tab.profile]?.tab === tab.id)
   useEffect(() => {
     if (active) ref.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [active, tab.pinned])
+  }, [active, tab.pinned, detail])
   const Icon = pending
     ? LoaderCircle
     : tab.kind === 'sql'
@@ -251,7 +253,14 @@ function TabItem({ tab, active }: { tab: Tab; active: boolean }) {
       ) : (
         <Icon size={16} className={pending ? 'spin' : 'tab-icon'} />
       )}
-      <span className="truncate">{tabTitle(tab)}</span>
+      {detail ? (
+        <span className="tab-caption">
+          <span className="truncate">{tabTitle(tab)}</span>
+          <small className="truncate">{detail}</small>
+        </span>
+      ) : (
+        <span className="truncate">{tabTitle(tab)}</span>
+      )}
       <button
         className={cx('tab-close', tabWithChanges(tab) && 'dirty')}
         title={tr('关闭 ') + tabTitle(tab)}
@@ -269,6 +278,24 @@ function Tabs() {
   const tabs = useApp((s) => s.tabs),
     active = useApp((s) => s.active),
     hidden = useApp((s) => s.hideSide)
+  const byTitle = new Map<string, Set<string>>()
+  for (const t of tabs) {
+    const name = tabTitle(t)
+    const profiles = byTitle.get(name) ?? new Set<string>()
+    profiles.add(t.profile)
+    byTitle.set(name, profiles)
+  }
+  function detail(tab: Tab) {
+    const same = byTitle.get(tabTitle(tab))
+    if (!same || same.size < 2) return
+    const p = profileBy(tab.profile)
+    if (!p) return
+    if (!canSwitchDatabase(p.engine)) return p.name
+    const scope = targetPath(p)
+    return [...same].every((id) => sourceId(id) === sourceId(p.id))
+      ? scope
+      : profileBy(sourceId(p.id))?.name + ' · ' + scope
+  }
   return (
     <div className="tab-strip">
       {hidden && <IconButton title={tr('显示侧边栏')} icon={PanelLeft} onClick={toggleSide} />}
@@ -280,7 +307,7 @@ function Tabs() {
         }}
       >
         {tabs.map((t) => (
-          <TabItem tab={t} key={t.id} active={active === t.id} />
+          <TabItem tab={t} key={t.id} active={active === t.id} detail={detail(t)} />
         ))}
       </div>
       <IconButton title={tr('新建查询  Ctrl+T')} icon={Plus} size={17} onClick={() => openSql()} />
@@ -292,7 +319,12 @@ function Tabs() {
           onClick={(e) =>
             popup(
               e.currentTarget,
-              tabs.map((t) => ({ text: tabTitle(t), checked: t.id === active, run: () => activate(t.id) })),
+              tabs.map((t) => ({
+                text: tabTitle(t),
+                key: detail(t),
+                checked: t.id === active,
+                run: () => activate(t.id),
+              })),
               'right',
             )
           }

@@ -6,9 +6,45 @@ Use **Sail Demo** to explore a local SQLite database. Double-click a table to br
 
 Press Ctrl+Enter to run the selection or current statement. Ctrl+Shift+Enter runs the script. Ctrl+K searches the workspace. On macOS use Command instead of Ctrl for these actions.
 
-Double-click a cell to edit a table with a primary key, then press Enter to stage the edit. Review the SQL before applying it. A manual transaction spans all tabs on that connection. Commit or roll back before disconnecting.
+Double-click a cell to edit a table with a primary key, then press Enter to stage the edit. Review the SQL before applying it. A manual transaction spans tabs using the same database and schema session. Commit or roll back before disconnecting.
 
 See [macOS.md](macOS.md) for the Mac development packages and [使用指南.md](使用指南.md) for the full Chinese guide.
+
+## Finding PostgreSQL tables
+
+Expand a PostgreSQL data source, then a database and a schema to see its tables and views. For example, an empty `postgres / public` does not rule out tables in `sales / reporting` on the same server. Double-click a table or right-click a schema and choose **New query**. Click the count next to a data source to choose visible databases. For databases with multiple schemas, click the count next to the database to choose visible schemas. Both preferences are saved locally.
+
+Browsing the tree leaves the current SQL tab in place. Click the database and schema in the query toolbar to **Switch current query** or open a **New query**. Switching preserves the SQL text and clears the previous result. Finish a manual transaction before switching that query. DBSail reuses your saved settings and opens database sessions as needed. Disconnecting the data source closes all of its sessions.
+
+To find a pending transaction, click the orange key count or right-click the data source and select **Sessions and transactions…**. Use **Go to query** to return to that database and schema. **Release** closes an idle query session and drops its temporary tables. Its SQL tabs remain open. Resolve transactions and staged changes first.
+
+Wait until the destination is visible in the toolbar before running SQL. Pressing Run during a switch sends no query. If another browser tab has changed the data source, download your SQL drafts, refresh the page and check the destination. Use F12 over a table name or alias to open its definition, including references to another schema in the same database.
+
+Changing the default database or schema keeps existing drafts, history, favorites and private scripts on their original targets. Generated PostgreSQL statements include the schema. For handwritten SQL, qualify table names if a temporary table has the same name. If a connection drops during a write, check the outcome before running it again. DBSail never automatically repeats user SQL.
+
+In a new or edited connection, select **Test connection** to choose the database and schema before saving. If `public` is unavailable, choose an accessible schema. The directory checks database `CONNECT` and schema `USAGE` privileges. Reading table contents requires the corresponding data privileges.
+
+## Other databases on the same server
+
+Expand the existing data source in the sidebar. MySQL, MariaDB, TiDB, OceanBase in MySQL mode, seekdb and ClickHouse list databases directly. CockroachDB and SQL Server group schemas under each database. Oracle lists schemas within a service. DuckDB shares the open file across schema sessions. With SQL Server, check the login's default schema in the toolbar and qualify names like `[reports].[customers]` in handwritten SQL.
+
+Redis, MongoDB and Neo4j open their own browsers under the saved source. Redis lists the current number and databases reported by `INFO keyspace`. Enter a number manually for an empty or unlisted database. Missing permissions can limit discovery.
+
+If the server allows access to a database but restricts enumeration, click the database name and choose **Enter database name**. For servers with multiple schemas, choose **Load schemas** and review the destination first. This action does not create a new database or grant additional permissions.
+
+Try typing `FROM reports.` in a PostgreSQL query or `FROM sales.` in a MySQL query. Choose **Load tables and views** for an unopened branch. This retrieves metadata only when selected. It preserves your active query and transaction. Choose a suggested name to insert it with dialect-specific quoting.
+
+Use **Database → Search database objects** (Ctrl+Shift+O or ⌘+Shift+O) to find tables, views and columns across visible databases, including collapsed branches. Select a result to inspect its definition. Errors are reported per database. Narrow the scope if you reach 300 items. Use data search to find values.
+
+The tree shows 100 databases per page, keeping the entry and active databases visible when they fall on a later page. Hidden databases remain hidden. With a table focused in the tree, use F5 to refresh the branch, F12 to inspect columns or Alt+F7 to find references.
+
+Right-click a table and choose **Find table usages** (Alt+F7 or Option+F7). Review bound scripts, open SQL tabs and foreign keys in the current schema before editing the table. Selecting a reference navigates to it without executing SQL. Only the first 300 SQL references are shown. Long scripts above 100,000 characters, dynamic SQL and stored code may be missed.
+
+Direct view references are checked within the same schema. PostgreSQL and MySQL with `VIEW_TABLE_USAGE` use catalog dependencies. SQLite, DuckDB, MariaDB and older MySQL servers use SQL analysis of accessible definitions. Checks skip active transactions. The limit is 300 results. SQL analysis checks up to 300 definitions of at most 65,536 characters each, with a combined budget of 524,288 characters. Check permissions and indirect dependencies separately.
+
+If a broken view shows **Columns unavailable**, choose **View DDL**. Repair the dependency or check permissions and press F5. For an unpopulated PostgreSQL materialized view, **Generate refresh SQL** opens a qualified command in the editor. Check the target, privileges and workload before running it.
+
+If a session temporary table shadows a stored MySQL table, DBSail blocks table operations on that name. Resolve the temporary table first or finish your transaction and reconnect. A database prefix alone cannot bypass a MySQL temporary table in the same database. SQLite and DuckDB tools qualify stored tables with their schema and, for DuckDB, catalog.
 
 ## Work faster with SQL
 
@@ -38,7 +74,7 @@ Hover over a chart or use the arrow keys to inspect samples. Select a legend ent
 
 ## Platforms
 
-Save your work, finish transactions and exit DBSail before upgrading. On 64-bit Windows, double-click `DBSail-0.7.0-windows-x64-setup.exe` and choose your language, folder and desktop shortcut. Updates reuse the registered folder. For the first upgrade from a 0.6.0 portable build, choose the folder containing `DBSail.exe` and `resources`. Removing DBSail in Windows Settings preserves the default workspace.
+Save your work, finish transactions and exit DBSail before upgrading. On 64-bit Windows, double-click `DBSail-0.7.4-windows-x64-setup.exe` and choose your language, folder and desktop shortcut. Updates reuse the registered folder. For the first upgrade from a 0.6.0 portable build, choose the folder containing `DBSail.exe` and `resources`. Removing DBSail in Windows Settings preserves the default workspace.
 
 For macOS 13 or newer, choose the `arm64.pkg` installer for Apple silicon or `x64.pkg` for Intel. The target is `/Applications/DBSail.app`. These builds lack publisher certificates and Apple notarization. The Mac packages have only been verified statically. See [macOS.md](macOS.md) for verification and local build instructions.
 

@@ -115,15 +115,33 @@ export class SqliteDriver extends Driver {
   }
   async catalog() {
     const defs = await this.rows(
-      "SELECT name, type, sql FROM sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type,name",
+      "SELECT name, type, sql FROM main.sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type,name",
     )
     const tables = []
     for (const [name, kind, sql] of defs) {
       const t = obj(String(name), kind === 'view' ? 'view' : 'table')
-      const columns = await this.rows(
-        'SELECT name, type, "notnull", dflt_value, pk, hidden FROM pragma_table_xinfo(?) WHERE hidden != 1 ORDER BY cid',
-        [name],
-      )
+      t.schema = 'main'
+      let columns
+      try {
+        columns = await this.rows(
+          'SELECT name, type, "notnull", dflt_value, pk, hidden FROM pragma_table_xinfo(?,\'main\') WHERE hidden != 1 ORDER BY cid',
+          [name],
+        )
+      } catch (error) {
+        // SQLite resolves an entire view to list its fields. An unresolved
+        // view or unavailable virtual table module is local to that object.
+        // Propagate database-wide failures (I/O, corruption, locking, ...).
+        const cause = error as Error & { code?: string; errcode?: number }
+        if (
+          cause.code !== 'ERR_SQLITE_ERROR' ||
+          cause.errcode !== 1 ||
+          (kind !== 'view' && !/^no such module:/i.test(cause.message))
+        )
+          throw error
+        t.columnError = cause.message.slice(0, 512) || true
+        tables.push(t)
+        continue
+      }
       const single = columns.filter((c) => c[4]).length === 1
       for (const [n, type, required, def, pk, hidden] of columns) {
         const auto =
@@ -138,8 +156,12 @@ export class SqliteDriver extends Driver {
           }),
         )
       }
+      if (kind === 'view') {
+        tables.push(t)
+        continue
+      }
       const refs = await this.rows(
-        'SELECT "from", "table", "to", id FROM pragma_foreign_key_list(?) ORDER BY id,seq',
+        'SELECT "from", "table", "to", id FROM pragma_foreign_key_list(?,\'main\') ORDER BY id,seq',
         [name],
       )
       t.refs = refs.map(([c, r, target, id]) => ({
@@ -149,10 +171,10 @@ export class SqliteDriver extends Driver {
         name: 'fk_' + id,
       }))
       for (const [idx, unique, origin] of await this.rows(
-        'SELECT name, "unique", origin FROM pragma_index_list(?)',
+        'SELECT name, "unique", origin FROM pragma_index_list(?,\'main\')',
         [name],
       )) {
-        const cols = await this.rows('SELECT name FROM pragma_index_info(?) ORDER BY seqno', [idx])
+        const cols = await this.rows("SELECT name FROM pragma_index_info(?,'main') ORDER BY seqno", [idx])
         t.indexes.push({
           name: String(idx),
           columns: cols.map((c) => String(c[0] ?? tr('(表达式)'))),
@@ -171,7 +193,7 @@ export class SqliteDriver extends Driver {
   }
   async ddl(t: Table) {
     const rows = await this.rows(
-      "SELECT sql FROM sqlite_schema WHERE tbl_name = ? AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'view' THEN 0 ELSE 1 END, name",
+      "SELECT sql FROM main.sqlite_schema WHERE tbl_name = ? AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'view' THEN 0 ELSE 1 END, name",
       [t.name],
     )
     return rows.map((r) => String(r[0]) + ';').join('\n\n')

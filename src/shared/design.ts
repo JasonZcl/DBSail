@@ -1,6 +1,6 @@
 import { tr } from './i18n'
 import { isOceanBase, isPg, queryOnly, type Engine } from './model'
-import { quote, literal, isMysql, isNumeric, tableName } from './sql'
+import { type SqlScope, quote, literal, isMysql, isNumeric, tableName } from './sql'
 
 export interface DraftColumn {
   name: string
@@ -251,7 +251,7 @@ export function columnDef(e: Engine, c: DraftColumn) {
   }
   return e === 'oracle' || e === 'firebird' ? def + constraints : def
 }
-export function createSql(e: Engine, name: string, columns: DraftColumn[], schema?: string) {
+export function createSql(e: Engine, name: string, columns: DraftColumn[], schema?: SqlScope) {
   if (queryOnly(e)) throw new Error(tr('当前引擎仅支持只读查询'))
   const q = (s: string) => quote(e, check(s))
   const t = tableName(e, check(name), schema)
@@ -269,7 +269,7 @@ export function createSql(e: Engine, name: string, columns: DraftColumn[], schem
         'FOREIGN KEY (' +
           q(c.name) +
           ') REFERENCES ' +
-          tableName(e, check(c.ref), schema) +
+          tableName(e, check(c.ref), e === 'sqlite' || e === 'duckdb' ? undefined : schema) +
           ' (' +
           q(c.target) +
           ')',
@@ -285,7 +285,7 @@ export function alterSql(
   selected: string[],
   target: string,
   unique: boolean,
-  schema?: string,
+  schema?: SqlScope,
 ) {
   if (queryOnly(e)) throw new Error(tr('当前引擎仅支持只读查询'))
   const q = (s: string) => quote(e, check(s))
@@ -317,5 +317,8 @@ export function alterSql(
   if (!selected.length) throw new Error(tr('请选择字段'))
   if (op === 'drop') return prefix + 'DROP COLUMN ' + q(selected[0]) + ';'
   if (op === 'rename') return prefix + 'RENAME COLUMN ' + q(selected[0]) + ' TO ' + q(target) + ';'
-  return `CREATE ${unique ? 'UNIQUE ' : ''}INDEX ${q(target)} ON ${t} (${selected.map(q).join(', ')});`
+  // SQLite qualifies the index name, and expects an unqualified table.
+  const index = e === 'sqlite' ? tableName(e, check(target), schema) : q(target)
+  const table = e === 'sqlite' ? q(name) : t
+  return `CREATE ${unique ? 'UNIQUE ' : ''}INDEX ${index} ON ${table} (${selected.map(q).join(', ')});`
 }

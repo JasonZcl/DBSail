@@ -1,3 +1,4 @@
+import { objectScope, type SqlScope } from '../shared/sql'
 import { tr, shortcut, rowCount, language } from '../shared/i18n'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
@@ -115,14 +116,14 @@ interface Props {
   grid: Grid
   profile: string
   name: string
-  schema?: string
+  schema?: SqlScope
   tab?: TableTab
   drill?: (row: Cell[]) => void
   cellTone?: (row: Cell[], column: number) => string
 }
 export default function DataGrid({ grid, profile, name, tab, drill, cellTone, schema: sourceSchema }: Props) {
   const p = profileBy(profile)!
-  const schema = tab ? p.schema : sourceSchema
+  const schema = tab ? objectScope(p, get().catalogs[profile]) : sourceSchema
   const table = tab ? tableBy(profile, tab.table) : undefined
   const unknownBinary =
     !!table && grid.fields.some((c, i) => c.binary && !isBinary(table.columns[i]?.type ?? ''))

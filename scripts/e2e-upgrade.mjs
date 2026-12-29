@@ -20,10 +20,12 @@ const name = '旧版样例连接',
   note = '保留测试 🚢 00001'
 const dbFile = join(dir, '升级数据库.db')
 const portFile = join(dir, 'DevToolsActivePort')
-const raw = process.env.DBSAIL_E2E_CONFIG
-  ? JSON.parse(readFileSync(process.env.DBSAIL_E2E_CONFIG, 'utf8'))
-  : []
-const local = raw.find(
+const pgDirectory = process.argv.includes('--pg-directory')
+const raw =
+  !pgDirectory && process.env.DBSAIL_E2E_CONFIG
+    ? JSON.parse(readFileSync(process.env.DBSAIL_E2E_CONFIG, 'utf8'))
+    : []
+let local = raw.find(
   (c) =>
     c.profile.engine === 'postgres' &&
     c.profile.host === '127.0.0.1' &&
@@ -32,7 +34,7 @@ const local = raw.find(
 )
 let vault = false
 
-async function exercise(file, seed) {
+async function exercise(file, seed, restoredTargets = false) {
   rmSync(portFile, { force: true })
   const env = { ...process.env, DBSAIL_HOME: dir, DBSAIL_DEV: '0', DBSAIL_UI_TEST: '1' }
   const proc = spawn(
@@ -82,7 +84,22 @@ async function exercise(file, seed) {
       await expect(dialog()).toHaveCount(0)
       await expect(page.locator('.tab.active')).toContainText(title)
     }
-    if (seed) {
+    if (restoredTargets) {
+      await page.locator('.tab').filter({ hasText: '旧版登录测试' }).click()
+      await expect(editor()).toContainText('current_database()')
+      await expect(page.locator('.source-schema')).toContainText('postgres / public')
+      await key('Control+Enter')
+      await expect(page.locator('.grid-row .cell').nth(1)).toHaveText('postgres')
+      await button('收藏夹').click()
+      await page.locator('.favorite button').first().click()
+      await expect(page.locator('.source-schema')).toContainText('accounts / public')
+      await expect(page.locator('.grid-row .cell').first()).toHaveText('71')
+      await button('脚本库').click()
+      await page.locator('.script-item').filter({ hasText: '旧版登录测试' }).click()
+      await expect(page.locator('.source-schema')).toContainText('postgres / public')
+      await expect(page.locator('.dialog')).toHaveCount(0)
+      console.log('PASS former default, stored SQL and favorite still have the correct targets after restart')
+    } else if (seed) {
       await expect(page.locator('.grid-row').first()).toContainText('林知夏')
       assert.ok(existsSync(join(dir, 'workspace', 'sail-demo.db')))
       if (local) {
@@ -100,12 +117,13 @@ async function exercise(file, seed) {
           .fill(p.schema || 'public')
         const remember = dialog().getByRole('switch', { name: /记住密码/ })
         vault = await remember.isEnabled()
+        if (pgDirectory) assert.ok(vault, 'This upgrade check requires the encrypted system vault')
         if (vault) await remember.click()
         await button('保存并连接').click()
         // The sample SQLite tab already has a visible schema during connection.
         await expect(page.locator('.source-picker')).toContainText('旧版凭据')
         await expect(page.locator('.source-schema')).toBeVisible()
-        await type('SELECT 42002 AS migrated;')
+        await type('SELECT 42002 AS migrated, current_database() AS db;')
         await save('旧版登录测试')
         assert.equal(
           readFileSync(join(dir, 'workspace', 'connections.json'), 'utf8').includes(local.password),
@@ -160,6 +178,36 @@ async function exercise(file, seed) {
         await page.locator('.tab').filter({ hasText: '旧版登录测试' }).click()
         await key('Control+Enter')
         await expect(page.locator('.grid-row').first()).toContainText('42002')
+        if (pgDirectory) {
+          const rail = page.locator('nav.rail button').first()
+          if (!(await rail.evaluate((el) => el.classList.contains('active')))) await rail.click()
+          const source = page
+            .locator('.tree-group')
+            .filter({ has: page.locator('.connection-node').filter({ hasText: '旧版凭据' }) })
+          await expect(source.locator('.connection-node .pg-count')).toHaveText('4 / 4')
+          await source.locator('.pg-database [aria-label="accounts"]').click()
+          await expect(source.locator('.tree-object[title=customers]')).toHaveCount(1)
+          await expect(page.locator('.source-schema')).toContainText('postgres / public')
+          await expect(page.locator('.dialog')).toHaveCount(0)
+          await source.locator('.tree-object[title=customers] .tree-title').dblclick()
+          await expect(page.locator('.grid-row .cell').first()).toHaveText('71')
+          await expect(page.locator('.connection-node')).toHaveCount(3)
+          console.log('PASS upgraded PostgreSQL source, reused encrypted credentials across databases')
+          const menu = (text) => page.locator('.pop-menu button').filter({ hasText: text }).first()
+          await source.locator('.tree-object[title=customers]').click({ button: 'right' })
+          await menu('添加到收藏夹').click()
+          await source.locator('.connection-node').click({ button: 'right' })
+          await menu('编辑连接').click()
+          await dialog().locator('input[list=databases]').fill('accounts')
+          await button('保存并连接').click()
+          await expect(page.locator('.source-schema')).toContainText('accounts / public')
+          await expect(dialog()).toHaveCount(0)
+          await page.locator('.tab').filter({ hasText: '旧版登录测试' }).click()
+          await expect(page.locator('.source-schema')).toContainText('postgres / public')
+          await key('Control+Enter')
+          await expect(page.locator('.grid-row .cell').nth(1)).toHaveText('postgres')
+          console.log('PASS changing default database preserves open SQL and uses the previous database')
+        }
       }
     }
     // Wait for the workbench to be idle. Another foreground application can
@@ -201,9 +249,22 @@ try {
   db.exec('CREATE TABLE upgrade_fixture(note TEXT)')
   db.prepare('INSERT INTO upgrade_fixture VALUES(?)').run(note)
   db.close()
-  await exercise(prior, true)
-  console.log('Old application saved settings and exited')
-  await exercise(fresh, false)
+  const upgrade = async () => {
+    await exercise(prior, true)
+    console.log('Old application saved settings and exited')
+    await exercise(fresh, false)
+    if (pgDirectory) await exercise(fresh, false, true)
+  }
+  if (pgDirectory) {
+    const { cluster } = await import('./e2e-postgres.mjs')
+    await cluster(async ({ port, password }) => {
+      local = {
+        profile: { host: '127.0.0.1', port, user: 'analyst', database: 'postgres', schema: 'public' },
+        password,
+      }
+      await upgrade()
+    })
+  } else await upgrade()
 } finally {
   await dispose()
 }

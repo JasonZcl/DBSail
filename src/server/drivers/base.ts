@@ -1,10 +1,20 @@
 import { tr } from '../../shared/i18n'
 import type { Tunnel } from '../ssh'
-import type { Cell, Grid, Profile, Table, Catalog, Column, TxOp } from '../../shared/model'
+import type {
+  Cell,
+  Grid,
+  Profile,
+  Table,
+  Catalog,
+  Column,
+  TxOp,
+  Output,
+  DatabaseDirectory,
+} from '../../shared/model'
 import { MAX_BYTES, isMysql } from '../../shared/model'
 import { quote, Binder, columnValue } from '../../shared/sql'
 
-export type Probe = { version: string; databases: string[]; schemas: string[] }
+export type Probe = Output<'test'>
 export type TransactionOp = TxOp | 'save' | 'rollbackTo' | 'release'
 export const EMPTY = (): Grid => ({ fields: [], rows: [], more: false, affected: 0 })
 export function cell(value: unknown): Cell {
@@ -66,12 +76,23 @@ export abstract class Driver {
     protected readonly password: string,
     protected readonly tunnel?: Tunnel,
   ) {}
+  get disconnected() {
+    return false
+  }
   abstract open(testOnly?: boolean): Promise<void>
   abstract close(): Promise<void>
   abstract probe(): Promise<Probe>
   abstract query(sql: string, params?: Cell[], max?: number): Promise<Grid>
   abstract stream(sql: string, params: Cell[]): AsyncGenerator<unknown[]>
-  abstract catalog(): Promise<Catalog>
+  abstract catalog(schema?: string): Promise<Catalog>
+  async directory(): Promise<DatabaseDirectory> {
+    const data = await this.probe()
+    return {
+      databases: data.databases,
+      schemaStats:
+        data.schemaStats ?? data.schemas.map((name) => ({ name, tables: 0, views: 0, unloaded: true })),
+    }
+  }
   abstract ddl(t: Table): Promise<string>
   async insertMany(prefix: string, rows: Cell[][], types: string[]): Promise<Grid> {
     const bind = new Binder(this.profile.engine)

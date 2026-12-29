@@ -8,8 +8,37 @@ import { literal } from '../../shared/sql'
 import { publish } from '../files'
 import { Driver, EMPTY, col, collector, obj } from './base'
 
+// The shared object lives only in one isolated worker. The last connection
+// releases the file before its close acknowledgement is sent to the parent.
+export class DuckFile {
+  private opening?: Promise<DuckDBInstance>
+  private path?: string
+  private readOnly?: boolean
+  private users = 0
+  async acquire(file: string, readOnly: boolean, open: () => Promise<DuckDBInstance>) {
+    if (this.opening && (file !== this.path || this.readOnly !== readOnly))
+      throw Error(tr('工作区路径已更改，请重新选择 DuckDB 文件'))
+    this.path = file
+    this.readOnly = readOnly
+    const task = (this.opening ??= open())
+    this.users++
+    try {
+      return await task
+    } catch (e) {
+      if (!--this.users) this.opening = undefined
+      throw e
+    }
+  }
+  release(instance: DuckDBInstance) {
+    if (!--this.users) {
+      this.opening = undefined
+      instance.closeSync()
+    }
+  }
+}
 // Loading the native library is deferred until this engine is selected.
 export class DuckDriver extends Driver {
+  file = new DuckFile()
   private api!: typeof import('@duckdb/node-api')
   private instance?: DuckDBInstance
   private db!: DuckDBConnection
@@ -23,21 +52,32 @@ export class DuckDriver extends Driver {
       throw new Error(tr('无法加载 DuckDB 本机驱动，请使用与当前系统和架构匹配的安装包。'))
     }
     // Disable file/network functions and extension installation before opening
-    // the catalog. Lock the configuration after selecting the requested schema.
-    this.instance = await this.api.DuckDBInstance.create(file, {
-      access_mode: this.profile.readOnly ? 'READ_ONLY' : 'READ_WRITE',
-      threads: '2',
-      memory_limit: '512MB',
-      temp_directory: '',
-      allow_community_extensions: 'false',
-      autoinstall_known_extensions: 'false',
-      autoload_known_extensions: 'false',
-      allow_persistent_secrets: 'false',
-      enable_external_access: 'false',
-    })
+    // the catalog. Lock configuration once per file, not per connection.
+    this.instance = await this.file.acquire(file, this.profile.readOnly, () =>
+      this.api.DuckDBInstance.create(file, {
+        lock_configuration: 'true',
+        access_mode: this.profile.readOnly ? 'READ_ONLY' : 'READ_WRITE',
+        threads: '2',
+        memory_limit: '512MB',
+        temp_directory: '',
+        allow_community_extensions: 'false',
+        autoinstall_known_extensions: 'false',
+        autoload_known_extensions: 'false',
+        allow_persistent_secrets: 'false',
+        enable_external_access: 'false',
+      }),
+    )
     this.db = await this.instance.connect()
-    await this.query('SET schema = ' + literal('duckdb', this.schema))
-    await this.query('SET lock_configuration = true')
+    if (this.profile.schema) await this.useSchema(this.schema)
+  }
+  async useSchema(schema: string) {
+    // SET schema parses a catalog path. A dot inside a name is data.
+    await this.query('SET schema = ' + literal('duckdb', this.q(schema)))
+    this.profile.schema = schema
+  }
+  async prepareStatement() {
+    if ((await this.scalar('SELECT current_schema()')) !== this.schema)
+      throw Error(tr('架构「{0}」不存在或当前账号没有使用权限。', this.schema))
   }
   async createFile() {
     // DuckDB will not initialize an existing zero-byte file. Publish a closed
@@ -74,7 +114,7 @@ export class DuckDriver extends Driver {
     try {
       this.db?.closeSync()
     } finally {
-      this.instance.closeSync()
+      this.file.release(this.instance)
       this.instance = undefined
     }
   }
@@ -183,10 +223,27 @@ export class DuckDriver extends Driver {
       ).map(([n]) => String(n)),
     }
   }
-  async catalog() {
+  async directory() {
+    const stats = await this.rows(`WITH objects AS (
+      SELECT schema_name,1 AS tables,0 AS views FROM duckdb_tables() WHERE database_name=current_database() AND NOT internal
+      UNION ALL SELECT schema_name,0,1 FROM duckdb_views() WHERE database_name=current_database() AND NOT internal
+    ) SELECT s.schema_name,coalesce(sum(o.tables),0),coalesce(sum(o.views),0)
+      FROM duckdb_schemas() s LEFT JOIN objects o USING(schema_name)
+      WHERE s.database_name=current_database() GROUP BY s.schema_name ORDER BY s.schema_name`)
+    return {
+      databases: [basename(this.profile.file)],
+      schemaStats: stats.map(([name, tables, views]) => ({
+        name: String(name),
+        tables: Number(tables),
+        views: Number(views),
+      })),
+    }
+  }
+  async catalog(schema = this.schema) {
+    const catalog = String(await this.scalar('SELECT current_database()'))
     const defs = new Map<string, Table>()
     const scope = 'database_name=current_database() AND schema_name=$1'
-    const args = [this.schema]
+    const args = [schema]
     const tables = await this.rows(
       `SELECT table_name, 'table', comment FROM duckdb_tables() WHERE ${scope} AND NOT internal
        UNION ALL SELECT view_name, 'view', comment FROM duckdb_views() WHERE ${scope} AND NOT internal
@@ -255,9 +312,10 @@ export class DuckDriver extends Driver {
     }
     return {
       version: (await this.probe()).version,
-      schema: this.schema,
+      catalog,
+      schema,
       database: basename(this.profile.file),
-      tables: [...defs.values()],
+      tables: [...defs.values()].map((t) => ({ ...t, catalog, schema })),
     }
   }
   async ddl(t: Table) {

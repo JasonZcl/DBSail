@@ -72,7 +72,7 @@ export const ports: Record<Engine, number> = {
 }
 export const isFileEngine = (e: Engine) => e === 'sqlite' || e === 'duckdb'
 export const isPg = (e: Engine) => e === 'postgres' || e === 'cockroachdb'
-export const hasSchemas = (e: Engine) => isPg(e) || e === 'sqlserver' || e === 'oracle'
+export const hasSchemas = (e: Engine) => isPg(e) || e === 'sqlserver' || e === 'oracle' || e === 'duckdb'
 export const isOceanBase = (e: Engine) => e === 'oceanbase' || e === 'seekdb'
 export const isMysql = (e: Engine) => e === 'mysql' || e === 'mariadb' || e === 'tidb' || isOceanBase(e)
 export const implicitDdl = (e: Engine) => isMysql(e) || e === 'oracle'
@@ -104,7 +104,7 @@ export const inspectorNames: Record<InspectorEngine, string> = {
   },
 }
 export const canSwitchDatabase = (e: Engine) =>
-  !isFileEngine(e) && !isSearch(e) && e !== 'questdb' && e !== 'firebird' && e !== 'prometheus'
+  e !== 'sqlite' && !isSearch(e) && e !== 'questdb' && e !== 'firebird' && e !== 'prometheus'
 export const environments = {
   get local() {
     return tr('本地')
@@ -232,6 +232,11 @@ export interface IndexDef {
   sql?: string
 }
 export interface Table {
+  // Keep the object and its DDL navigable even when its fields cannot be
+  // read. Some servers omit the fields without returning a diagnostic.
+  columnError?: string | true
+  materialized?: 'populated' | 'unpopulated'
+  catalog?: string
   name: string
   schema?: string
   kind: 'table' | 'view'
@@ -241,7 +246,48 @@ export interface Table {
   transactional?: boolean
   comment?: string
 }
+export interface SchemaSummary {
+  unloaded?: boolean
+  name: string
+  tables: number
+  views: number
+}
+export type ObjectKind = 'table' | 'view' | 'column'
+export interface ObjectQuery {
+  term: string
+  kind: ObjectKind | 'all'
+  exact: boolean
+  limit: number
+  schemas?: string[]
+}
+export interface ObjectHit {
+  schema: string
+  table: string
+  name: string
+  kind: ObjectKind
+}
+export const supportsViewUsage = (engine: Engine) =>
+  ['sqlite', 'duckdb', 'postgres', 'mysql', 'mariadb'].includes(engine)
+export interface ViewEvidence {
+  mode: 'catalog' | 'sql'
+  items: { name: string; sql?: string }[]
+  partial: boolean
+}
+export interface ObjectMatches {
+  items: ObjectHit[]
+  more: boolean
+}
+export interface DatabaseDirectory {
+  limited?: boolean
+  databases: string[]
+  schemaStats: SchemaSummary[]
+}
 export interface Catalog {
+  // SQL Server resolves handwritten unqualified SQL against the login's schema.
+  defaultSchema?: string
+  // Logical DuckDB catalog, which can differ from the file name.
+  catalog?: string
+  directory?: DatabaseDirectory
   collections?: MongoCollection[]
   indices?: string[]
   indexKinds?: Record<string, 'index' | 'alias' | 'stream'>
@@ -371,6 +417,7 @@ export interface ParamValue {
   value: Cell
 }
 export interface ExecArgs {
+  object?: string
   parameters?: ParamValue[]
   sql: string
   maxRows: number
@@ -419,11 +466,19 @@ export interface Requests {
   importProfiles: [{ file: string }, Profile[]]
   save: [Credentials, Profile]
   sibling: [Id & { name: string; database: string; schema: string; remember: boolean }, Profile]
-  test: [Credentials, { version: string; databases: string[]; schemas: string[] }]
+  test: [
+    Credentials,
+    { version: string; databases: string[]; schemas: string[]; schemaStats?: SchemaSummary[] },
+  ]
   remove: [Id, void]
+  pgBrowse: [
+    Id & { database: string; schema?: string; auto?: boolean; search?: ObjectQuery },
+    { directory: DatabaseDirectory; catalog?: Catalog; matches?: ObjectMatches },
+  ]
   connect: [Id & { password?: string; sshSecret?: string; resume?: string }, Catalog]
   disconnect: [Id, void]
   catalog: [Id, Catalog]
+  viewUsage: [Id & { table: string }, ViewEvidence]
   indexSchema: [Id & { index: string }, SearchSchema]
   indexSearch: [Id & SearchSelection & { size: number; cursor?: string }, SearchPage]
   indexExport: [Id & SearchSelection & { expected: number; name: string }, SavedFile | null]
@@ -485,6 +540,7 @@ export type Method = keyof Requests
 export type Params<M extends Method> = Requests[M][0]
 export type Output<M extends Method> = Requests[M][1]
 export interface ResponsePacket {
+  versions?: Record<string, string>
   ok: boolean
   data?: unknown
   error?: string

@@ -1,5 +1,5 @@
 import { tr } from './i18n'
-import type { Engine, Table, Cell, Change, Browse, Column, ParamValue } from './model'
+import type { Engine, Table, Cell, Change, Browse, Column, ParamValue, Profile, Catalog } from './model'
 import { isMysql, isOceanBase, isPg, operators } from './model'
 export { isMysql } from './model'
 
@@ -16,10 +16,33 @@ export function quote(e: Engine, name: string) {
   if (e === 'clickhouse') name = name.replaceAll('\\', '\\\\')
   return q + name.replaceAll(q, q + q) + q
 }
-// SQL Server has no per-session search_path. Qualify every generated table
-// reference so edits cannot fall through to a different default schema.
-export function tableName(e: Engine, name: string, schema?: string) {
-  return (e === 'sqlserver' && schema ? quote(e, schema) + '.' : '') + quote(e, name)
+// A DuckDB temporary table can even shadow main.name. Keep each identifier
+// separate: both the catalog and the schema can themselves contain dots.
+export type SqlScope = string | { catalog: string; schema: string }
+export function scopeOf(t: { schema?: string; catalog?: string }): SqlScope | undefined {
+  return t.catalog && t.schema ? { catalog: t.catalog, schema: t.schema } : t.schema
+}
+export function objectScope(p: Profile, catalog?: Catalog): SqlScope {
+  if (p.engine === 'duckdb' && catalog?.catalog) return { catalog: catalog.catalog, schema: catalog.schema }
+  return isMysql(p.engine) || p.engine === 'clickhouse' ? p.database : p.schema
+}
+export function tableName(e: Engine, name: string, scope?: SqlScope) {
+  const schema = typeof scope === 'string' ? scope : scope?.schema
+  const catalog = typeof scope === 'object' ? scope.catalog : undefined
+  const parts: string[] = []
+  if ((e === 'duckdb' || e === 'sqlserver') && catalog) parts.push(catalog)
+  if (
+    schema &&
+    (isPg(e) ||
+      isMysql(e) ||
+      e === 'clickhouse' ||
+      e === 'oracle' ||
+      e === 'sqlserver' ||
+      e === 'duckdb' ||
+      (e === 'sqlite' && schema === 'main'))
+  )
+    parts.push(schema)
+  return [...parts, name].map((part) => quote(e, part)).join('.')
 }
 // Only for SELECTs generated here. Never rewrite user SQL.
 export function limitSelect(e: Engine, sql: string, limit: number, join = ' ') {
@@ -342,7 +365,10 @@ export function warning(s: Statement, production: boolean): string | undefined {
   if (production && (!isRead(s) || s.words[0] === 'WITH')) return tr('将在生产环境执行变更')
 }
 export function isDDL(s: Statement) {
-  return ['CREATE', 'DROP', 'RENAME', 'ALTER', 'TRUNCATE', 'REINDEX', 'COMMENT', 'RECREATE'].includes(verb(s))
+  return (
+    ['CREATE', 'DROP', 'RENAME', 'ALTER', 'TRUNCATE', 'REINDEX', 'COMMENT', 'RECREATE'].includes(verb(s)) ||
+    (verb(s) === 'REFRESH' && s.words[1] === 'MATERIALIZED' && s.words[2] === 'VIEW')
+  )
 }
 export function isNumeric(type: string, engine?: Engine) {
   // LONG in Oracle stores text. Only QuestDB uses it for signed 64-bit integers.
@@ -591,7 +617,7 @@ export function pageSql(e: Engine, t: Table, p: Browse, preview = false) {
       )
   }
   const base =
-    ' FROM ' + tableName(e, t.name, t.schema) + (clauses.length ? ' WHERE ' + clauses.join(' AND ') : '')
+    ' FROM ' + tableName(e, t.name, scopeOf(t)) + (clauses.length ? ' WHERE ' + clauses.join(' AND ') : '')
   // Sort by the source value, not a projected text alias (e.g. DECIMAL).
   const orderKey = (name: string) => (e === 'sqlserver' || e === 'oracle' ? q(t.name) + '.' : '') + q(name)
   const keys = t.columns.filter((c) => c.pk && c.name !== p.sort?.column).map((c) => orderKey(c.name))
@@ -650,7 +676,7 @@ export function changeSql(e: Engine, table: Table, change: Change, preview = fal
   if (table.kind !== 'table') throw new Error(tr('视图仅支持浏览'))
   const b = new Binder(e, preview),
     q = (s: string) => b.q(s),
-    target = tableName(e, table.name, table.schema)
+    target = tableName(e, table.name, scopeOf(table))
   const names = Object.keys(change.values)
   const valueFor = (key: string) => b.bind(columnValue(e, findColumn(table, key).type, change.values[key]))
   for (const name of names) {
@@ -733,7 +759,7 @@ export function changeSql(e: Engine, table: Table, change: Change, preview = fal
   }
   return { sql, params: b.values }
 }
-export function insertScript(e: Engine, table: string, fields: string[], rows: Cell[][], schema?: string) {
+export function insertScript(e: Engine, table: string, fields: string[], rows: Cell[][], schema?: SqlScope) {
   const prefix = `INSERT INTO ${tableName(e, table, schema)} (${fields.map((n) => quote(e, n)).join(', ')}) VALUES `
   return rows.map((row) => prefix + '(' + row.map((val) => literal(e, val)).join(', ') + ');').join('\n')
 }

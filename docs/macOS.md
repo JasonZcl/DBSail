@@ -4,8 +4,8 @@
 
 | 芯片 | 安装包 |
 | --- | --- |
-| Apple M 系列 | `DBSail-0.7.0-macos-arm64.pkg` |
-| Intel | `DBSail-0.7.0-macos-x64.pkg` |
+| Apple M 系列 | `DBSail-0.7.4-macos-arm64.pkg` |
+| Intel | `DBSail-0.7.4-macos-x64.pkg` |
 
 这两个安装包未经 Apple Developer ID 签名或公证。目前只在 Windows 上验证了包结构、架构和文件完整性，未在 Mac 真机上安装或运行。系统可能阻止安装或启动。请保留系统安全设置，必要时改用 Web 版或在本机从源码构建。
 
@@ -27,7 +27,7 @@ Intel 机型将 arm64 改为 x64。不传架构时生成两个安装包。原生
 codesign --verify --deep --strict --verbose=2 /Applications/DBSail.app
 ```
 
-在 Mac 上验证 SQL 编辑、⌘+Enter 运行、⌘+, 偏好设置、⌘+W 关闭标签、⌘+Q 退出保护、系统外观切换、SQLite 文件选择和 DuckDB 的创建、导入、备份与重连。
+在 Mac 上验证 SQL 编辑、⌘+Enter 运行、⌘+Shift+O 搜索数据库对象、Option+F7 查找表引用、⌘+, 偏好设置、⌘+W 关闭标签、⌘+Q 退出保护、系统外观切换、SQLite 文件选择和 DuckDB 的创建、导入、备份与重连。
 
 [Electron 打包与签名](https://www.electronjs.org/docs/latest/tutorial/code-signing) · [Apple 签名检查](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html) · [Apple 公证](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
 
@@ -47,4 +47,4 @@ npm.cmd run verify:mac
 
 With Node.js 24.15 or a compatible newer version installed, run `npm ci`, `npm run check` and `npm run package:mac -- arm64` in the source directory. Use `x64` for an Intel Mac. Omit the architecture to build both archives. The native build signs the local bundle ad hoc and checks it with codesign. Cross-platform builds use `DBSAIL_RCODESIGN`. Archive checks do not replace testing on macOS.
 
-Use ⌘+Enter to run a query, ⌘+, for Preferences, ⌘+W to close a tab, ⌘+. to request cancellation, and ⌘+Q to quit. Before distributing a build, test file selection, DuckDB backups, SQL execution, system color changes, pending changes at quit and restart on the target architecture.
+Use ⌘+Enter to run a query, ⌘+Shift+O to search database objects, Option+F7 for table usages, ⌘+, for Preferences, ⌘+W to close a tab, ⌘+. to request cancellation, and ⌘+Q to quit. Before distributing a build, test file selection, DuckDB backups, SQL execution, system color changes, pending changes at quit and restart on the target architecture.

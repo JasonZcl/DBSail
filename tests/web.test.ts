@@ -343,3 +343,70 @@ test('Web requests can change language on existing workers without translating q
     }),
   )
 })
+
+test('Editing a source invalidates stale web requests before SQL, transfers and profile writes', async (t) => {
+  const dir = root()
+  const server = await startWeb({ root: dir, spawn: spawnNode })
+  t.after(async () => {
+    await server.close()
+    clean(dir)
+  })
+  const request = (method: string, payload?: unknown, versions?: unknown) =>
+    fetch(server.origin + '/api', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + server.url.split('#')[1] },
+      body: JSON.stringify({ method, payload, versions, transactions: {} }),
+    })
+  const send = async (method: string, payload?: unknown, versions?: unknown) =>
+    (await request(method, payload, versions)).json() as Promise<any>
+  const created = await send('save', {
+    profile: { ...blankProfile('sqlite'), file: 'old.db', name: 'first' },
+    create: true,
+  })
+  assert.equal(created.ok, true, created.error)
+  const profile = created.data
+  const id = profile.id
+  const old = (await send('init')).versions
+  assert.ok(old[id])
+  assert.equal(old[id], created.versions[id])
+  assert.equal((await request('connect', { id }, { [id]: 'invalid' })).status, 400)
+  const updated = await send('save', { profile: { ...profile, name: 'second' } }, old)
+  assert.equal(updated.ok, true, updated.error)
+  const current = updated.versions
+  assert.notEqual(current[id], old[id])
+  assert.equal((await send('connect', { id }, current)).ok, true)
+  for (const [method, payload] of [
+    ['connect', { id }],
+    ['execute', { id, sql: 'CREATE TABLE wrong_target (id INTEGER)', maxRows: 1, approved: true }],
+    ['transaction', { id, action: 'begin' }],
+    ['disconnect', { id }],
+    ['compareRows', { source: DEMO_ID, target: id, table: 'orders', destination: 'orders' }],
+    [
+      'transfer',
+      {
+        source: id,
+        target: DEMO_ID,
+        table: 'orders',
+        destination: 'orders',
+        mapping: [{ from: 'id', to: 'id' }],
+        limit: 2,
+      },
+    ],
+    ['save', { profile }],
+    ['remove', { id }],
+  ] as const) {
+    const stale = await send(method, payload, old)
+    assert.equal(stale.code, 'SOURCE_CHANGED', method + ' ' + stale.error)
+    assert.equal(stale.connection, id)
+    assert.equal(stale.versions, undefined)
+  }
+  const verified = await send(
+    'execute',
+    { id, sql: "SELECT count(*) FROM sqlite_master WHERE name='wrong_target'", maxRows: 1 },
+    current,
+  )
+  assert.equal(verified.ok, true, verified.error)
+  assert.deepEqual(verified.data.results[0].rows, [[0]])
+  assert.equal((await send('remove', { id }, current)).ok, true)
+  assert.equal((await send('connect', { id }, current)).code, 'SOURCE_CHANGED')
+})

@@ -1,3 +1,7 @@
+import { columnProblem } from '../shared/catalogTools'
+import { scopeOf } from '../shared/sql'
+import { DatabaseTree, branchMatches, TreeExpansion, useTreeExpansion, treeRefresh } from './DatabaseTree'
+import { sourceId } from '../shared/connectionScope'
 import { HistoryPanel } from './HistoryPanel'
 import { language, tr, columnCount } from '../shared/i18n'
 import { useEffect, useRef, useState } from 'react'
@@ -12,6 +16,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
+  CircleAlert,
   CircleHelp,
   Code2,
   Copy,
@@ -65,6 +70,7 @@ import {
   type Profile,
   type Script,
   type Table,
+  type Catalog,
 } from '../shared/model'
 import { recipes } from '../shared/demo'
 import { call, native } from './api'
@@ -72,6 +78,7 @@ import { quote, tableName } from '../shared/sql'
 import { Button, cx, drag, Empty, EngineIcon, IconButton } from './primitives'
 import {
   activeTab,
+  catalogBy,
   ask,
   context,
   copyText,
@@ -95,6 +102,7 @@ import {
   openER,
   openInspector,
   openSql,
+  openStoredSql,
   openTable,
   refresh,
   selectFrom,
@@ -146,7 +154,7 @@ export function changePane(key: Pane, toggle = false) {
 export function Rail() {
   const active = useApp((s) => (s.hideSide ? '' : s.pane))
   const tabKind = useApp((s) => activeTab(s)?.kind)
-  const engine = useApp((s) => s.profiles.find((p) => p.id === s.connection)?.engine)
+  const engine = useApp((s) => profileBy(s.connection, s)?.engine)
   const title = isNonSql(engine) ? inspectorNames[engine] : tr('数据库关系图')
   return (
     <nav className="rail" aria-label={tr('主导航')}>
@@ -210,7 +218,7 @@ export function Rail() {
   )
 }
 export function profileMenu(p: Profile): MenuEntry[] {
-  const cat = get().catalogs[p.id]
+  const cat = get().catalogs[p.id] ?? get().sourceTrees[p.id]
   const redis = p.engine === 'redis',
     mongo = p.engine === 'mongodb'
   const sqlActions: MenuEntry[] = isNonSql(p.engine) ? [] : sqlProfileActions(p)
@@ -238,10 +246,25 @@ export function profileMenu(p: Profile): MenuEntry[] {
     ...(canSwitchDatabase(p.engine)
       ? [
           {
-            text: p.engine === 'oracle' ? tr('打开其他架构…') : tr('打开其他数据库…'),
+            text:
+              p.engine === 'postgres'
+                ? tr('选择数据库或架构')
+                : p.engine === 'oracle' || p.engine === 'duckdb'
+                  ? tr('打开其他架构…')
+                  : tr('打开其他数据库…'),
             icon: PlugZap,
             disabled: !cat || !!get().jobs[p.id],
             run: () => openModal({ kind: 'sibling', profile: p.id }),
+          },
+        ]
+      : []),
+    ...(canSwitchDatabase(p.engine) && cat
+      ? [
+          {
+            text: tr('会话与事务…'),
+            icon: KeyRound,
+            key: String(Object.keys(get().catalogs).filter((id) => sourceId(id) === p.id).length),
+            run: () => openModal({ kind: 'sessions', profile: p.id }),
           },
         ]
       : []),
@@ -252,6 +275,12 @@ export function profileMenu(p: Profile): MenuEntry[] {
 function sqlProfileActions(p: Profile): MenuEntry[] {
   const cat = get().catalogs[p.id]
   return [
+    {
+      text: tr('搜索数据库对象…'),
+      icon: Search,
+      disabled: !cat && !get().sourceTrees[sourceId(p.id)],
+      run: () => openModal({ kind: 'objectSearch', profile: p.id }),
+    },
     {
       text: tr('跨表查找数据…'),
       icon: Search,
@@ -344,13 +373,22 @@ function profileSettings(p: Profile): MenuEntry[] {
   ]
 }
 export function objectMenu(p: Profile, t: Table): MenuEntry[] {
+  const scoped = async (action: () => void) => {
+    if (!canSwitchDatabase(p.engine) || (await connect(p.id, false))) action()
+  }
   return [
     { text: tr('打开数据'), icon: Table2, run: () => openTable(p.id, t.name) },
     { text: tr('查看结构'), icon: TableProperties, run: () => openTable(p.id, t.name, 'columns') },
     {
+      text: tr('查找表引用…'),
+      icon: Search,
+      run: () => openModal({ kind: 'tableUsages', profile: p.id, table: t.name }),
+    },
+    {
       text: tr('可视化查询…'),
       icon: ListChecks,
-      run: () => openModal({ kind: 'builder', profile: p.id, table: t.name }),
+      disabled: !!t.columnError,
+      run: () => scoped(() => openModal({ kind: 'builder', profile: p.id, table: t.name })),
     },
     { text: tr('生成 SELECT'), icon: Code2, run: () => selectFrom(p.id, t.name) },
     { text: tr('查看 DDL'), icon: FileText, run: () => openTable(p.id, t.name, 'ddl') },
@@ -362,49 +400,60 @@ export function objectMenu(p: Profile, t: Table): MenuEntry[] {
       icon: Star,
       run: () => toggleFavorite(p.id, t.name),
     },
-    ...(t.kind === 'table'
+    ...(t.kind === 'table' && !t.columnError
       ? [
           null,
           {
             text: tr('修改表结构…'),
             icon: PencilRuler,
             disabled: p.readOnly,
-            run: () => openModal({ kind: 'designer', profile: p.id, table: t.name }),
+            run: () => scoped(() => openModal({ kind: 'designer', profile: p.id, table: t.name })),
           },
           {
             text: tr('导入数据…'),
             icon: Upload,
             disabled: p.readOnly,
-            run: () => openModal({ kind: 'import', profile: p.id, table: t.name }),
+            run: () => scoped(() => openModal({ kind: 'import', profile: p.id, table: t.name })),
           },
           {
             text: tr('表数据比对…'),
             icon: GitCompareArrows,
-            run: () => openModal({ kind: 'match', profile: p.id, table: t.name }),
+            run: () => scoped(() => openModal({ kind: 'match', profile: p.id, table: t.name })),
           },
           {
             text: tr('跨库传输…'),
             icon: ArrowRightLeft,
-            run: () => openModal({ kind: 'transfer', profile: p.id, table: t.name }),
+            run: () => scoped(() => openModal({ kind: 'transfer', profile: p.id, table: t.name })),
           },
         ]
       : []),
   ]
 }
 function ObjectBranch({ t, p, query }: { t: Table; p: Profile; query: string }) {
-  const [expanded, expand] = useState(false)
+  const [expanded, expand] = useTreeExpansion('fields:' + p.id + ':' + t.name)
   const focus = useApp((s) => s.focused?.profile === p.id && s.focused?.table === t.name)
   const favorite = useApp((s) => s.favorites.includes(favKey(p.id, t.name)))
   const Icon = t.kind === 'table' ? Table2 : Eye
   function select() {
-    set({ focused: { profile: p.id, table: t.name }, connection: p.id })
+    // Inspecting a table is not a request to change the query destination.
+    set({
+      focused: { profile: p.id, table: t.name },
+      ...(canSwitchDatabase(p.engine) ? {} : { connection: p.id }),
+    })
   }
   return (
     <>
       <div
         className={cx('branch tree-object', focus && 'selected')}
-        title={t.comment || t.name}
+        title={t.columnError ? columnProblem(t) : t.comment || t.name}
         onClick={select}
+        onKeyDown={(e) => {
+          if (e.key !== 'F12' && !(e.altKey && e.key === 'F7')) return
+          e.preventDefault()
+          if (e.repeat || e.nativeEvent.isComposing) return
+          if (e.key === 'F12') void openTable(p.id, t.name, 'columns')
+          else openModal({ kind: 'tableUsages', profile: p.id, table: t.name })
+        }}
         onDoubleClick={() => openTable(p.id, t.name)}
         onContextMenu={(e) => {
           select()
@@ -412,17 +461,23 @@ function ObjectBranch({ t, p, query }: { t: Table; p: Profile; query: string }) 
         }}
       >
         <button
-          aria-label={expanded ? tr('折叠字段') : tr('展开字段')}
+          aria-label={t.columnError ? tr('查看 DDL') : expanded ? tr('折叠字段') : tr('展开字段')}
           className="twisty"
           onDoubleClick={(e) => e.stopPropagation()}
-          onClick={() => expand(!expanded)}
+          onClick={() => (t.columnError ? void openTable(p.id, t.name, 'ddl') : expand(!expanded))}
         >
-          {expanded ? <ChevronDown /> : <ChevronRight />}
+          {t.columnError ? (
+            <CircleAlert className="danger-text" aria-label={tr('字段不可用')} />
+          ) : expanded ? (
+            <ChevronDown />
+          ) : (
+            <ChevronRight />
+          )}
         </button>
         <Icon size={15} className={t.kind === 'table' ? 'table-icon' : 'view-icon'} />
         <button
           draggable="true"
-          onDragStart={(e) => e.dataTransfer.setData('text/plain', tableName(p.engine, t.name, p.schema))}
+          onDragStart={(e) => e.dataTransfer.setData('text/plain', tableName(p.engine, t.name, scopeOf(t)))}
           className="tree-title"
           onKeyDown={(e) => {
             if (e.key === 'Enter') void openTable(p.id, t.name)
@@ -430,6 +485,11 @@ function ObjectBranch({ t, p, query }: { t: Table; p: Profile; query: string }) 
         >
           {t.name}
         </button>
+        {t.materialized && (
+          <small className="materialized-kind" title={tr('物化视图')}>
+            {tr('物化')}
+          </small>
+        )}
         {favorite && <Star size={12} className="gold" fill="currentColor" />}
         <button
           title={tr('更多操作 · ') + t.name}
@@ -460,29 +520,66 @@ function ObjectBranch({ t, p, query }: { t: Table; p: Profile; query: string }) 
     </>
   )
 }
-function SchemaTree({
-  p,
-  query,
-  fold,
-  openTick,
-}: {
-  p: Profile
-  query: string
-  fold: number
-  openTick: number
-}) {
-  const cat = useApp((s) => s.catalogs[p.id]),
-    pending = useApp((s) => s.jobs[p.id]?.action === tr('连接中'))
-  const active = useApp((s) => s.connection === p.id)
-  const [expanded, expand] = useState(!!cat || p.demo),
-    [group, groupSet] = useState({ table: true, view: false })
+function ObjectGroups({ p, cat, query }: { p: Profile; cat: Catalog; query: string }) {
+  const groups = {
+    table: useTreeExpansion('table:' + p.id),
+    view: useTreeExpansion('view:' + p.id),
+  }
   const [max, showMax] = useState(180)
-  useEffect(() => {
-    if (fold) expand(false)
-  }, [fold])
-  useEffect(() => {
-    if (cat && active) expand(true)
-  }, [cat, active, openTick])
+  const firstGroup =
+    canSwitchDatabase(p.engine) && !cat.tables.some((t) => t.kind === 'table') ? 'view' : 'table'
+  const matches = matchingObjects(cat, query)
+  return (
+    <>
+      {' '}
+      {(['table', 'view'] as const).map((kind) => {
+        const objects = matches.filter((t) => t.kind === kind)
+        const [opened, expand] = groups[kind]
+        const open = opened ?? kind === firstGroup
+        const visible = open || !!query
+        if (query && !objects.length) return null
+        return (
+          <div key={kind}>
+            <div className="branch group-name" onClick={() => expand(!open)}>
+              <span className="twisty">{visible ? <ChevronDown /> : <ChevronRight />}</span>
+              {visible ? <FolderOpen size={16} /> : <Folder size={16} />}
+              <button className="tree-title">
+                {kind === 'table'
+                  ? tr(language() === 'en' ? '表列表' : '表')
+                  : tr(language() === 'en' ? '视图列表' : '视图')}
+              </button>
+              <small>{objects.length}</small>
+              {kind === 'table' && !p.readOnly && (
+                <button
+                  className="hover-more"
+                  title={tr('新建表')}
+                  onClick={async (e) => {
+                    e.stopPropagation()
+                    if (canSwitchDatabase(p.engine) && !(await connect(p.id, false))) return
+                    openModal({ kind: 'designer', profile: p.id })
+                  }}
+                >
+                  <Plus size={14} />
+                </button>
+              )}
+            </div>
+            {visible &&
+              objects.slice(0, max).map((t) => <ObjectBranch key={t.name} t={t} p={p} query={query} />)}
+            {visible && objects.length > max && (
+              <button className="link load-more" onClick={() => showMax(max + 180)}>
+                {tr('加载更多')}
+              </button>
+            )}
+            {visible && !objects.length && (
+              <div className="small-empty">{kind === 'table' ? tr('暂无表') : tr('暂无视图')}</div>
+            )}
+          </div>
+        )
+      })}{' '}
+    </>
+  )
+}
+function matchingObjects(cat: Catalog | undefined, query: string) {
   const matches =
     cat?.tables.filter(
       (t) =>
@@ -490,9 +587,85 @@ function SchemaTree({
         t.name.toLowerCase().includes(query) ||
         t.columns.some((c) => c.name.toLowerCase().includes(query)),
     ) ?? []
+  return matches
+}
+function InspectorBranch({ p, cat }: { p: Profile; cat: Catalog }) {
+  if (!isNonSql(p.engine)) return null
+  return (
+    <div
+      className="branch group-name"
+      onClick={async () => {
+        if (await connect(p.id, false)) openInspector(p.id)
+      }}
+    >
+      <span className="twisty" />
+      {p.engine === 'redis' ? (
+        <KeyRound size={15} />
+      ) : p.engine === 'neo4j' ? (
+        <Network size={15} />
+      ) : p.engine === 'prometheus' ? (
+        <ChartSpline size={15} />
+      ) : isSearch(p.engine) ? (
+        <Search size={15} />
+      ) : (
+        <Braces size={15} />
+      )}
+      <button className="tree-title">{inspectorNames[p.engine]}</button>
+      <small>
+        {p.engine === 'redis'
+          ? 'DB ' + p.database
+          : p.engine === 'prometheus'
+            ? cat.metrics?.names.length === 1 && !cat.metrics.limited
+              ? tr('1 个指标')
+              : tr('{0} 个指标', String(cat.metrics?.names.length ?? 0) + (cat.metrics?.limited ? '+' : ''))
+            : p.engine === 'neo4j'
+              ? (cat.graph?.labels.length ?? 0) + tr(' 个标签')
+              : isSearch(p.engine)
+                ? (cat.indices?.length ?? 0) + tr(' 个索引')
+                : (cat.collections?.length ?? 0) + tr(' 个对象')}
+      </small>
+    </div>
+  )
+}
+function SchemaTree({ p, query, fold }: { p: Profile; query: string; fold: number }) {
+  const cat = useApp((s) => s.catalogs[p.id]),
+    pending = useApp((s) => s.jobs[p.id]?.action === tr('连接中'))
+  const active = useApp((s) => sourceId(s.connection) === p.id)
+  const tree = useApp((s) => s.sourceTrees[p.id])
+  const transactions = useApp((s) =>
+    canSwitchDatabase(p.engine)
+      ? Object.keys(s.tx).filter((key) => s.tx[key] && sourceId(key) === p.id).length
+      : 0,
+  )
+  const header = useRef<HTMLDivElement>(null)
+  const connected = !!cat || !!tree
+  const [expanded, expand] = useState(connected || p.demo)
+  const [expansions] = useState(() => new Map<string, boolean>())
+  useEffect(() => {
+    if (!connected) expansions.clear()
+  }, [connected, expansions])
+  useEffect(() => {
+    if (fold) {
+      expansions.clear()
+      expand(false)
+    }
+  }, [fold])
+  useEffect(() => {
+    if (connected && active) expand(true)
+  }, [connected, active])
+  useEffect(() => {
+    if (!active || !connected || !canSwitchDatabase(p.engine)) return
+    // A newly connected database can be below hundreds of objects from another one.
+    const frame = requestAnimationFrame(() =>
+      header.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+    )
+    return () => cancelAnimationFrame(frame)
+  }, [connected, active, p.engine])
+  const matches = tree ? [] : matchingObjects(cat, query)
   if (
     query &&
     !matches.length &&
+    !tree?.names.some((name) => branchMatches(tree, name, query)) &&
     !cat?.metrics?.names.some((x) => x.toLowerCase().includes(query)) &&
     !cat?.indices?.some((x) => x.toLowerCase().includes(query)) &&
     !cat?.graph?.labels
@@ -503,8 +676,8 @@ function SchemaTree({
   )
     return null
   const toggle = async () => {
-    set({ connection: p.id })
-    if (!cat) {
+    if (!active) set({ connection: p.id })
+    if (!connected) {
       if (await connect(p.id)) {
         expand(true)
         if (isNonSql(p.engine)) openInspector(p.id)
@@ -512,8 +685,9 @@ function SchemaTree({
     } else expand(!expanded)
   }
   return (
-    <div className="tree-group">
+    <div className="tree-group" data-source={p.id} onKeyDown={treeRefresh(() => connected && refresh(p.id))}>
       <div
+        ref={header}
         className={cx('branch connection-node', active && 'current')}
         onClick={toggle}
         title={engineNames[p.engine] + ' · ' + (p.demo ? tr('内置示例') : p.database)}
@@ -522,7 +696,7 @@ function SchemaTree({
         <span className="twisty">
           {pending ? (
             <LoaderCircle className="spin" />
-          ) : cat && (expanded || query) ? (
+          ) : connected && (expanded || query) ? (
             <ChevronDown />
           ) : (
             <ChevronRight />
@@ -530,9 +704,36 @@ function SchemaTree({
         </span>
         <span className="connection-mark">
           <EngineIcon engine={p.engine} size={18} />
-          <i className={cx('dot', !!cat && 'online')} />
+          <i className={cx('dot', connected && 'online')} />
         </span>
         <button className="tree-title">{p.name}</button>
+        {transactions > 0 && (
+          <button
+            className="pg-tx-count"
+            title={tr('查看未提交事务')}
+            aria-label={tr('查看未提交事务')}
+            onClick={(e) => {
+              e.stopPropagation()
+              openModal({ kind: 'sessions', profile: p.id })
+            }}
+          >
+            <KeyRound size={12} />
+            {transactions}
+          </button>
+        )}
+        {tree && (
+          <button
+            className="pg-count"
+            title={tr('选择显示的数据库')}
+            aria-label={tr('选择显示的数据库')}
+            onClick={(e) => {
+              e.stopPropagation()
+              openModal({ kind: 'visibility', profile: p.id })
+            }}
+          >
+            {tree.shown?.size ?? tree.names.length} / {tree.names.length}
+          </button>
+        )}
         {p.pinned && <Pin size={12} className="accent" />}
         <span className={cx('env', p.env)}>{p.demo ? tr('示例') : environments[p.env]}</span>
         <button
@@ -546,87 +747,29 @@ function SchemaTree({
           <Ellipsis size={16} />
         </button>
       </div>
-      {cat && (expanded || query) && (
-        <div className="schema-tree">
-          {isNonSql(p.engine) ? (
-            <div className="branch group-name" onClick={() => openInspector(p.id)}>
-              <span className="twisty" />
-              {p.engine === 'redis' ? (
-                <KeyRound size={15} />
-              ) : p.engine === 'neo4j' ? (
-                <Network size={15} />
-              ) : p.engine === 'prometheus' ? (
-                <ChartSpline size={15} />
-              ) : isSearch(p.engine) ? (
-                <Search size={15} />
-              ) : (
-                <Braces size={15} />
-              )}
-              <button className="tree-title">{inspectorNames[p.engine]}</button>
-              <small>
-                {p.engine === 'redis'
-                  ? 'DB ' + p.database
-                  : p.engine === 'prometheus'
-                    ? cat.metrics?.names.length === 1 && !cat.metrics.limited
-                      ? tr('1 个指标')
-                      : tr(
-                          '{0} 个指标',
-                          String(cat.metrics?.names.length ?? 0) + (cat.metrics?.limited ? '+' : ''),
-                        )
-                    : p.engine === 'neo4j'
-                      ? (cat.graph?.labels.length ?? 0) + tr(' 个标签')
-                      : isSearch(p.engine)
-                        ? (cat.indices?.length ?? 0) + tr(' 个索引')
-                        : (cat.collections?.length ?? 0) + tr(' 个对象')}
-              </small>
-            </div>
-          ) : (
-            (['table', 'view'] as const).map((kind) => {
-              const objects = matches.filter((t) => t.kind === kind)
-              const visible = group[kind] || !!query
-              if (query && !objects.length) return null
-              return (
-                <div key={kind}>
-                  <div
-                    className="branch group-name"
-                    onClick={() => groupSet({ ...group, [kind]: !group[kind] })}
-                  >
-                    <span className="twisty">{visible ? <ChevronDown /> : <ChevronRight />}</span>
-                    {visible ? <FolderOpen size={16} /> : <Folder size={16} />}
-                    <button className="tree-title">
-                      {kind === 'table'
-                        ? tr(language() === 'en' ? '表列表' : '表')
-                        : tr(language() === 'en' ? '视图列表' : '视图')}
-                    </button>
-                    <small>{objects.length}</small>
-                    {kind === 'table' && !p.readOnly && (
-                      <button
-                        className="hover-more"
-                        title={tr('新建表')}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          openModal({ kind: 'designer', profile: p.id })
-                        }}
-                      >
-                        <Plus size={14} />
-                      </button>
-                    )}
-                  </div>
-                  {visible &&
-                    objects.slice(0, max).map((t) => <ObjectBranch key={t.name} t={t} p={p} query={query} />)}
-                  {visible && objects.length > max && (
-                    <button className="link load-more" onClick={() => showMax(max + 180)}>
-                      {tr('加载更多')}
-                    </button>
-                  )}
-                  {visible && !objects.length && (
-                    <div className="small-empty">{kind === 'table' ? tr('暂无表') : tr('暂无视图')}</div>
-                  )}
-                </div>
-              )
-            })
-          )}
-        </div>
+      {connected && (expanded || query) && (
+        <TreeExpansion.Provider value={expansions}>
+          <div className="schema-tree">
+            {tree ? (
+              <DatabaseTree
+                source={p}
+                tree={tree}
+                query={query}
+                render={(target, c, q) =>
+                  isNonSql(target.engine) ? (
+                    <InspectorBranch p={target} cat={c} />
+                  ) : (
+                    <ObjectGroups p={target} cat={c} query={q} />
+                  )
+                }
+              />
+            ) : isNonSql(p.engine) ? (
+              <InspectorBranch p={p} cat={cat} />
+            ) : (
+              <ObjectGroups p={p} cat={cat} query={query} />
+            )}
+          </div>
+        </TreeExpansion.Provider>
       )}
     </div>
   )
@@ -635,7 +778,7 @@ function Detail() {
   const focus = useApp((s) => s.focused),
     height = useApp((s) => s.prefs.detailHeight)
   const table = useApp((s) =>
-    focus ? s.catalogs[focus.profile]?.tables.find((t) => t.name === focus.table) : undefined,
+    focus ? catalogBy(focus.profile, s)?.tables.find((t) => t.name === focus.table) : undefined,
   )
   const [fold, collapse] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
@@ -664,7 +807,7 @@ function Detail() {
       <div className="detail-head" onClick={() => collapse(!fold)}>
         {fold ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
         <span className="truncate">{table.name}</span>
-        <small>{columnCount(table.columns.length)}</small>
+        <small>{table.columnError ? tr('字段不可用') : columnCount(table.columns.length)}</small>
         <span className="grow" />
         <IconButton
           title={tr('查看表结构')}
@@ -679,6 +822,17 @@ function Detail() {
       </div>
       {!fold && (
         <div className="detail-content">
+          {table.columnError && (
+            <>
+              <p className="pane-tip" title={columnProblem(table)}>
+                {columnProblem(table)}
+              </p>
+              <button className="link" onClick={() => openTable(focus.profile, table.name, 'ddl')}>
+                <Code2 size={14} />
+                {tr('查看 DDL')}
+              </button>
+            </>
+          )}
           {table.columns.map((c) => {
             const fk = table.refs.find((f) => f.column === c.name)
             return (
@@ -721,12 +875,7 @@ function Detail() {
   )
 }
 export function scriptClick(s: Script) {
-  openSql(
-    s.sql,
-    s.profileId && profileBy(s.profileId) ? s.profileId : get().connection,
-    s.name.replace(/\.sql$/i, '') + '.sql',
-    s,
-  )
+  return openStoredSql(s.sql, s.profileId, s.name.replace(/\.sql$/i, '') + '.sql', s)
 }
 async function deleteScript(s: Script) {
   if (
@@ -845,7 +994,7 @@ function FavoritesPanel({ q }: { q: string }) {
 function ConnectionTree({ profiles, query, fold }: { profiles: Profile[]; query: string; fold: number }) {
   const [closed, toggle] = useState<string[]>([])
   const active = useApp((s) => s.connection)
-  const current = profiles.find((x) => x.id === active)?.group
+  const current = profiles.find((x) => x.id === sourceId(active))?.group
   useEffect(() => {
     if (current) toggle((list) => list.filter((x) => x !== current))
   }, [current, active])
@@ -870,7 +1019,7 @@ function ConnectionTree({ profiles, query, fold }: { profiles: Profile[]; query:
             p.schema,
             environments[p.env],
           ].some((s) => s?.toLowerCase().includes(query))
-          return <SchemaTree p={p} key={p.id} query={match ? '' : query} fold={fold} openTick={0} />
+          return <SchemaTree p={p} key={p.id} query={match ? '' : query} fold={fold} />
         })
         if (!name) return rows
         const open = !!query || !closed.includes(name)
@@ -900,6 +1049,7 @@ export function Navigator() {
   const [search, setSearch] = useState(''),
     [fold, foldAll] = useState(0)
   const catalogs = useApp((s) => s.catalogs)
+  const sourceTrees = useApp((s) => s.sourceTrees)
   const [status, filter] = useState('all')
   const choices: Record<string, string> = {
     all: tr('全部连接'),
@@ -910,7 +1060,11 @@ export function Navigator() {
   const shown = profiles.filter(
     (p) =>
       status === 'all' ||
-      (status === 'online' ? !!catalogs[p.id] : status === 'pinned' ? !!p.pinned : p.env === status),
+      (status === 'online'
+        ? !!catalogs[p.id] || !!sourceTrees[p.id]
+        : status === 'pinned'
+          ? !!p.pinned
+          : p.env === status),
   )
   const ref = useRef<HTMLElement>(null)
   const prevIds = useRef(profiles.map((p) => p.id))
@@ -922,6 +1076,11 @@ export function Navigator() {
     prevIds.current = profiles.map((p) => p.id)
   }, [profiles])
   useEffect(() => setSearch(''), [pane])
+  const activeId = useApp((s) => s.connection)
+  const activeEngine = profileBy(activeId)?.engine
+  const canSearch =
+    activeEngine && !isNonSql(activeEngine) && (catalogs[activeId] || sourceTrees[sourceId(activeId)])
+  const searchObjects = () => openModal({ kind: 'objectSearch', profile: activeId, initial: search.trim() })
   const objects = pane === 'objects',
     q = search.trim().toLowerCase()
   const clear = async () => {
@@ -982,6 +1141,9 @@ export function Navigator() {
         <input
           placeholder={objects ? tr('搜索连接、表或字段…') : tr('搜索…')}
           aria-label={tr('搜索导航项')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && objects && q && canSearch) searchObjects()
+          }}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -1021,6 +1183,16 @@ export function Navigator() {
       </div>
       {objects ? (
         <>
+          {q && canSearch && (
+            <button
+              className="profile-scope search-more"
+              title={tr('搜索数据库对象…')}
+              onClick={searchObjects}
+            >
+              <Search size={13} />
+              {tr('搜索数据库对象…')} <kbd>↵</kbd>
+            </button>
+          )}
           {status !== 'all' && (
             <button className="profile-scope" title={tr('清除连接筛选')} onClick={() => filter('all')}>
               {choices[status]} · {shown.length}

@@ -2,24 +2,30 @@
 
 中英文数据库工作台，支持 MySQL、MariaDB、PostgreSQL、SQLite、TiDB、CockroachDB、ClickHouse、DuckDB、SQL Server、Oracle、OceanBase（MySQL 模式）、seekdb、Redis、MongoDB、Elasticsearch、OpenSearch、Neo4j、QuestDB、Firebird 和 Prometheus，共 20 种数据库与数据服务连接。桌面版基于 Electron，浏览器版通过 Node.js 连接数据库。应用首次启动会创建含 520 笔模拟订单的本地 SQLite 示例库，无需外部账号即可体验查询与表格编辑。
 
-**版本 0.7.0** · [功能对照与差距](docs/功能对照.md) · [English quick start](docs/Quickstart.md) · [macOS](docs/macOS.md) · [使用指南](docs/使用指南.md) · [Web 与团队部署](docs/团队部署.md) · [验收记录](docs/验收记录.md)
+**版本 0.7.4** · [功能对照与差距](docs/功能对照.md) · [English quick start](docs/Quickstart.md) · [macOS](docs/macOS.md) · [使用指南](docs/使用指南.md) · [Web 与团队部署](docs/团队部署.md) · [验收记录](docs/验收记录.md)
 
 ## 安装与覆盖更新
 
-在 `release/0.7.0/` 选择一个安装包。请先保存工作、结束未提交的事务并退出老版本。程序文件与默认工作区分开保存。
+在 `release/0.7.4/` 选择一个安装包。请先保存工作、结束未提交的事务并退出老版本。程序文件与默认工作区分开保存。
 
 | 系统 | 文件 | 升级方式 |
 | --- | --- | --- |
-| Windows x64 | `DBSail-0.7.0-windows-x64-setup.exe` | 双击后按向导安装。已安装的版本沿用原目录。第一次从 0.6.0 便携版升级时，可选原来包含 `DBSail.exe` 和 `resources` 的文件夹。 |
-| Apple 芯片 Mac | `DBSail-0.7.0-macos-arm64.pkg` | 在 macOS 安装器中更新 `/Applications/DBSail.app`。 |
-| Intel Mac | `DBSail-0.7.0-macos-x64.pkg` | 安装位置与 Apple 芯片版相同。 |
+| Windows x64 | `DBSail-0.7.4-windows-x64-setup.exe` | 双击后按向导安装。已安装的版本沿用原目录。第一次从 0.6.0 便携版升级时，可选原来包含 `DBSail.exe` 和 `resources` 的文件夹。 |
+| Apple 芯片 Mac | `DBSail-0.7.4-macos-arm64.pkg` | 在 macOS 安装器中更新 `/Applications/DBSail.app`。 |
+| Intel Mac | `DBSail-0.7.4-macos-x64.pkg` | 安装位置与 Apple 芯片版相同。 |
 
-本地构建的安装包没有发行者证书，Mac 包也没有公证。安装前用同目录的 `DBSail-0.7.0-SHA256SUMS.txt` 校验文件。Mac 包经过静态校验，仍需在对应硬件上验收。详见[使用指南](docs/使用指南.md)和[macOS 指南](docs/macOS.md)。
+本地构建的安装包没有发行者证书，Mac 包也没有公证。安装前用同目录的 `DBSail-0.7.4-SHA256SUMS.txt` 校验文件。Mac 包经过静态校验，仍需在对应硬件上验收。详见[使用指南](docs/使用指南.md)和[macOS 指南](docs/macOS.md)。
 
 ## 常用入口
 
 | 想做什么 | 从哪里开始 |
 | --- | --- |
+| PostgreSQL 连上后看不到业务表 | 在同一个数据源下依次展开数据库和架构，双击表打开数据。右键架构可新建查询。点击数据源旁的数字选择要显示的库。 |
+| 同一服务器还有别的库 | 展开现有数据源。可切库或切架构的引擎共用一份配置。展开目录不会切换正在编辑的查询。 |
+| 不记得字段在哪个库 | 在 SQL 数据源按 `Ctrl + Shift + O`，按表、视图或字段名搜索。点击结果定位结构。 |
+| 改表前想查谁在用 | 右键表选择“查找表引用”，或按 `Alt + F7`。可跳转到脚本行、外键字段以及支持的视图定义。 |
+| 有一张视图打不开 | 选择“查看 DDL”检查定义。修复依赖或权限后按 F5。尚未填充的 PostgreSQL 物化视图可生成刷新 SQL，核对后手动执行。 |
+| 切换标签后找不到未提交的事务 | 点击数据源旁的橙色钥匙数字，选择库和架构后点“定位查询”。右键数据源可打开“会话与事务…”释放空闲会话。 |
 | 执行两次查询并核对变化 | 结果工具 → 固定当前结果。重新查询，选择“与固定结果比对”。 |
 | 从订单明细看分类汇总 | 结果工具 → 分组统计。选择分组列和统计列，双击一行查看明细。 |
 | 用缩写输入常用 SQL | 编辑 → 个人 SQL 模板。保存模板后输入缩写，用 `Ctrl + Space` 补全。 |
@@ -41,12 +47,12 @@
 | 引擎 | 默认连接 | 使用范围 |
 | --- | --- | --- |
 | SQLite | 本地文件 | 读写、事务、表设计、在线备份与恢复 |
-| DuckDB | `.duckdb` 或 `.ddb`，架构 `main` | 读写、事务、表设计、跨库传输、整库备份与恢复。备份前需断开写连接 |
+| DuckDB | `.duckdb` 或 `.ddb`，架构 `main` | 同文件多架构、事务、表设计、跨库传输、整库备份与恢复。备份前需断开写连接 |
 | MySQL、MariaDB | 3306 | 读写、事务、表设计，桌面版可调用各自的逻辑备份工具 |
 | TiDB | 4000 | 读写、事务、表设计、参数查询和树形执行计划。只读场景请使用仅授予查询权限的账号 |
 | OceanBase | 2881，MySQL 模式，用户如 `app@tenant` | 读写、事务、表设计、执行计划、向量列与跨库传输 |
 | seekdb | 2881，使用 SQL 账号 | 读写、事务、向量建表、相似度查询、精确导出与跨库传输 |
-| PostgreSQL | 5432，数据库 `postgres` | 读写、事务、多架构，桌面版可调用 `pg_dump` |
+| PostgreSQL | 5432，默认连接 `postgres / public` | 一个数据源下按需展开多库与架构，支持切换查询目标、读写、事务和桌面版 `pg_dump` |
 | CockroachDB | 26257，数据库 `defaultdb` | 读写、事务、多架构、原生对象定义和执行计划 |
 | SQL Server | 1433，架构 `dbo`，默认开启 TLS | SQL 账号登录、读写与事务、表设计、跨架构工作、执行计划和行版本检查 |
 | Oracle | 1521，服务名 `FREEPDB1`，TCPS 默认端口 2484 | Thin 模式直连、切换架构、读写与事务、表设计、大文本和执行计划 |
@@ -80,14 +86,22 @@ npm.cmd start
 | `npm.cmd run web:serve` | 启动已构建的 `dist/web.cjs`。 |
 | `npm.cmd run check` | TypeScript 严格检查、自动化测试与生产构建。 |
 | `npm.cmd run e2e` | 使用本机 Chrome 与 Electron，验证两个客户端的实际界面交互。 |
+| `npm.cmd run e2e:relational` | 在独立的 PostgreSQL、MySQL、MariaDB 和 SQLite 测试库中验证读写、导入、事务、取消操作、SSH 和跨库传输。还会运行浏览器和桌面驱动检查。需本机 Docker 已缓存 `postgres:17.12-alpine`、`mysql:8.4` 和 `mariadb:11.4`。加 `-- --services-only` 仅运行服务测试。 |
+| `npm.cmd run e2e:postgres` | 在 Chrome 和 Electron 中验证 PostgreSQL 单数据源多库目录、权限恢复、同名表、会话复用、并发取消与事务隔离。需本机 Docker 已缓存 `postgres:17.12-alpine`，使用独立临时容器。 |
+| `node --import tsx scripts/e2e-relational.mjs` | 构建后验证 MySQL 和 MariaDB 同名表、目录复用、SSH、临时表拦截和跨库事务。 |
+| `node --import tsx scripts/e2e-distributed.mjs` | 验证 CockroachDB、TiDB 和 seekdb，可分别指定 `--cockroachdb`、`--tidb`、`--seekdb`。OceanBase CE 单独用 `--oceanbase`。 |
+| `node --import tsx scripts/e2e-readers.mjs` | 验证 Redis、MongoDB 和 ClickHouse 的同源多库目录、切换和读取。 |
+| `npm.cmd run e2e:enterprise-ui` | 使用 SQL Server 和 Oracle 的模拟目录检查目标选择、默认架构、F12 和快捷键，不连接真实实例。 |
+| `node --import tsx scripts/e2e-labs.mjs` | 验证 Neo4j、Firebird、QuestDB 和 Prometheus。另可用 `--elasticsearch`、`--opensearch` 分别验证索引、别名与数据流。 |
+| `node --import tsx scripts/e2e-postgres-service.mjs --pg14` | 先运行 `npm.cmd run build`，再用本机已缓存的 `postgres:14.1` 镜像复测旧版本的权限、事务、并发和同名表行为。 |
 | `npm.cmd run e2e:tools` | 借助内置示例库验证跨表查找、数据字典、分组和文件导入。 |
 | `npm.cmd run e2e:explore` | 仅运行 `DBSAIL_E2E_CONFIG` 中的 Elasticsearch、OpenSearch、Neo4j、QuestDB、Firebird 和 Prometheus 界面测试。 |
 | `npm.cmd run e2e:team` | 使用 Chrome、OpenSSL 和临时证书验证 HTTPS 团队流程。 |
-| `npm.cmd run e2e:upgrade` | 让旧版与已构建的新版程序顺序打开同一临时工作区。须设置 `DBSAIL_PRIOR_EXE`，可用 `DBSAIL_EXE` 指定新版程序。 |
+| `npm.cmd run e2e:upgrade` | 让旧版与已构建的新版程序顺序打开同一临时工作区。须设置 `DBSAIL_PRIOR_EXE`，可用 `DBSAIL_EXE` 指定新版程序。追加 `-- --pg-directory` 可用独立的 PostgreSQL 临时实例验证系统加密密码和多库目录，需本机 Docker 镜像及可用的系统密码库。 |
 | `npm.cmd run package` | 在 Windows 生成 x64 安装程序，在 Mac 生成两种芯片的安装包。附带 SHA-256 清单，完成后不安装或启动应用。 |
-| `npm.cmd run test:installer` | 在 `work` 的隔离目录及独立注册表项中检查安装、回滚、修复、升级和卸载。设置 `DBSAIL_PRIOR_EXE` 可指定旧便携版。 |
+| `npm.cmd run test:installer` | 在 `work` 的隔离目录及独立注册表项中检查安装、回滚、修复、升级和卸载。设置 `DBSAIL_PRIOR_EXE` 可指定旧便携版。用 `DBSAIL_REGISTERED_EXE` 指定已安装的旧版程序时，还会用程序文件副本和测试注册项验证覆盖升级。 |
 | `npm.cmd run package:extras` | 按需生成 Web 和源码压缩包。 |
-| `npm.cmd run e2e:productivity` | 在 Chrome 小窗口和 Electron 中验证模板、快照、分组、差异导出和历史筛选。 |
+| `npm.cmd run e2e:productivity` | 在 Chrome 小窗口和 Electron 中验证模板、快照、分组、差异导出、历史筛选、视图引用和失效视图恢复。 |
 | `npm.cmd run e2e:appearance` | 验证浏览器和桌面版的中英文、系统主题、深色模式、URL 填写与编辑状态。 |
 | `npm run package:mac` | 生成 macOS 安装包，在 Mac 上可指定 `-- arm64` 或 `-- x64`。跨平台构建方式见 [macOS 指南](docs/macOS.md)。 |
 | `npm run verify:mac` | 校验两个 Mac 安装包的目标架构、签名页、执行权限、框架链接、资源和应用完整性。 |
@@ -99,7 +113,7 @@ PowerShell 以外的终端可用 `npm` 替换 `npm.cmd`。首次下载 Electron 
 
 ## 核心能力
 
-- 多连接、环境标志、TLS 和只读模式。支持从同一实例另开数据库或 PostgreSQL、CockroachDB、SQL Server、Oracle 架构，事务相互独立。桌面端支持 SSH 隧道、固定主机指纹和系统加密保存数据库密码。
+- 多连接、环境标志、TLS 和只读模式。PostgreSQL 只需一份配置，按“数据源 → 数据库 → 架构 → 表和视图”浏览。不同库和架构的查询会话彼此隔离。[14 类连接](docs/使用指南.md#先选数据源再找库和表)支持在原配置下打开不同库或架构。桌面端支持 SSH 隧道、固定主机指纹和系统加密保存数据库密码。
 - Redis 和 MongoDB 使用独立的浏览器。可切换到同一服务上的其他库，保留原来的筛选与浏览位置。MongoDB 支持导出当前页或全部匹配文档。
 - SQL 标签固定、排序与恢复，按方言高亮和格式化、别名与外键补全、拼写提示、参数绑定、可视化执行计划、多结果、源记录定位、图表、历史和脚本库。
 - 可视化查询支持外键关联、条件、去重、聚合、分组和排序。关系图可点选外键生成 JOIN。表关系图与 Neo4j 图都能按当前布局导出 SVG。
@@ -122,11 +136,13 @@ PowerShell 以外的终端可用 `npm` 替换 `npm.cmd`。首次下载 Electron 
 | `scripts` | 开发、构建、打包、生成团队用户文件及界面验收。 |
 | `tests` | 单元测试与可选真实数据库集成测试。 |
 
-每个已连接配置使用一个独立工作进程，同一连接串行处理操作，便于复用事务和隔离阻塞查询。前端通过受限 IPC 或携带访问凭据的同源 HTTP 请求调用相同的服务层。运行时数据保存在用户目录，构建无需真实数据库配置。
+一个数据源可按需建立多个目标会话。同一目标串行处理操作并共享事务，切换目标不会改写原会话。一般情况下每个会话使用独立工作进程。DuckDB 同一配置下的架构共享一个文件进程，各有原生连接。前端通过受限 IPC 或携带访问凭据的同源 HTTP 请求调用相同的服务层。运行时数据保存在用户目录，构建无需真实数据库配置。
 
 ## 验证与开发约定
 
 默认自动化测试使用临时 SQLite、DuckDB 文件、示例数据和隔离的本机 HTTP、SSH 服务。端到端测试默认使用已安装的 Chrome，可用 `DBSAIL_CHROME` 指定 Playwright 支持的浏览器通道。团队测试需要 `openssl` 在 PATH 中，或设置 `DBSAIL_OPENSSL` 指向可执行文件。
+
+**本机容器测试**　上表的 `e2e-relational`、`e2e-distributed`、`e2e-readers` 和 `e2e-labs` 使用本机已缓存的 Docker 镜像。镜像名和版本见对应脚本。先执行 `npm.cmd run build`。各脚本检查镜像，使用临时目录、专用容器和随机本机端口，完成后移除容器。不会读入工作台的连接配置。加 `--services-only` 可仅检查驱动和服务层。内存较小时按引擎单独运行。
 
 验证外部驱动时，使用**专用、可丢弃的测试库**。测试会创建、写入和删除带随机后缀的表。将配置文件放在受忽略的 `work` 目录或仓库外。文件为 `Credentials[]` 的 JSON 表示，结构见 `src/shared/model.ts`。可从 `blankProfile(engine)` 生成完整对象，设置 `host`、`port`、`user`、`database` 和可选的 `schema`、`tls`、`ca`、`serverKey`，`id` 留空，`password` 放在 `profile` 外。可加入 `postgres`、`mysql`、`mariadb`、`tidb`、`cockroachdb`、`sqlserver`、`oracle`、`oceanbase`、`seekdb`、`clickhouse`、`redis`、`mongodb`、`elasticsearch`、`opensearch`、`neo4j`、`questdb`、`firebird` 和 `prometheus`。MongoDB 还可指定 `profile.authDatabase`。OceanBase 请选择 MySQL 模式，和 seekdb 一样需支持 `VECTOR`、`ARRAY_MAP` 及 `L2_DISTANCE` 才能运行向量专项。写入测试会跳过只读配置和配置中的本地文件。ClickHouse、Redis、MongoDB、Elasticsearch、OpenSearch、Neo4j、QuestDB 和 Prometheus 默认只运行各自的读取专项。
 

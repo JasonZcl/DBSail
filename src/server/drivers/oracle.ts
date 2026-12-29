@@ -29,6 +29,9 @@ function columnType(raw: string, precision: Cell, scale: Cell, length: Cell, cha
 export class OracleDriver extends Driver {
   private api!: typeof import('oracledb')
   private db!: Connection
+  get disconnected() {
+    return !!this.db && !this.db.isHealthy()
+  }
   private tables: Table[] = []
   private manual = false
   private version = ''
@@ -68,8 +71,7 @@ export class OracleDriver extends Driver {
       if (roots) setDefaultCACertificates(roots)
     }
     this.version = 'Oracle ' + this.db.oracleServerVersionString
-    if (!testOnly || p.schema)
-      await this.db.execute('ALTER SESSION SET CURRENT_SCHEMA = ' + this.q(this.schema))
+    if (!testOnly || p.schema) await this.useSchema(this.schema)
     await this.db.execute(`ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.,'
         NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS'
         NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF9'
@@ -88,6 +90,27 @@ export class OracleDriver extends Driver {
       this.manual = false
     } else if (op === 'save') await this.db.execute('SAVEPOINT dbsail_batch', {}, { autoCommit: false })
     else if (op === 'rollbackTo') await this.db.execute('ROLLBACK TO dbsail_batch', {}, { autoCommit: false })
+  }
+  async useSchema(schema: string) {
+    await this.db.execute('ALTER SESSION SET CURRENT_SCHEMA = ' + this.q(schema))
+    this.profile.schema = schema
+  }
+  async directory() {
+    const groups = await this.rows(
+      `SELECT u.username,COUNT(CASE WHEN c.table_type='TABLE' THEN 1 END),
+        COUNT(CASE WHEN c.table_type IN ('VIEW','MATERIALIZED VIEW') THEN 1 END)
+      FROM all_users u LEFT JOIN all_tab_comments c ON c.owner=u.username AND c.table_name NOT LIKE 'BIN$%'
+      WHERE u.oracle_maintained='N' OR u.username=USER OR u.username=:1 GROUP BY u.username ORDER BY u.username`,
+      [this.schema],
+    )
+    return {
+      databases: [this.profile.database],
+      schemaStats: groups.map(([name, tables, views]) => ({
+        name: String(name),
+        tables: Number(tables),
+        views: Number(views),
+      })),
+    }
   }
   async probe() {
     const rows = await this.rows(
@@ -233,9 +256,9 @@ export class OracleDriver extends Driver {
     }
   }
 
-  async catalog() {
+  async catalog(schema = this.schema) {
     const tables = new Map<string, Table>()
-    const scope = [this.schema]
+    const scope = [schema]
     const objects = await this.rows(
       `SELECT table_name,table_type,comments FROM all_tab_comments
       WHERE owner=:1 AND table_type IN ('TABLE','VIEW','MATERIALIZED VIEW')
@@ -244,6 +267,7 @@ export class OracleDriver extends Driver {
     )
     for (const [name, type, comment] of objects) {
       const t = obj(String(name), type === 'TABLE' ? 'table' : 'view', String(comment ?? ''))
+      t.schema = schema
       tables.set(t.name, t)
     }
     const columns = await this.rows(
@@ -318,12 +342,13 @@ export class OracleDriver extends Driver {
       } else if (to && target)
         t.refs.push({ name: String(name), column: String(column), table: String(to), target: String(target) })
     }
-    this.tables = [...tables.values()].filter((t) => t.columns.length)
+    const list = [...tables.values()].filter((t) => t.columns.length)
+    if (schema === this.schema) this.tables = list
     return {
       version: this.version,
       database: this.profile.database,
-      schema: this.schema,
-      tables: this.tables,
+      schema,
+      tables: list,
     }
   }
   async ddl(t: Table) {

@@ -1,6 +1,10 @@
+import { canSwitchDatabase, hasSchemas, type DatabaseDirectory } from '../shared/model'
+import { viewEvidence, type CatalogRead } from './viewUsage'
+import { findObjects } from './objectSearch'
+import { objectScope } from '../shared/sql'
 import { tr } from '../shared/i18n'
 import { randomBytes } from 'node:crypto'
-import { valueFields, valueScope, summarizeMatches } from '../shared/catalogTools'
+import { columnProblem, valueFields, valueScope, summarizeMatches } from '../shared/catalogTools'
 import { compareTables } from './match'
 import { copySql } from '../shared/copy'
 import {
@@ -122,6 +126,9 @@ export class Session {
   private tx = false
   private canceled = false
   private failedTx = false
+  get disconnected() {
+    return this.db.disconnected
+  }
   get needsRollback() {
     return this.tx && this.failedTx
   }
@@ -154,11 +161,71 @@ export class Session {
       }
     }
   }
+  private async browseCatalog(args: CatalogRead, open: boolean) {
+    const { engine, database } = this.p
+    if (!canSwitchDatabase(engine) || (args.database !== database && !(this.db instanceof MyDriver)))
+      throw new Error(tr('请选择目标数据库'))
+    // Do not run catalog SQL inside a user transaction or a stream.
+    if (this.tx || this.reader) return null
+    if (open) await this.db.open(true)
+    const directory = await this.db.directory()
+    if (this.db instanceof MyDriver && args.database !== database) {
+      // SHOW DATABASES can be disabled even when the user may connect to a
+      // specific database. Let the service try that exact target in isolation.
+      if (directory.limited) return null
+      if (!directory.databases.includes(args.database))
+        throw new Error(tr('数据库「{0}」不存在或当前账号没有访问权限。', args.database))
+    }
+    if (this.db instanceof PgDriver && !open && !directory.databases.includes(database))
+      await this.db.checkDatabaseAccess()
+    if (args.viewTarget) {
+      const schema = args.schema ?? ''
+      if (hasSchemas(engine) && (!schema || !directory.schemaStats.some((s) => s.name === schema)))
+        throw Error(tr('架构「{0}」不存在或当前账号没有使用权限。', schema))
+      return { directory, views: await viewEvidence(this.db, args.database, schema, args.viewTarget) }
+    }
+    if (args.search) return { directory, matches: await findObjects(this.db, args.database, args.search) }
+    if (!hasSchemas(engine)) {
+      if (args.schema) throw new Error(tr('请选择目标数据库'))
+      const catalog =
+        this.db instanceof MyDriver ? await this.db.catalog(args.database) : await this.db.catalog()
+      return { directory, catalog }
+    }
+    const list = directory.schemaStats
+    const schema = args.schema ?? (args.auto && list.length === 1 ? list[0].name : undefined)
+    if (!schema) return { directory }
+    if (!list.some((s) => s.name === schema))
+      throw new Error(tr('架构「{0}」不存在或当前账号没有使用权限。', schema))
+    const catalog = await this.db.catalog(schema)
+    return { directory, catalog }
+  }
   async refresh() {
     // Failed transactions on PostgreSQL reject catalog queries until
     // rollback. A resumed page still needs the transaction controls.
     if (this.needsRollback && this.schema) return { ...this.schema, transaction: true, needsRollback: true }
-    return (this.schema = { ...(await this.readInSession(() => this.db.catalog())), transaction: this.tx })
+    const catalog = await this.readInSession(() => this.db.catalog())
+    if (canSwitchDatabase(this.p.engine)) {
+      // Discovery is optional. A provider may permit access to the selected
+      // database but deny listing other databases on the same endpoint.
+      let directory: DatabaseDirectory | undefined = this.schema?.directory
+      if (!this.tx) {
+        try {
+          directory = await this.db.directory()
+        } catch (error) {
+          if (this.disconnected || this.canceled || this.p.engine === 'postgres') throw error
+          directory = { limited: true, databases: [catalog.database], schemaStats: [] }
+        }
+      }
+      if (directory && hasSchemas(this.p.engine)) {
+        const schemaStats = directory.schemaStats.filter((s) => s.name !== catalog.schema)
+        const tables = catalog.tables.filter((t) => t.kind === 'table').length
+        schemaStats.push({ name: catalog.schema, tables, views: catalog.tables.length - tables })
+        schemaStats.sort((a, b) => a.name.localeCompare(b.name))
+        directory = { ...directory, schemaStats }
+      }
+      catalog.directory = directory
+    }
+    return (this.schema = { ...catalog, transaction: this.tx })
   }
   private async readInSession<T>(query: () => Promise<T>) {
     try {
@@ -179,9 +246,11 @@ export class Session {
     this.canceled = true
     await this.db.cancel()
   }
-  private table(name: string): Table {
+  private table(name: string, definitionOnly = false): Table {
     const t = this.schema?.tables.find((t) => t.name === name)
     if (!t) throw new Error(tr('对象不存在，请刷新数据库结构'))
+    if (t.columnError && !definitionOnly) throw new Error(columnProblem(t))
+    if (t.materialized === 'unpopulated' && !definitionOnly) throw Error(tr('物化视图尚未填充'))
     return t
   }
   private assertWrite() {
@@ -226,6 +295,15 @@ export class Session {
           s.words.some((w) => ['AUTOCOMMIT', 'TRANSACTION', 'SEARCH_PATH', 'NAMES'].includes(w)))
       )
         throw new Error(tr('请使用工具栏中的事务或连接设置，保持会话状态一致'))
+      if (
+        (e === 'postgres' || e === 'duckdb') &&
+        (((cmd === 'SET' || cmd === 'RESET') &&
+          (s.words.includes('SCHEMA') ||
+            s.words.includes('SEARCH_PATH') ||
+            /"(?:schema|search_path)"/i.test(s.sql))) ||
+          ((cmd === 'RESET' || cmd === 'DISCARD') && s.words[1] === 'ALL'))
+      )
+        throw new Error(tr('请从查询工具栏选择数据库或架构，避免更改当前会话的搜索路径。'))
       if (cmd === 'USE') throw new Error(tr('请在连接配置里切换数据库，保持事务和会话设置一致'))
       if (
         e === 'firebird' &&
@@ -336,6 +414,10 @@ export class Session {
       const start = performance.now()
       try {
         this.checkCanceled()
+        if (this.db instanceof PgDriver || this.db instanceof DuckDriver) {
+          await this.db.prepareStatement()
+          this.checkCanceled()
+        }
         const res =
           args.explain &&
           (this.db instanceof SqlServerDriver ||
@@ -428,7 +510,7 @@ export class Session {
     }
   }
   async ddl(name: string) {
-    return this.db.ddl(this.table(name))
+    return this.db.ddl(this.table(name, true))
   }
   private async findValue(args: Params<'findValue'>) {
     if (this.tx) throw new Error(tr('请先结束当前事务再跨表查找。'))
@@ -557,6 +639,7 @@ export class Session {
     this.assertWrite()
     const e = this.p.engine
     const { columns, create } = args
+    const scope = objectScope(this.p, this.schema)
     const table = create ? undefined : this.table(args.table)
     if (table?.transactional === false) throw new Error(tr('目标表不支持事务，无法安全导入'))
     if ((table && table.kind !== 'table') || !columns.length || new Set(columns).size !== columns.length)
@@ -568,7 +651,7 @@ export class Session {
         throw new Error(tr('新表结构和导入列不匹配'))
       if (this.tx && e === 'firebird') throw new Error(tr('创建新表前请先提交或回滚当前事务。'))
       if (this.tx && implicitDdl(e)) throw new Error(tr('新建表会隐式提交事务，请先提交或回滚'))
-      copySql(e, args.table, create, this.p.schema)
+      copySql(e, args.table, create, scope)
     }
     if (table)
       for (const name of columns) {
@@ -588,11 +671,10 @@ export class Session {
     const destination = staging
       ? 'dbsail_load_' + randomBytes(e === 'oracle' ? 9 : 12).toString('hex')
       : args.table
-    const prefix = `INSERT INTO ${tableName(e, destination, this.p.schema)} (${columns.map((n) => quote(e, n)).join(', ')}) `
+    const prefix = `INSERT INTO ${tableName(e, destination, scope)} (${columns.map((n) => quote(e, n)).join(', ')}) `
     const write = () =>
       this.atomic(async () => {
-        if (create && !staging && !separateCreate)
-          await this.db.query(copySql(e, destination, create, this.p.schema))
+        if (create && !staging && !separateCreate) await this.db.query(copySql(e, destination, create, scope))
         const checkWarning = (n?: number) => {
           if (n)
             throw new Error(
@@ -636,7 +718,7 @@ export class Session {
       })
     if (create && separateCreate) {
       this.checkCanceled()
-      await this.db.query(copySql(e, destination, create, this.p.schema))
+      await this.db.query(copySql(e, destination, create, scope))
       try {
         return await write()
       } catch (error) {
@@ -644,7 +726,7 @@ export class Session {
       }
     }
     if (!create || !staging) return write()
-    await this.db.query(copySql(e, destination, create, this.p.schema))
+    await this.db.query(copySql(e, destination, create, scope))
     try {
       const count = await write()
       this.checkCanceled()
@@ -698,6 +780,44 @@ export class Session {
       if (!(this.db instanceof RedisDriver)) throw new Error(tr('请先连接 Redis'))
       return method === 'redisScan' ? this.db.scan(args) : this.db.read(args)
     }
+    if (method === 'pgBrowse' || method === 'openCatalog')
+      return this.browseCatalog(args, method === 'openCatalog')
+    if (method === 'canRelease') {
+      if (!canSwitchDatabase(this.p.engine)) throw new Error(tr('请选择目标数据库'))
+      if (this.tx) throw new Error(tr('请先提交或回滚当前事务。'))
+      if (this.reader) throw new Error(tr('当前连接正在执行操作，请稍候'))
+      return
+    }
+    if (method === 'activateTarget') {
+      if (
+        !canSwitchDatabase(this.p.engine) ||
+        this.p.schema ||
+        args.database !== this.p.database ||
+        hasSchemas(this.p.engine) !== !!args.schema
+      )
+        throw new Error(tr('请选择目标数据库'))
+      if (this.db instanceof PgDriver) await this.db.checkDatabaseAccess()
+      if (
+        this.db instanceof PgDriver ||
+        this.db instanceof OracleDriver ||
+        this.db instanceof SqlServerDriver ||
+        this.db instanceof DuckDriver
+      )
+        await this.db.useSchema(args.schema)
+      this.p.id = args.id
+      this.p.name = args.name
+      return this.refresh()
+    }
+    if (this.db instanceof MyDriver) {
+      const targets = new Set<string>()
+      if (['ddl', 'browse', 'findValue', 'apply', 'startRead', 'describe'].includes(method))
+        targets.add(args.table)
+      if (method === 'execute' && args.object) targets.add(args.object)
+      if (method === 'receive' && args.source === args.target) targets.add(args.table)
+      if (['import', 'receiveImport', 'receive'].includes(method) && !args.create)
+        targets.add(method === 'receive' ? args.destination : args.table)
+      for (const name of targets) await this.db.checkTable(this.table(name, method === 'ddl'))
+    }
     if (this.needsRollback && !['catalog', 'transaction', 'stopRead'].includes(method))
       throw new Error(tr('当前事务已出错，请先回滚'))
     switch (method) {
@@ -720,6 +840,10 @@ export class Session {
         return this.findValue(args)
       case 'browse':
         return this.readInSession(() => this.browse(args))
+      case 'viewUsage':
+        if (!(this.db instanceof SqliteDriver)) throw Error(tr('不支持的操作'))
+        this.table(args.table, true)
+        return this.readInSession(() => viewEvidence(this.db, this.p.database, 'main', args.table))
       case 'ddl':
         return this.readInSession(() => this.ddl(args.table))
       case 'apply':

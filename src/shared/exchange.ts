@@ -3,7 +3,7 @@ import Papa from 'papaparse'
 import { exactNumericToken } from './decimal'
 import { strToU8, zipSync } from 'fflate'
 import { MAX_BATCH, type Cell, type Engine } from './model'
-import { insertScript } from './sql'
+import { type SqlScope, insertScript } from './sql'
 
 export type Format = 'csv' | 'tsv' | 'json' | 'jsonl' | 'sql' | 'xlsx'
 export type Loaded = { columns: string[]; rows: Cell[][] }
@@ -161,7 +161,7 @@ export function serialize(
   engine: Engine,
   table: string,
   safe = true,
-  schema?: string,
+  schema?: SqlScope,
 ) {
   switch (format) {
     case 'tsv':

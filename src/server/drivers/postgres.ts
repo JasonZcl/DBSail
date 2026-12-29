@@ -1,7 +1,7 @@
 import { tr } from '../../shared/i18n'
 import { Client, type ClientConfig, type QueryResult, types } from 'pg'
 import Cursor from 'pg-cursor'
-import type { Cell, Table } from '../../shared/model'
+import type { Cell, Table, DatabaseDirectory } from '../../shared/model'
 import { Driver, EMPTY, col, collector, obj } from './base'
 
 const oid = Object.fromEntries(Object.entries(types.builtins).map(([k, v]) => [v, k]))
@@ -17,6 +17,9 @@ export abstract class PgWireDriver extends Driver {
   protected db!: Client
   protected origins = new Map<string, { table: string; column: string }>()
   protected broken = false
+  get disconnected() {
+    return this.broken
+  }
   protected async options(): Promise<ClientConfig> {
     const stream = await this.tunnel?.stream()
     const p = this.profile
@@ -43,6 +46,9 @@ export abstract class PgWireDriver extends Driver {
       if (this.db === client) this.broken = true
     })
     await client.connect()
+    client.on('end', () => {
+      if (this.db === client) this.broken = true
+    })
     this.broken = false
   }
   protected async ensureWire() {
@@ -115,20 +121,53 @@ export class PgDriver extends PgWireDriver {
       this.sessionId = String(await this.scalar('SHOW session_id'))
       // CockroachDB can commit an open transaction before CREATE TABLE.
       // A failed import must roll back its newly created target as well.
-      await this.query('SET autocommit_before_ddl = off')
+      // v23.1 has no such setting. Leave other setup failures visible.
+      try {
+        await this.query('SET autocommit_before_ddl = off')
+      } catch (error) {
+        const { code, message } = error as { code?: string; message?: string }
+        if (code !== '42704' || !message?.includes('autocommit_before_ddl')) throw error
+      }
     } else this.pid = Number(await this.scalar('SELECT pg_backend_pid()'))
     if (this.profile.readOnly) await this.query('SET default_transaction_read_only = on')
-    if (!testOnly || this.profile.schema) {
-      const schema = this.profile.schema || 'public'
-      if (
-        !(await this.scalar(
-          "SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1 AND has_schema_privilege(oid,'USAGE'))",
-          [schema],
-        ))
+    if (!testOnly || this.profile.schema) await this.useSchema(this.profile.schema || 'public')
+  }
+  // A metadata connection can outlive a CONNECT grant. Check it again
+  // before using this worker as an interactive session.
+  async checkDatabaseAccess() {
+    if (
+      !(await this.scalar(
+        "SELECT pg_catalog.has_database_privilege(pg_catalog.current_database(), 'CONNECT')",
+      ))
+    )
+      throw new Error(tr('当前账号已无权连接该数据库，请刷新结构。'))
+  }
+  async useSchema(schema: string) {
+    if (
+      !(await this.scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$1 AND pg_catalog.has_schema_privilege(oid,'USAGE'))",
+        [schema],
+      ))
+    )
+      throw new Error(tr('架构「{0}」不存在或当前账号没有使用权限。', schema))
+    await this.query('SET search_path TO ' + this.q(schema))
+    this.profile.schema = schema
+  }
+  // User functions can change search_path without a SET statement in the
+  // script. Validate before each user statement, not on every grid row.
+  async prepareStatement() {
+    if (this.cockroach) return
+    await this.ensureWire()
+    const schema = this.profile.schema
+    const state = async () => {
+      const { rows } = await this.db.query<{ active: string | null; path: string }>(
+        "SELECT current_schema() AS active, pg_catalog.current_setting('search_path') AS path",
       )
-        throw new Error(tr('找不到架构 {0}', schema))
-      await this.query('SET search_path TO ' + this.q(schema))
+      return rows[0]?.active === schema && (rows[0].path === schema || rows[0].path === this.q(schema))
     }
+    if (await state()) return
+    await this.useSchema(schema)
+    if (!(await state())) throw new Error(tr('架构「{0}」不存在或当前账号没有使用权限。', schema))
   }
   async cancel() {
     if ((!this.pid && !this.sessionId) || this.broken) return
@@ -150,7 +189,49 @@ export class PgDriver extends PgWireDriver {
     if (this.cockroach) return String(await this.scalar('SELECT version()')).split(' (')[0]
     return 'PostgreSQL ' + (await this.scalar("SELECT current_setting('server_version')"))
   }
+  // Only the current database exposes its schemas. Listing the instance must
+  // never create connections to every database or scan application tables.
+  async directory(): Promise<DatabaseDirectory> {
+    const databases: string[] = []
+    let limited = false
+    const schemaStats: DatabaseDirectory['schemaStats'] = []
+    const counts = `SELECT false AS db, n.nspname AS name,
+        count(*) FILTER (WHERE c.relkind IN ('r','p','f')) AS tables,
+        count(*) FILTER (WHERE c.relkind IN ('v','m')) AS views
+      FROM pg_catalog.pg_namespace n
+      LEFT JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid AND c.relkind IN ('r','p','v','m','f')
+      WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+        AND pg_catalog.has_schema_privilege(n.oid,'USAGE')
+      GROUP BY n.nspname`
+    let rows: Cell[][]
+    try {
+      rows = await this.rows(`SELECT true AS db, d.datname AS name, 0, 0
+        FROM pg_catalog.pg_database d WHERE d.datallowconn AND NOT d.datistemplate
+          AND pg_catalog.has_database_privilege(d.oid,'CONNECT')
+        UNION ALL ${counts} ORDER BY 1 DESC, 2`)
+    } catch (error) {
+      // Hosted servers can restrict pg_database. Keep the current database usable.
+      if ((error as { code?: string }).code !== '42501') throw error
+      limited = true
+      databases.push(this.profile.database)
+      rows = await this.rows(counts + ' ORDER BY n.nspname')
+    }
+    for (const [db, name, tables, views] of rows) {
+      if (db) databases.push(String(name))
+      else if (!(this.cockroach && name === 'crdb_internal'))
+        schemaStats.push({ name: String(name), tables: Number(tables), views: Number(views) })
+    }
+    return { databases, schemaStats, limited }
+  }
   async probe() {
+    if (!this.cockroach) {
+      const directory = await this.directory()
+      return {
+        version: await this.version(),
+        ...directory,
+        schemas: directory.schemaStats.map((s) => s.name),
+      }
+    }
     return {
       version: await this.version(),
       databases: (
@@ -164,23 +245,23 @@ export class PgDriver extends PgWireDriver {
         )
       )
         .map((r) => String(r[0]))
-        .filter((name) => !this.cockroach || name !== 'crdb_internal'),
+        .filter((name) => name !== 'crdb_internal'),
     }
   }
-  async catalog() {
-    const schema = this.profile.schema || 'public'
+  async catalog(schema = this.profile.schema || 'public') {
     const defs = new Map<string, Table>()
     const objects = await this.rows(
-      `SELECT c.relname,c.relkind,obj_description(c.oid,'pg_class')
-      FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
+      `SELECT c.relname,c.relkind,obj_description(c.oid,'pg_class')${this.cockroach ? '' : ',c.relispopulated'}
+      FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON c.relnamespace=n.oid
       WHERE n.nspname=$1 AND c.relkind IN ('r','p','v','m','f') ORDER BY c.relname`,
       [schema],
     )
-    for (const [name, kind, comment] of objects)
-      defs.set(
-        String(name),
-        obj(String(name), kind === 'm' || kind === 'v' ? 'view' : 'table', String(comment || '')),
-      )
+    for (const [name, kind, comment, populated] of objects) {
+      const table = obj(String(name), kind === 'm' || kind === 'v' ? 'view' : 'table', String(comment || ''))
+      table.schema = schema
+      if (kind === 'm' && !this.cockroach) table.materialized = populated ? 'populated' : 'unpopulated'
+      defs.set(table.name, table)
+    }
     const columns = await this.rows(
       `SELECT c.relname,a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull,
       pg_get_expr(d.adbin,d.adrelid),a.attidentity,a.attgenerated,col_description(c.oid,a.attnum),c.oid::text,a.attnum
@@ -209,7 +290,8 @@ export class PgDriver extends PgWireDriver {
         }),
       )
     }
-    this.origins = origins
+    // Looking at another schema in the tree must not change the editor's column origins.
+    if (schema === this.profile.schema) this.origins = origins
     const links = await this.rows(
       `SELECT c.relname,a.attname,r.relname,b.attname,f.conname
       FROM pg_constraint f JOIN pg_class c ON c.oid=f.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -255,13 +337,17 @@ export class PgDriver extends PgWireDriver {
   async ddl(t: Table) {
     const name = this.q(this.profile.schema || 'public') + '.' + this.q(t.name)
     if (this.cockroach) return String((await this.rows('SHOW CREATE TABLE ' + name))[0][1])
-    if (t.kind === 'view')
+    if (t.kind === 'view') {
+      const query = await this.scalar('SELECT pg_catalog.pg_get_viewdef($1::regclass,true)', [name])
+      if (!query) throw Error(tr('找不到对象定义，请刷新数据库结构'))
       return (
-        'CREATE VIEW ' +
+        (t.materialized ? 'CREATE MATERIALIZED VIEW ' : 'CREATE VIEW ') +
         name +
         ' AS\n' +
-        String(await this.scalar('SELECT pg_get_viewdef($1::regclass,true)', [name]))
+        String(query).trimEnd().replace(/;$/, '') +
+        (t.materialized === 'unpopulated' ? '\nWITH NO DATA;' : ';')
       )
+    }
     const lines = t.columns.map((c) => {
       const opt =
         c.generated && c.default

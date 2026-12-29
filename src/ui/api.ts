@@ -1,3 +1,4 @@
+import { sourceId } from '../shared/connectionScope'
 import { tr } from '../shared/i18n'
 import { language } from '../shared/i18n'
 import type { Method, Native, Output, Params, ResponsePacket, SavedFile, Profile } from '../shared/model'
@@ -11,6 +12,19 @@ export const native = window.dbsail
 const tokenKey = 'dbsail.access'
 // In memory only. Duplicating a browser tab must not copy a transaction.
 const transactions = new Map<string, string>()
+const versions = new Map<string, string>()
+function requestVersions(payload: unknown) {
+  if (!payload || typeof payload !== 'object') return
+  const args = payload as { id?: string; profile?: Profile; source?: unknown; target?: unknown }
+  const entries = new Map<string, string>()
+  for (const value of [args.id, args.profile?.id, args.source, args.target]) {
+    if (typeof value !== 'string') continue
+    const id = sourceId(value)
+    const version = versions.get(id)
+    if (version) entries.set(id, version)
+  }
+  return entries.size ? Object.fromEntries(entries) : undefined
+}
 if (!native && location.hash.length > 1) {
   sessionStorage.setItem(tokenKey, location.hash.slice(1))
   history.replaceState({}, '', location.pathname + location.search)
@@ -38,7 +52,12 @@ async function webRequest(method: string, payload?: unknown, signal?: AbortSigna
         'Content-Type': 'application/json',
         Authorization: 'Bearer ' + token,
       },
-      body: JSON.stringify({ method, payload, transactions: Object.fromEntries(transactions) }),
+      body: JSON.stringify({
+        method,
+        payload,
+        versions: requestVersions(payload),
+        transactions: Object.fromEntries(transactions),
+      }),
       cache: 'no-store',
       referrerPolicy: 'no-referrer',
       signal,
@@ -51,7 +70,14 @@ async function webRequest(method: string, payload?: unknown, signal?: AbortSigna
     throw new RequestError(tr('访问密钥不正确或已失效'), 'AUTH')
   }
   const packet = (await res.json()) as ResponsePacket
+  if (packet.ok && packet.versions) {
+    if (method === 'init') versions.clear()
+    for (const [id, value] of Object.entries(packet.versions)) versions.set(id, value)
+  }
   if (packet.ok && packet.connection) {
+    if (method === 'remove') versions.delete(packet.connection)
+    if (['remove', 'disconnect', 'save'].includes(method))
+      for (const key of transactions.keys()) if (sourceId(key) === packet.connection) transactions.delete(key)
     if (packet.ticket) transactions.set(packet.connection, packet.ticket)
     else transactions.delete(packet.connection)
   }
@@ -112,8 +138,10 @@ export function uploadBackup(
     xhr.upload.onload = () => progress(100)
     xhr.onload = () => {
       const result = xhr.response as ResponsePacket | undefined
-      if (result?.ok) resolve(result.data as Profile)
-      else
+      if (result?.ok) {
+        for (const [id, value] of Object.entries(result.versions ?? {})) versions.set(id, value)
+        resolve(result.data as Profile)
+      } else
         reject(
           new RequestError(result?.error || tr('无法恢复数据库，请检查工作区连接和文件大小。'), result?.code),
         )

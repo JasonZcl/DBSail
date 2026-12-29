@@ -2,7 +2,7 @@ import { tr } from './i18n'
 import type { Catalog, Column, Engine, Table } from './model'
 import { alterSql, newColumn } from './design'
 import { copyColumns, copySql } from './copy'
-import { isBinary } from './sql'
+import { type SqlScope, isBinary, scopeOf } from './sql'
 import { relations } from './joins'
 
 export type Difference = {
@@ -40,7 +40,7 @@ function description(c: Column) {
     .filter(Boolean)
     .join(' · ')
 }
-function newTable(e: Engine, t: Table, source?: Engine, schema?: string) {
+function newTable(e: Engine, t: Table, source?: Engine, schema?: SqlScope) {
   if (t.kind !== 'table' || t.columns.some((c) => isBinary(c.type))) return
   try {
     return copySql(e, t.name, copyColumns(e, t.columns, source), schema)
@@ -48,7 +48,7 @@ function newTable(e: Engine, t: Table, source?: Engine, schema?: string) {
     return
   }
 }
-function newField(e: Engine, name: string, c: Column, source?: Engine, schema?: string) {
+function newField(e: Engine, name: string, c: Column, source?: Engine, schema?: SqlScope) {
   if (c.pk || c.auto || c.generated || isBinary(c.type)) return
   const def = copyColumns(e, [c], source)[0]
   try {
@@ -83,7 +83,7 @@ export function differences(left: Catalog, right: Catalog, e: Engine, source?: E
         name,
         summary(t),
         other ? summary(other) : '',
-        !other ? newTable(e, t, source, right.schema) : undefined,
+        !other ? newTable(e, t, source, scopeOf(right)) : undefined,
       )
       continue
     }
@@ -95,7 +95,7 @@ export function differences(left: Catalog, right: Catalog, e: Engine, source?: E
         tr('列 · ') + c.name,
         description(c),
         found ? description(found) : '',
-        !found && other.kind === 'table' ? newField(e, name, c, source, right.schema) : undefined,
+        !found && other.kind === 'table' ? newField(e, name, c, source, scopeOf(right)) : undefined,
       )
       cols.delete(c.name)
     }

@@ -12,6 +12,7 @@ import { copyColumns } from '../src/shared/copy'
 import { spawnNode } from '../src/server/bridge'
 import { Service } from '../src/server/service'
 import { Session } from '../src/server/session'
+import { findObjects } from '../src/server/objectSearch'
 import { clickhouse } from './instances'
 import { localJump } from './sshLab'
 
@@ -304,6 +305,21 @@ for (const { profile, password } of clickhouse)
       const catalog = await sys.connect()
       assert.ok(catalog.tables.some((t) => t.name === 'databases'))
       assert.match(await sys.ddl('databases'), /CREATE TABLE/i)
+      const tables = await findObjects(sys.db, 'system', {
+        term: 'DATABASES',
+        kind: 'table',
+        exact: true,
+        limit: 20,
+      })
+      assert.ok(tables.items.some((h) => h.table === 'databases' && h.kind === 'table'))
+      const columns = await findObjects(sys.db, 'system', {
+        term: 'name',
+        kind: 'all',
+        exact: false,
+        limit: 3,
+      })
+      assert.ok(columns.more)
+      assert.equal(columns.items.length, 3)
       const opts = { id: profile.id, table: 'databases', filters: [], search: 'system', size: 20, offset: 0 }
       const page = await sys.browse(opts)
       assert.ok(page.count > 0)

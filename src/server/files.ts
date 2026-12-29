@@ -14,7 +14,7 @@ import {
   type SavedFile,
 } from '../shared/model'
 import { csvOptions } from '../shared/exchange'
-import { insertScript } from '../shared/sql'
+import { type SqlScope, insertScript } from '../shared/sql'
 import { ensureRunning } from './bulk'
 
 export type SavePath = (suggested: string) => Promise<string | undefined>
@@ -193,7 +193,7 @@ export async function writeExport(
   engine: Engine,
   task: TaskProgress,
   source: AsyncIterable<Cell[][]>,
-  schema?: string,
+  schema?: SqlScope,
 ) {
   const { name, expected } = params
   const documents = 'collection' in params || 'index' in params

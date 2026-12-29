@@ -236,10 +236,16 @@ export class ClickHouseDriver extends Driver {
       version: this.version,
       schema: database,
       database,
-      tables: [...defs.values()],
+      tables: [...defs.values()].map((t) => ({ ...t, schema: database })),
     }
   }
   async ddl(t: Table) {
-    return String(await this.scalar('SHOW CREATE TABLE ' + this.q(t.name))) + ';'
+    return (
+      String(
+        await this.scalar(
+          'SHOW CREATE TABLE ' + this.q(this.profile.database || 'default') + '.' + this.q(t.name),
+        ),
+      ) + ';'
+    )
   }
 }

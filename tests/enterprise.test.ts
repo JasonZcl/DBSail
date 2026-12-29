@@ -1,3 +1,4 @@
+import { simulatedDirectory } from './enterpriseFixture'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
@@ -530,3 +531,47 @@ for (const input of enterprise)
       await run('disconnect', { id: readonly.id })
     },
   )
+
+for (const engine of ['sqlserver', 'oracle'] as const) {
+  test(
+    engine +
+      ' directory reads, exact searches and table counts keep the active schema and temp state unchanged (simulated catalog)',
+    async () => {
+      const p = { ...blankProfile(engine), id: 'db', schema: 'Home', database: 'catalog' }
+      const { session, lookups, schema, mssql, browse, denyListing } = simulatedDirectory(p)
+      const initial = await session.refresh()
+      assert.equal(initial.schema, 'Home')
+      assert.deepEqual(
+        initial.directory?.schemaStats.find((s) => s.name === schema),
+        { name: schema, tables: 1, views: 1 },
+      )
+      const peers = await browse({ schema })
+      assert.deepEqual(
+        peers.catalog!.tables.map((t) => [t.schema, t.name]),
+        [
+          [schema, 'Accounts'],
+          [schema, 'Inventory'],
+        ],
+      )
+      assert.equal(p.schema, 'Home')
+      const found = await browse({
+        search: { term: 'Inventory', kind: 'view', exact: true, limit: 5, schemas: [schema] },
+      })
+      assert.deepEqual(found.matches!.items, [
+        { schema, table: 'Inventory', name: 'Inventory', kind: 'view' },
+      ])
+      await assert.rejects(browse({ schema: 'inaccessible' }))
+      await assert.rejects(browse({ database: 'remote', schema }))
+      assert.equal((await session.refresh()).schema, 'Home')
+      assert.deepEqual(lookups, ['Home', schema, 'Home'])
+      if (mssql) {
+        denyListing()
+        const partial = await session.refresh()
+        assert.equal(partial.directory?.limited, true)
+        assert.deepEqual(partial.directory?.databases, ['catalog'])
+        assert.deepEqual((await session.db.probe()).schemas, ['Home', schema])
+        assert.equal((await browse({ schema })).catalog?.tables.length, 2)
+      }
+    },
+  )
+}

@@ -1,3 +1,6 @@
+import type { SqlScope } from '../shared/sql'
+import { sourceId, resolveTarget, storedTarget, liveTarget } from '../shared/connectionScope'
+import type { SourceTree } from './catalogTree'
 import type { Snapshot } from '../shared/results'
 import { startupTheme } from './appearance'
 import { tr } from '../shared/i18n'
@@ -26,6 +29,8 @@ import { message, safeParse, uid } from './api'
 export type Pane = 'objects' | 'history' | 'library' | 'favorites'
 export type TableSection = 'rows' | 'columns' | 'indexes' | 'relations' | 'ddl'
 export interface ScriptTab {
+  reveal?: 'focus' | { from: number; to: number }
+  switchingTo?: string
   autoTitle?: 'demo' | number
   pinned?: boolean
   kind: 'sql'
@@ -48,6 +53,7 @@ export interface TableTab {
   profile: string
   title: string
   table: string
+  focusColumn?: string
   browse: Browse
   page?: Page
   section: TableSection
@@ -75,9 +81,13 @@ export interface InspectorTab {
 export type Tab = ScriptTab | TableTab | ERTab | InspectorTab
 export type Modal =
   | { kind: 'connection'; p?: Profile; engine?: Profile['engine'] }
+  | { kind: 'tableUsages'; profile: string; table: string }
+  | { kind: 'objectSearch'; profile: string; initial?: string }
   | { kind: 'catalogTools'; profile: string; tool: 'search' | 'dictionary'; table?: string }
   | { kind: 'manageConnections'; profile?: string }
-  | { kind: 'sibling'; profile: string }
+  | { kind: 'sibling'; profile: string; tab?: string; database?: string; schema?: string; manual?: boolean }
+  | { kind: 'visibility'; profile: string; database?: string }
+  | { kind: 'sessions'; profile: string }
   | { kind: 'settings' | 'help' | 'palette' | 'about' | 'shortcuts' }
   | { kind: 'builder'; profile: string; table?: string }
   | { kind: 'compare'; profile: string }
@@ -87,7 +97,7 @@ export type Modal =
   | { kind: 'script'; tab: string; saveAs?: boolean }
   | {
       kind: 'export'
-      schema?: string
+      schema?: SqlScope
       fields: Field[]
       rows: Cell[][]
       name: string
@@ -171,6 +181,7 @@ export interface State {
   profiles: Profile[]
   connection: string
   catalogs: Record<string, Catalog>
+  sourceTrees: Record<string, SourceTree>
   tx: Record<string, boolean>
   jobs: Record<string, { start: number; action: string; tab?: string }>
   history: HistoryEntry[]
@@ -199,6 +210,7 @@ export const useApp = create<State>(() => ({
   profiles: [],
   connection: DEMO_ID,
   catalogs: {},
+  sourceTrees: {},
   tx: {},
   jobs: {},
   history: [],
@@ -221,7 +233,25 @@ export const useApp = create<State>(() => ({
 export const get = useApp.getState
 export const set = useApp.setState
 export const activeTab = (s: State = get()) => s.tabs.find((t) => t.id === s.active)
-export const profileBy = (id: string) => get().profiles.find((p) => p.id === id)
+export function profileBy(id: string, s: State = get()) {
+  if (typeof id !== 'string') return
+  const root = sourceId(id)
+  const profile = s.profiles.find((p) => p.id === root)
+  return profile && resolveTarget(profile, id)
+}
+export function sessionKey(id: string, s: State = get()) {
+  const p = profileBy(sourceId(id), s)
+  return p ? liveTarget(p, id) : id
+}
+export function savedKey(id: string, s: State = get()) {
+  const p = profileBy(id, s)
+  return p ? storedTarget(p) : id
+}
+export function catalogBy(id: string, s: State = get()) {
+  if (s.catalogs[id]) return s.catalogs[id]
+  const target = profileBy(id, s)
+  if (target) return s.sourceTrees[sourceId(id)]?.branches.get(target.database)?.catalogs.get(target.schema)
+}
 export const tableBy = (id: string, name: string) => get().catalogs[id]?.tables.find((t) => t.name === name)
 export const sqlTab = (profile: string, title: string, sql = '', script?: Script): ScriptTab => ({
   kind: 'sql',
@@ -319,6 +349,61 @@ export function toggleFavorite(id: string, table: string) {
   const f = get().favorites
   const favorites = f.includes(key) ? f.filter((k) => k !== key) : [...f, key]
   set({ favorites })
-  storeItem('favorites', favorites)
+  persistFavorites()
+}
+export function persistFavorites() {
+  storeItem(
+    'favorites',
+    mapFavorites(get().favorites, (id) => savedKey(id)),
+  )
 }
 export const favKey = (id: string, table: string) => JSON.stringify([id, table])
+export function mapFavorites(value: unknown, transform: (id: string) => string) {
+  const favorites = new Set<string>()
+  if (Array.isArray(value))
+    for (const key of value) {
+      try {
+        const ref: unknown = JSON.parse(key)
+        if (
+          Array.isArray(ref) &&
+          ref.length === 2 &&
+          typeof ref[0] === 'string' &&
+          typeof ref[1] === 'string'
+        )
+          favorites.add(favKey(transform(ref[0]), ref[1]))
+      } catch {
+        /* Skip a malformed entry without losing the other favorites. */
+      }
+    }
+  return [...favorites]
+}
+
+export function markDisconnected(id: string, all = false) {
+  set((s) => {
+    const catalogs = { ...s.catalogs },
+      tx = { ...s.tx },
+      sourceTrees = { ...s.sourceTrees }
+    for (const key of new Set([id, ...Object.keys(catalogs), ...Object.keys(tx)])) {
+      if (key !== id && !(all && sourceId(key) === id)) continue
+      delete catalogs[key]
+      delete tx[key]
+    }
+    const root = sourceId(id)
+    if (!Object.keys(catalogs).some((key) => sourceId(key) === root)) delete sourceTrees[root]
+    return { catalogs, tx, sourceTrees }
+  })
+  if (!all) invalidatePages(id)
+}
+export function invalidatePages(profile: string, only?: string, except?: string) {
+  set((s) => ({
+    tabs: s.tabs.map((t) =>
+      t.kind === 'table' &&
+      t.profile === profile &&
+      t.id !== except &&
+      (!only || only === t.table) &&
+      !tabWithChanges(t)
+        ? { ...t, page: undefined, ddl: undefined, error: undefined }
+        : t,
+    ),
+  }))
+}

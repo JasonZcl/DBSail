@@ -1,3 +1,4 @@
+import { sourceId } from '../shared/connectionScope'
 import { tr } from '../shared/i18n'
 import { useState } from 'react'
 import { Check, Download, FolderCog, Pin, PinOff, Search, Upload } from 'lucide-react'
@@ -69,9 +70,11 @@ function GroupEntry({ p, groups }: { p: Profile; groups: string[] }) {
     </div>
   )
 }
-export function ConnectionManager({ selected }: { selected?: string }) {
+export function ConnectionManager({ selected: current }: { selected?: string }) {
+  const selected = current && sourceId(current)
   const profiles = useApp((s) => s.profiles).filter((p) => !p.demo)
   const cats = useApp((s) => s.catalogs)
+  const trees = useApp((s) => s.sourceTrees)
   const [term, filter] = useState(''),
     [marked, mark] = useState<string[]>([]),
     [error, fail] = useState('')
@@ -240,7 +243,7 @@ export function ConnectionManager({ selected }: { selected?: string }) {
                   <div>
                     <strong className="truncate">{p.name}</strong>
                     <small className="truncate">
-                      {cats[p.id] ? tr('已连接') : tr('未连接')} ·{' '}
+                      {cats[p.id] || trees[p.id] ? tr('已连接') : tr('未连接')} ·{' '}
                       {p.host ? p.host + ':' + p.port + ' / ' : ''}
                       {p.database}
                     </small>

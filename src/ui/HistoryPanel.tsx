@@ -5,8 +5,8 @@ import { language, rowCount, tr } from '../shared/i18n'
 import type { HistoryEntry } from '../shared/model'
 import { call, prettyMs } from './api'
 import { Button, Empty, IconButton, MenuButton, cx } from './primitives'
-import { ask, context, copyText, get, profileBy, report, set, useApp } from './state'
-import { openSql } from './workbench'
+import { ask, context, copyText, report, set, useApp } from './state'
+import { openStoredSql } from './workbench'
 import './history.css'
 
 async function remove(entries: HistoryEntry[]) {
@@ -157,8 +157,7 @@ export function HistoryPanel({ q }: { q: string }) {
           />
         )}
         {rows.map((h) => {
-          const open = () =>
-            openSql(h.sql, profileBy(h.profile) ? h.profile : get().connection, tr('历史查询.sql'))
+          const open = () => openStoredSql(h.sql, h.profile, tr('历史查询.sql'))
           return (
             <button
               className="log-card"

@@ -1,4 +1,5 @@
 import { templateSize, triggerPattern } from '../shared/templates'
+import { validSessionId } from '../shared/connectionScope'
 import { tr } from '../shared/i18n'
 import { z } from 'zod'
 import { mongoQueryLimit, mongoPageLimit } from '../shared/mongo'
@@ -8,7 +9,9 @@ import { engines, MAX_BATCH, MAX_TRANSFER, MAX_QUERY, MAX_SQL, operators, type M
 
 const str = z.string().max(512)
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/)
-const identity = z.object({ id })
+const sourceOnly = z.object({ id })
+const sessionId = z.string().refine(validSessionId)
+const identity = z.object({ id: sessionId })
 const cell = z.union([z.string(), z.number(), z.boolean(), z.null()])
 const nonempty = str.min(1)
 const file = z
@@ -96,8 +99,8 @@ const indexSelection = identity
 const empty = z.nullish(z.never())
 export const validators: Record<Method, z.ZodType> = {
   init: empty,
-  remove: identity,
-  organize: identity.extend({ group: group.optional(), pinned: z.boolean().optional() }).strict(),
+  remove: sourceOnly,
+  organize: sourceOnly.extend({ group: group.optional(), pinned: z.boolean().optional() }).strict(),
   importProfiles: z.object({ file: z.string().max(2 * 1024 * 1024) }).strict(),
   save: creds,
   test: creds,
@@ -107,7 +110,34 @@ export const validators: Record<Method, z.ZodType> = {
     resume: z.uuid().optional(),
   }),
   disconnect: identity,
-  sibling: identity
+  pgBrowse: sourceOnly
+    .extend({
+      database: str.min(1).refine((s) => !s.includes('\0')),
+      schema: str
+        .min(1)
+        .refine((s) => !s.includes('\0'))
+        .optional(),
+      auto: z.boolean().optional(),
+      search: z
+        .object({
+          term: str
+            .trim()
+            .min(1)
+            .refine((s) => !s.includes('\0')),
+          kind: z.enum(['all', 'table', 'view', 'column']),
+          exact: z.boolean(),
+          limit: z.number().int().min(1).max(300),
+          schemas: z
+            .array(str.min(1).refine((s) => !s.includes('\0')))
+            .min(1)
+            .max(512)
+            .optional(),
+        })
+        .strict()
+        .optional(),
+    })
+    .strict(),
+  sibling: sourceOnly
     .extend({
       name: str.trim().min(1),
       database: str.trim().min(1),
@@ -173,6 +203,7 @@ export const validators: Record<Method, z.ZodType> = {
     .strict(),
   resetDemo: empty,
   execute: identity.extend({
+    object: nonempty.optional(),
     sql: z.string().min(1).max(MAX_SQL),
     maxRows: z.number().int().min(1).max(MAX_QUERY),
     parameters: z
@@ -224,11 +255,11 @@ export const validators: Record<Method, z.ZodType> = {
     profile: creds.shape.profile.extend({ id: z.literal(''), engine: z.enum(['sqlite', 'duckdb']) }),
     source: file.optional(),
   }),
-  compareRows: z.object({ source: id, table: nonempty, target: id, destination: nonempty }),
+  compareRows: z.object({ source: sessionId, table: nonempty, target: sessionId, destination: nonempty }),
   transfer: z.object({
-    source: id,
+    source: sessionId,
     table: nonempty,
-    target: id,
+    target: sessionId,
     destination: nonempty,
     mapping: z
       .array(z.object({ from: nonempty, to: nonempty }))
@@ -240,6 +271,7 @@ export const validators: Record<Method, z.ZodType> = {
     expected: z.number().int().min(1).max(MAX_TRANSFER).optional(),
   }),
   ddl: table,
+  viewUsage: table.extend({ table: nonempty.refine((name) => !name.includes('\0')) }).strict(),
   transaction: identity.extend({ action: z.enum(['begin', 'commit', 'rollback']) }),
   templates: empty,
   saveTemplate: z
@@ -256,7 +288,7 @@ export const validators: Record<Method, z.ZodType> = {
     })
     .strict()
     .refine((t) => !!t.id === !!t.updated),
-  deleteTemplate: identity.extend({ updated: z.number().int().positive() }).strict(),
+  deleteTemplate: sourceOnly.extend({ updated: z.number().int().positive() }).strict(),
   library: empty,
   history: empty,
   clearHistory: empty,
@@ -266,10 +298,10 @@ export const validators: Record<Method, z.ZodType> = {
     name: z.string().trim().min(1).max(120),
     sql: z.string().trim().min(1).max(MAX_SQL),
     shared: z.boolean(),
-    profileId: id.optional(),
+    profileId: sessionId.optional(),
     updated: z.number().optional(),
   }),
-  deleteScript: identity.extend({ shared: z.boolean() }),
+  deleteScript: sourceOnly.extend({ shared: z.boolean() }),
 }
 export function validate(name: unknown, args: unknown) {
   if (typeof name !== 'string' || !Object.hasOwn(validators, name)) throw new Error(tr('不支持的操作'))

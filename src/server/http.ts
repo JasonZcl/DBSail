@@ -10,7 +10,7 @@ import { join, extname } from 'node:path'
 import { MAX_BYTES } from '../shared/model'
 import { type Spawn } from './bridge'
 import { Service } from './service'
-import { pageTransactions } from './webTransactions'
+import { pageTransactions, sourceVersions } from './webTransactions'
 
 interface Config {
   root: string
@@ -193,7 +193,9 @@ export async function startWeb(config: Config) {
       }
       return send(200, { ok: true })
     }
-    const result = await s.service.request(packet.method, packet.payload, page.data)
+    const versions = sourceVersions.safeParse(packet.versions)
+    if (!versions.success) return fail(400, tr('请求内容无效'))
+    const result = await s.service.request(packet.method, packet.payload, page.data, versions.data)
     if (['exportTable', 'mongoExport', 'indexExport', 'backup'].includes(packet.method) && result.ok) {
       const token = (result.data as { token?: string } | null)?.token
       if (token)

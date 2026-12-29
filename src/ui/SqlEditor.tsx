@@ -1,3 +1,4 @@
+import { scopeOf } from '../shared/sql'
 import { useLanguage } from './appearance'
 import { tr } from '../shared/i18n'
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
@@ -28,6 +29,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import {
   autocompletion,
+  startCompletion,
   closeBrackets,
   closeBracketsKeymap,
   completionKeymap,
@@ -37,14 +39,37 @@ import {
   type Completion,
 } from '@codemirror/autocomplete'
 import { linter, setDiagnostics, type Diagnostic } from '@codemirror/lint'
-import { sql } from '@codemirror/lang-sql'
-import { analyze, dialects } from './analysis'
+import { schemaCompletionSource, sql } from '@codemirror/lang-sql'
+import { loadBranch, selectedSchemas } from './catalogTree'
+import { analyze, completionRelation, dialects, sqlReferences, type SqlReference } from './analysis'
+import { targetId, sourceId } from '../shared/connectionScope'
 import { tags } from '@lezer/highlight'
-import { isNonSql, isOceanBase, isPg, type Catalog, type Engine, type Table } from '../shared/model'
+import {
+  hasSchemas,
+  isMysql,
+  isNonSql,
+  isOceanBase,
+  isPg,
+  type Catalog,
+  type Engine,
+  type Table,
+} from '../shared/model'
 import { relations, joinCondition } from '../shared/joins'
 import { quote, tableName, limitSelect, splitSql, warning } from '../shared/sql'
 import { editor } from './editorBridge'
-import { activeTab, get, patchTab, profileBy, report, set, toast, useApp, type ScriptTab } from './state'
+import {
+  activeTab,
+  catalogBy,
+  get,
+  openModal,
+  patchTab,
+  profileBy,
+  report,
+  set,
+  toast,
+  useApp,
+  type ScriptTab,
+} from './state'
 import { openTable } from './workbench'
 
 const style = HighlightStyle.define([
@@ -179,55 +204,104 @@ const columnOptions = (table: Table, engine: Engine) =>
     detail: (c.pk ? 'PK · ' : '') + c.type,
     info: c.comment || undefined,
   }))
-const kw = new Set([
-  'on',
-  'where',
-  'left',
-  'right',
-  'inner',
-  'outer',
-  'cross',
-  'join',
-  'group',
-  'order',
-  'limit',
-  'set',
-  'union',
-  'using',
-  'having',
-  'full',
-  'returning',
-  'as',
-  'offset',
-  'values',
-])
-function aliases(source: string, tables: Table[]) {
-  const map = new Map<string, Table>()
-  const pattern =
-    /\b(?:from|join|update|into)\s+(?:[\p{L}\w"`\[\]]+\.)?["`\[]?([\p{L}\w$]+)["`\]]?(?:\s+(?:as\s+)?([\p{L}\w$]+))?/giu
-  for (const m of source.matchAll(pattern)) {
-    const t = tables.find((t) => t.name.toLowerCase() === m[1].toLowerCase())
-    if (t) {
-      map.set(t.name.toLowerCase(), t)
-      if (m[2] && !kw.has(m[2].toLowerCase())) map.set(m[2].toLowerCase(), t)
+// Resolve explicit targets before looking up the table. A qualified reference
+// that cannot be resolved must never fall back to a namesake in this tab.
+function referenceTarget(profile: string, ref: SqlReference) {
+  const p = profileBy(profile)
+  const root = profileBy(sourceId(profile))
+  if (!p || !root || isNonSql(p.engine)) return
+  const { engine } = p
+  const tree = get().sourceTrees[root.id]
+  let id = profile
+  if (hasSchemas(engine)) {
+    if (
+      engine === 'duckdb' &&
+      ref.catalog &&
+      ref.catalog.toLowerCase() !== catalogBy(profile)?.catalog?.toLowerCase()
+    )
+      return
+    const database = engine === 'duckdb' ? p.database : (ref.catalog ?? p.database)
+    const schema = ref.schema ?? catalogBy(profile)?.defaultSchema ?? p.schema
+    id = targetId(root, database, schema)
+    if (id !== profile) {
+      if (!tree?.names.includes(database)) return
+      const branch = tree.branches.get(database)
+      if (branch && !branch.schemas.some((s) => s.name === schema)) return
     }
+  } else if (isMysql(engine) || engine === 'clickhouse') {
+    const database = ref.schema ?? p.database
+    if (database !== p.database && !tree?.names.includes(database)) return
+    id = targetId(root, database)
+  } else {
+    const cat = catalogBy(id)
+    if (
+      (ref.schema && ref.schema.toLowerCase() !== cat?.schema.toLowerCase()) ||
+      (ref.catalog && ref.catalog.toLowerCase() !== cat?.catalog?.toLowerCase())
+    )
+      return
+  }
+  return id
+}
+function resolveReference(profile: string, ref: SqlReference) {
+  const id = referenceTarget(profile, ref)
+  if (!id) return
+  const { engine } = profileBy(id)!
+  const catalog = catalogBy(id)
+  const tables = catalog?.tables ?? []
+  let table = tables.find((t) => t.name === ref.name)
+  if (!table && ['sqlite', 'duckdb', 'sqlserver'].includes(engine)) {
+    const candidates = tables.filter((t) => t.name.toLowerCase() === ref.name.toLowerCase())
+    if (candidates.length === 1) table = candidates[0]
+  }
+  if (!table && catalog) return
+  return { profile: id, table, name: table?.name ?? ref.name }
+}
+function aliases(source: string, tables: Table[], pos: number, engine: Engine, profile?: string) {
+  const map = new Map<string, Table>()
+  const used = new Set<string>()
+  for (const ref of sqlReferences(source, pos, engine).items) {
+    const table = profile
+      ? resolveReference(profile, ref)?.table
+      : tables.find(
+          (t) =>
+            t.name === ref.name &&
+            (!ref.schema || t.schema === ref.schema) &&
+            (!ref.catalog || t.catalog === ref.catalog),
+        )
+    const name = ref.alias ?? ref.name
+    if (used.has(name)) map.delete(name)
+    else if (table) map.set(name, table)
+    used.add(name)
   }
   return map
 }
-export function schemaHints(text: string, before: string, tables: Table[], engine: Engine): Completion[] {
-  const refs = aliases(text, tables)
+export function schemaHints(
+  text: string,
+  before: string,
+  tables: Table[],
+  engine: Engine,
+  pos = before.length,
+  profile?: string,
+): Completion[] {
+  const refs = aliases(text, tables, pos, engine, profile)
   const prefix = /([\w$]+)\.\w*$/.exec(before)
   if (prefix) {
+    const part = prefix[1]
     const t =
-      refs.get(prefix[1].toLowerCase()) ||
-      tables.find((t) => t.name.toLowerCase() === prefix[1].toLowerCase())
+      refs.get(part) ??
+      (isPg(engine)
+        ? refs.get(part.toLowerCase())
+        : engine === 'oracle' || engine === 'firebird'
+          ? refs.get(part.toUpperCase())
+          : undefined)
     return t ? columnOptions(t, engine) : []
   }
   if (/\bjoin\s+[\w$]*$/i.test(before)) {
     const opts: Completion[] = []
-    const q = (s: string) => tableName(engine, s, tables.find((t) => t.name === s)?.schema)
+    const q = (s: string) => tableName(engine, s, scopeOf(tables.find((t) => t.name === s) ?? {}))
     const links = relations(tables)
     for (const origin of new Set(refs.values())) {
+      if (!tables.includes(origin)) continue
       const alias = [...refs.entries()].filter(([, t]) => t === origin).at(-1)?.[0] ?? origin.name
       const current =
         alias === origin.name.toLowerCase() ? origin.name : engine === 'oracle' ? alias.toUpperCase() : alias
@@ -254,7 +328,65 @@ export function schemaHints(text: string, before: string, tables: Table[], engin
       names.set(f.label, { ...f, detail: table.name + ' · ' + f.detail, boost: 12 })
   return [...names.values()]
 }
-function language(engine: Engine, catalog?: Catalog): Extension {
+function qualifiedTables(profile: string, ref: SqlReference, word: string): Completion[] {
+  const id = referenceTarget(profile, ref)
+  const root = profileBy(sourceId(profile))
+  if (!id || !root) return []
+  const target = profileBy(id)
+  if (!target) return []
+  const { database, schema, engine } = target
+  const tree = get().sourceTrees[root.id]
+  const shown = tree?.shown
+  if (shown && !shown.has(database)) return []
+  const schemas = hasSchemas(engine) && tree ? selectedSchemas(root.id, database) : undefined
+  if (schemas && !schemas.has(schema)) return []
+  const cached = catalogBy(id)
+  const scope = ref.catalog ? ref.catalog + ' / ' + ref.schema : ref.schema!
+  if (cached)
+    return cached.tables.map((t) => ({
+      label: t.name,
+      apply: quote(engine, t.name),
+      type: 'class',
+      boost: 90,
+      detail: scope + ' · ' + (t.kind === 'view' ? tr('视图') : tr('表')),
+      info: t.comment || undefined,
+    }))
+  // Only an explicit choice may read a new branch. Typing a qualifier
+  // alone never requests metadata or changes the query destination.
+  if (!tree) return []
+  const label = tr('读取 {0} 的表和视图', scope)
+  return [
+    {
+      label: word || label,
+      displayLabel: label,
+      type: 'namespace',
+      detail: tr('仅读取结构'),
+      boost: 95,
+      apply(view) {
+        const { doc, selection } = view.state
+        void loadBranch(root, database, hasSchemas(engine) ? schema : undefined)
+          .then(() => {
+            if (
+              view !== editor.current ||
+              !view.hasFocus ||
+              view.state.doc !== doc ||
+              !selection.eq(view.state.selection)
+            )
+              return
+            const tab = activeTab()
+            if (tab?.kind !== 'sql' || tab.profile !== profile) return
+            const loaded = catalogBy(id)
+            if (!loaded) return
+            if (loaded.tables.length) startCompletion(view)
+            else toast(hasSchemas(engine) ? tr('当前架构没有表或视图') : tr('此数据库没有表或视图'), 'info')
+          })
+          .catch(report)
+      },
+    },
+  ]
+}
+
+function language(engine: Engine, profile: string, catalog?: Catalog): Extension {
   const tables = catalog?.tables ?? []
   if (isNonSql(engine)) return []
   const dialect = dialects[engine]
@@ -265,7 +397,7 @@ function language(engine: Engine, catalog?: Catalog): Extension {
         self: {
           label: t.name,
           apply:
-            engine === 'oracle' || engine === 'sqlserver' ? tableName(engine, t.name, t.schema) : undefined,
+            engine === 'oracle' || engine === 'sqlserver' ? tableName(engine, t.name, scopeOf(t)) : undefined,
           type: 'class',
           detail: t.kind === 'table' ? tr('表') : tr('视图'),
           boost: 8,
@@ -291,13 +423,20 @@ function language(engine: Engine, catalog?: Catalog): Extension {
       type: 'snippet',
     }),
   ]
+  const local = schemaCompletionSource({ dialect, schema: columns })
+  const relationAt = (ctx: CompletionContext, from: number) => {
+    if (from === 0 || ctx.state.sliceDoc(from - 1, from) !== '.') return
+    return completionRelation(ctx.state.sliceDoc(Math.max(0, from - 5000), from), engine)
+  }
   const source = (ctx: CompletionContext) => {
     const word = ctx.matchBefore(/[\w$\u4e00-\u9fff]*/)
     if (!word) return null
+    const ref = relationAt(ctx, word.from)
+    if (ref) return { from: word.from, options: qualifiedTables(profile, ref, word.text) }
     const before = ctx.state.sliceDoc(Math.max(0, ctx.pos - 4000), ctx.pos)
     if (word.from === word.to && !ctx.explicit && !/(?:\.|JOIN\s+)$/i.test(before)) return null
     const text = ctx.state.sliceDoc(Math.max(0, ctx.pos - 5000), ctx.pos + 2500)
-    const options = schemaHints(text, before, tables, engine)
+    const options = schemaHints(text, before, tables, engine, Math.min(ctx.pos, 5000), profile)
     if (!before.endsWith('.')) {
       for (const t of get().templates) {
         if (t.engine && engine !== t.engine) continue
@@ -315,18 +454,29 @@ function language(engine: Engine, catalog?: Catalog): Extension {
     return { from: word.from, options, validFor: /^[\w$\u4e00-\u9fff]*$/ }
   }
   return [
-    sql({ dialect, schema: columns, upperCaseKeywords: true }),
+    sql({ dialect, upperCaseKeywords: true }),
+    dialect.language.data.of({
+      autocomplete: (ctx: CompletionContext) => {
+        const word = ctx.matchBefore(/[\w$\u4e00-\u9fff]*/)
+        return word && relationAt(ctx, word.from) ? null : local(ctx)
+      },
+    }),
     dialect.language.data.of({ autocomplete: source }),
   ]
 }
-function tableAt(v: EditorView, pos: number, tables: Table[]) {
-  const word = v.state.wordAt(pos)
-  if (!word) return
-  const n = v.state.sliceDoc(word.from, word.to).toLowerCase()
-  const t =
-    tables.find((t) => t.name.toLowerCase() === n) ||
-    aliases(v.state.sliceDoc(Math.max(pos - 4000, 0), pos + 3000), tables).get(n)
-  if (t) return { word, t }
+function tableAt(v: EditorView, pos: number, profile: string) {
+  const p = profileBy(profile)
+  if (!p) return
+  const { hit } = sqlReferences(v.state.doc.toString(), pos, p.engine)
+  if (!hit) return
+  const resolved = resolveReference(profile, hit)
+  if (resolved)
+    return {
+      word: { from: hit.from, to: hit.to },
+      t: resolved.table,
+      profile: resolved.profile,
+      name: resolved.name,
+    }
 }
 export async function formatSql() {
   const tab = activeTab(),
@@ -371,12 +521,21 @@ export async function formatSql() {
     report(e)
   }
 }
+export function showUsages() {
+  const tab = activeTab()
+  if (tab?.kind === 'table') return openModal({ kind: 'tableUsages', profile: tab.profile, table: tab.table })
+  const view = editor.current
+  if (!view || tab?.kind !== 'sql' || editor.tab !== tab.id) return
+  const match = tableAt(view, view.state.selection.main.head, tab.profile)
+  if (!match) return toast(tr('请把光标放在当前连接的表名或别名上'), 'info')
+  openModal({ kind: 'tableUsages', profile: match.profile, table: match.name })
+}
 export function jumpToTable() {
   const t = activeTab(),
     v = editor.current
   if (!t || !v) return
-  const match = tableAt(v, v.state.selection.main.head, get().catalogs[t.profile]?.tables ?? [])
-  if (match) void openTable(t.profile, match.t.name, 'columns')
+  const match = tableAt(v, v.state.selection.main.head, t.profile)
+  if (match) void openTable(match.profile, match.name, 'columns')
   else toast(tr('请把光标放在当前连接的表名或别名上'), 'info')
 }
 function extensions(tab: ScriptTab, engine: Engine, catalog?: Catalog): Extension {
@@ -401,7 +560,7 @@ function extensions(tab: ScriptTab, engine: Engine, catalog?: Catalog): Extensio
     highlightSelectionMatches(),
     search({ top: true }),
     placeholder(tr('输入 SQL，按 Ctrl + Enter 执行当前语句')),
-    language(engine, catalog),
+    language(engine, tab.profile, catalog),
     syntaxHighlighting(style),
     theme,
     autocompletion({
@@ -430,7 +589,7 @@ function extensions(tab: ScriptTab, engine: Engine, catalog?: Catalog): Extensio
           if (risk && risk.includes('WHERE'))
             issues.push({ from: st.from, to: st.to, severity: 'warning', message: risk })
         }
-        return [...issues, ...analyze(text, engine, tables)]
+        return [...issues, ...analyze(text, engine, tables, catalog?.defaultSchema)]
       },
       { delay: 470 },
     ),
@@ -444,8 +603,9 @@ function extensions(tab: ScriptTab, engine: Engine, catalog?: Catalog): Extensio
     }),
     hoverTooltip(
       (view, pos) => {
-        const m = tableAt(view, pos, tables)
-        if (!m) return null
+        const m = tableAt(view, pos, tab.profile)
+        if (!m?.t) return null
+        const table = m.t
         return {
           pos: m.word.from,
           end: m.word.to,
@@ -454,11 +614,11 @@ function extensions(tab: ScriptTab, engine: Engine, catalog?: Catalog): Extensio
             const dom = document.createElement('div')
             dom.className = 'table-tip'
             dom.textContent =
-              m.t.name +
+              tableName(engine, table.name, scopeOf(table)) +
               '  ·  ' +
-              m.t.columns.length +
+              table.columns.length +
               tr(' 列\n') +
-              m.t.columns
+              table.columns
                 .slice(0, 9)
                 .map((c) => c.name + '   ' + c.type + (c.pk ? '   PK' : ''))
                 .join('\n') +
@@ -473,9 +633,9 @@ function extensions(tab: ScriptTab, engine: Engine, catalog?: Catalog): Extensio
       mousedown(e, view) {
         if (!e.ctrlKey && !e.metaKey) return false
         const pos = view.posAtCoords(e)
-        const match = pos === null ? null : tableAt(view, pos, tables)
+        const match = pos === null ? null : tableAt(view, pos, tab.profile)
         if (!match) return false
-        void openTable(tab.profile, match.t.name, 'columns')
+        void openTable(match.profile, match.name, 'columns')
         e.preventDefault()
         return true
       },
@@ -485,7 +645,7 @@ function extensions(tab: ScriptTab, engine: Engine, catalog?: Catalog): Extensio
 }
 export default function SqlEditor({ tab }: { tab: ScriptTab }) {
   const el = useRef<HTMLDivElement>(null)
-  const engine = useApp((s) => s.profiles.find((p) => p.id === tab.profile)?.engine ?? 'sqlite')
+  const engine = useApp((s) => profileBy(tab.profile, s)?.engine ?? 'sqlite')
   const cat = useApp((s) => s.catalogs[tab.profile])
   const wrap = useApp((s) => s.prefs.wrap)
   const font = useApp((s) => s.prefs.fontSize)
@@ -520,6 +680,23 @@ export default function SqlEditor({ tab }: { tab: ScriptTab }) {
       view.contentDOM.setAttribute('aria-label', tr('SQL 编辑器'))
     }
   }, [config, tab.id])
+  useLayoutEffect(() => {
+    const v = editor.current
+    if (!tab.reveal || !v || editor.tab !== tab.id) return
+    // Explicitly opening a script hands the keyboard to that script only.
+    // Reopening an existing tab must keep its cursor and scroll position.
+    if (tab.reveal !== 'focus') {
+      const { from, to } = tab.reveal
+      if (v.state.doc.toString() === tab.sql && to <= v.state.doc.length)
+        v.dispatch({
+          selection: { anchor: from, head: to },
+          effects: EditorView.scrollIntoView(from, { y: 'center' }),
+        })
+    }
+    const s = get()
+    if (s.active === tab.id && !s.modal && !s.prompt && !s.menu && !s.signingOut) v.focus()
+    patchTab(tab.id, { reveal: undefined })
+  }, [tab.id, tab.reveal])
   useEffect(() => {
     const v = editor.current
     if (v && tab.errorPos !== undefined) {

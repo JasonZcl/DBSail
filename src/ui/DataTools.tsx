@@ -1,3 +1,6 @@
+import { objectScope } from '../shared/sql'
+import { targetLabel, sourceId } from '../shared/connectionScope'
+import { useTargets } from './catalogTree'
 import { tr } from '../shared/i18n'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -22,7 +25,7 @@ import {
 import { backupTitle, dumpIssue, dumps, hasNativeDump } from '../shared/backup'
 import { copyColumns, copySql, fileColumns } from '../shared/copy'
 import { fieldTypes } from '../shared/design'
-import { isBinary } from '../shared/sql'
+import { isBinary, tableName } from '../shared/sql'
 import { readWorkbook, type ExcelBook } from '../shared/excel'
 import { previewFile, type StreamFormat } from '../shared/streamFile'
 import { streamImport, type StreamingFile } from './streamImport'
@@ -59,13 +62,14 @@ function Backup({ profile }: { profile: string }) {
   const p = profileBy(profile)!
   const spec = hasNativeDump(p.engine) ? dumps[p.engine] : undefined
   const duck = p.engine === 'duckdb'
-  const online = useApp((s) => !!s.catalogs[profile])
+  const affected = (id: string) => (duck ? sourceId(id) === sourceId(profile) : id === profile)
+  const online = useApp((s) => Object.keys(s.catalogs).some(affected))
   const mustDisconnect = duck && online && !p.readOnly
-  const tx = useApp((s) => s.tx[profile])
+  const tx = useApp((s) => Object.keys(s.tx).some((id) => affected(id) && s.tx[id]))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const hasChanges = useApp((s) =>
-    s.tabs.some((t) => t.profile === profile && t.kind === 'table' && Object.keys(t.edits).length > 0),
+    s.tabs.some((t) => affected(t.profile) && t.kind === 'table' && Object.keys(t.edits).length > 0),
   )
   const issue = mustDisconnect && hasChanges ? tr('请先提交或撤销表格中的修改。') : dumpIssue(p)
   async function backup() {
@@ -73,9 +77,9 @@ function Backup({ profile }: { profile: string }) {
     setError('')
     try {
       if (mustDisconnect) {
-        if (get().jobs[profile]) throw new Error(tr('当前连接正在执行操作，请稍候'))
-        await disconnect(profile)
-        if (get().catalogs[profile]) return
+        if (Object.keys(get().jobs).some(affected)) throw new Error(tr('当前连接正在执行操作，请稍候'))
+        await disconnect(sourceId(profile))
+        if (Object.keys(get().catalogs).some(affected)) return
       }
       const file = await job(profile, backupTitle(p.engine), () => call('backup', { id: profile }))
       if (file) {
@@ -88,7 +92,7 @@ function Backup({ profile }: { profile: string }) {
       setBusy(false)
     }
   }
-  if (busy) return <BulkProgress id={profile} kind={spec ? 'dump' : 'backup'} subtitle={p.name} />
+  if (busy) return <BulkProgress id={profile} kind={spec ? 'dump' : 'backup'} subtitle={targetLabel(p)} />
   return (
     <Modal
       title={backupTitle(p.engine)}
@@ -112,7 +116,7 @@ function Backup({ profile }: { profile: string }) {
         <div className="backup-origin">
           <HardDriveDownload size={24} />
           <div>
-            <strong>{p.name}</strong>
+            <strong>{targetLabel(p)}</strong>
             <small>{spec ? p.host + ':' + p.port + ' / ' + p.database : p.file}</small>
           </div>
         </div>
@@ -349,6 +353,11 @@ function ExportFile({ data }: { data: ExportOpts }) {
             <span className="muted">.{format}</span>
           </div>
         </Field>
+        {format === 'sql' && data.schema && title.trim() && (
+          <div className="muted truncate" title={tableName(profileItem.engine, title.trim(), data.schema)}>
+            {tr('INSERT 目标表')}　<code>{tableName(profileItem.engine, title.trim(), data.schema)}</code>
+          </div>
+        )}
         {source ? (
           <Field
             label={tr('范围')}
@@ -455,7 +464,7 @@ export function PickTable({
   choose: (id: string) => void
   change: (table: string) => void
 }) {
-  const profiles = useApp((s) => s.profiles),
+  const profiles = useTargets(),
     cat = useApp((s) => s.catalogs[profile]),
     busy = useApp((s) => s.jobs[profile])
   const tables = cat?.tables.filter((t) => !write || (t.kind === 'table' && t.transactional !== false)) ?? []
@@ -468,7 +477,7 @@ export function PickTable({
             .filter((p) => !isNonSql(p.engine) && !(write && p.readOnly))
             .map((p) => (
               <option key={p.id} value={p.id}>
-                {p.name}
+                {targetLabel(p)}
                 {!get().catalogs[p.id] ? tr(' · 未连接') : ''}
               </option>
             ))}
@@ -696,7 +705,7 @@ function Load({ data }: { data: ImportOpts }) {
       invalid = tr('创建新表前请先提交或回滚当前事务。')
     else
       try {
-        ddl = copySql(engine, destination, definition, profileBy(profile)?.schema)
+        ddl = copySql(engine, destination, definition, objectScope(profileBy(profile)!, catalog))
       } catch (e) {
         invalid = message(e)
       }
@@ -738,7 +747,9 @@ function Load({ data }: { data: ImportOpts }) {
                 ? tr('源表与目标表不能相同。')
                 : '')
   async function submit() {
-    const targetName = profileBy(profile)?.name
+    const selected = profileBy(profile)
+    if (!selected) return
+    const targetName = targetLabel(selected)
     if (
       !(await ask({
         title: creating ? tr('创建表并写入数据？') : tr('确认追加数据？'),
@@ -836,7 +847,7 @@ function Load({ data }: { data: ImportOpts }) {
       <BulkProgress
         kind="transfer"
         id={profile}
-        subtitle={from + ' → ' + profileBy(profile)?.name + ' / ' + destination}
+        subtitle={from + ' → ' + targetLabel(profileBy(profile)!) + ' / ' + destination}
       />
     )
   return (

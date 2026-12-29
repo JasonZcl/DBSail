@@ -1,4 +1,5 @@
 import { tr, shortcut } from '../shared/i18n'
+import { sourceId } from '../shared/connectionScope'
 import {
   AlignLeft,
   ArrowRightLeft,
@@ -46,7 +47,7 @@ import {
   downloadScript,
   undoGrid,
   importScript,
-  loadTable,
+  reloadTable,
   openER,
   openSql,
   refresh,
@@ -54,7 +55,7 @@ import {
   runQuery,
   saveScript,
 } from './workbench'
-import { formatSql, jumpToTable } from './SqlEditor'
+import { formatSql, jumpToTable, showUsages } from './SqlEditor'
 import { editor } from './editorBridge'
 import { backupTitle, hasNativeDump } from '../shared/backup'
 import { isFileEngine, isNonSql, inspectorNames, canSwitchDatabase, isSearch } from '../shared/model'
@@ -71,7 +72,9 @@ export const palette = () => openModal({ kind: 'palette' })
 export function menus(): Record<string, MenuEntry[]> {
   const s = get(),
     t = activeTab(),
-    id = s.connection,
+    // Commands acting on an editor or grid must use the same target shown
+    // in its toolbar, even if another object was inspected in the tree.
+    id = t?.profile ?? s.connection,
     p = profileBy(id),
     view = editor.current
   const sql = t?.kind === 'sql' ? t : null
@@ -97,13 +100,13 @@ export function menus(): Record<string, MenuEntry[]> {
         text: tr('保存脚本…'),
         key: shortcut('Ctrl S'),
         icon: Save,
-        disabled: !sql,
+        disabled: !sql || !!sql.switchingTo,
         run: () => sql && saveScript(sql),
       },
       {
         text: tr('另存为…'),
         key: shortcut('Ctrl Shift S'),
-        disabled: !sql,
+        disabled: !sql || !!sql.switchingTo,
         run: () => sql && saveScript(sql, true),
       },
       { text: tr('下载 SQL 文件'), icon: Download, disabled: !sql, run: () => sql && downloadScript(sql) },
@@ -171,6 +174,13 @@ export function menus(): Record<string, MenuEntry[]> {
         run: () => sql && openModal({ kind: 'templates', tab: sql.id }),
       },
       { text: tr('跳转到表结构'), key: 'F12', icon: Table2, disabled: !view, run: jumpToTable },
+      {
+        text: tr('查找表引用…'),
+        key: shortcut('Alt F7'),
+        icon: Search,
+        disabled: !view && !tabTable,
+        run: showUsages,
+      },
     ],
     [tr('查询')]: [
       {
@@ -183,21 +193,21 @@ export function menus(): Record<string, MenuEntry[]> {
         text: tr('运行当前或选中语句'),
         key: shortcut('Ctrl Enter'),
         icon: Play,
-        disabled: !sql,
+        disabled: !sql || !!sql.switchingTo,
         run: () => runQuery(),
       },
       {
         text: tr('运行全部 SQL'),
         key: shortcut('Ctrl Shift Enter'),
         icon: FileCode2,
-        disabled: !sql,
+        disabled: !sql || !!sql.switchingTo,
         run: () => runQuery('all'),
       },
       {
         text: tr('解释执行计划'),
         key: shortcut('Ctrl Alt E'),
         icon: ListTree,
-        disabled: !sql,
+        disabled: !sql || !!sql.switchingTo,
         run: () => runQuery('explain'),
       },
       {
@@ -214,10 +224,20 @@ export function menus(): Record<string, MenuEntry[]> {
       { text: tr('新建连接…'), icon: Database, run: newConn },
       { text: tr('管理连接…'), icon: FolderCog, run: () => openModal({ kind: 'manageConnections' }) },
       {
-        text: p?.engine === 'oracle' ? tr('打开其他架构…') : tr('打开其他数据库…'),
+        text:
+          p?.engine === 'postgres'
+            ? tr('选择数据库或架构')
+            : p?.engine === 'oracle'
+              ? tr('打开其他架构…')
+              : tr('打开其他数据库…'),
         icon: Database,
-        disabled: !p || !canSwitchDatabase(p.engine) || !s.catalogs[id] || !!s.jobs[id],
-        run: () => openModal({ kind: 'sibling', profile: id }),
+        disabled:
+          !p ||
+          !canSwitchDatabase(p.engine) ||
+          (!s.catalogs[id] && !s.sourceTrees[sourceId(id)]) ||
+          !!s.jobs[id] ||
+          !!sql?.switchingTo,
+        run: () => openModal({ kind: 'sibling', profile: id, tab: sql?.profile === id ? sql.id : undefined }),
       },
       {
         text: redis
@@ -233,7 +253,7 @@ export function menus(): Record<string, MenuEntry[]> {
                   : tr('刷新数据库结构'),
         key: 'F5',
         icon: RefreshCw,
-        run: () => refresh(),
+        run: () => (t?.kind === 'table' ? reloadTable(t) : refresh(id)),
       },
       {
         text: tr('新建表…'),
@@ -242,6 +262,13 @@ export function menus(): Record<string, MenuEntry[]> {
         run: () => openModal({ kind: 'designer', profile: id }),
       },
       { text: tr('数据库关系图'), icon: Network, disabled: nonSql, run: () => openER(id) },
+      {
+        text: tr('搜索数据库对象…'),
+        icon: Search,
+        key: shortcut('Ctrl Shift O'),
+        disabled: nonSql || (!s.catalogs[id] && !s.sourceTrees[sourceId(id)]),
+        run: () => openModal({ kind: 'objectSearch', profile: id }),
+      },
       {
         text: tr('跨表查找数据…'),
         icon: Search,
@@ -317,6 +344,13 @@ export function menus(): Record<string, MenuEntry[]> {
   }
 }
 export function handleKeys(e: KeyboardEvent) {
+  // Holding the execution shortcut must not repeat a write or carry the
+  // shortcut into a new editor or confirmation dialog when focus moves.
+  if (e.repeat && (e.metaKey || e.ctrlKey) && (e.key === 'Enter' || (e.altKey && e.code === 'KeyE'))) {
+    e.preventDefault()
+    e.stopPropagation()
+    return
+  }
   if (
     e.isComposing ||
     get().signingOut ||
@@ -330,16 +364,39 @@ export function handleKeys(e: KeyboardEvent) {
   const m = e.ctrlKey || e.metaKey,
     k = e.key.toLowerCase(),
     t = activeTab()
+  const inSidebar = e.target instanceof Element && !!e.target.closest('.sidebar')
+  const tree = e.target instanceof Element ? e.target.closest<HTMLElement>('.tree-group') : null
+  if (tree && (k === 'f5' || k === 'f12' || (e.altKey && k === 'f7'))) {
+    // The focused branch owns these actions even if a different query
+    // is active. Prevent browser refresh / devtools without stopping React.
+    e.preventDefault()
+    return
+  }
+  const inOtherField = e.target instanceof Element && !!e.target.closest('input,textarea,select,.cm-panels')
+  // The window listener runs in capture phase, before the tree's key handler.
+  // Never execute the active editor while navigating another source or field.
+  const canRunHere = !inSidebar && !inOtherField
   let fn: (() => unknown) | undefined
   if (m && k === 'k') fn = palette
   else if (m && k === 'n') fn = newConn
   else if (m && k === 't') fn = e.shiftKey ? reopenTab : () => openSql()
+  else if (m && e.shiftKey && k === 'o')
+    fn = () => {
+      const profile =
+        tree?.dataset.source ?? (inSidebar ? get().connection : (t?.profile ?? get().connection))
+      if (
+        !isNonSql(profileBy(profile)?.engine) &&
+        (get().catalogs[profile] || get().sourceTrees[sourceId(profile)])
+      )
+        openModal({ kind: 'objectSearch', profile })
+    }
   else if (m && k === 'o') fn = importScript
   else if (m && k === 'b') fn = toggleSide
   else if (m && k === ',') fn = () => openModal({ kind: 'settings' })
   else if (m && k === 'w' && t) fn = () => closeTab(t.id)
+  else if (e.altKey && k === 'f7') fn = showUsages
   else if (k === 'f1') fn = () => openModal({ kind: 'help' })
-  else if (k === 'f5') fn = () => (t?.kind === 'table' ? loadTable(t) : refresh())
+  else if (k === 'f5') fn = () => (t?.kind === 'table' ? reloadTable(t) : refresh(t?.profile))
   else if (
     m &&
     (['pause', 'cancel'].includes(k) || (e.metaKey && e.code === 'Period')) &&
@@ -357,8 +414,8 @@ export function handleKeys(e: KeyboardEvent) {
     fn = () => undoGrid(t, k === 'y' || e.shiftKey ? 'redo' : 'undo')
   } else if (t?.kind === 'sql') {
     if (m && k === 's') fn = () => saveScript(t, e.shiftKey)
-    else if (m && k === 'enter') fn = () => runQuery(e.shiftKey ? 'all' : 'current')
-    else if (m && e.altKey && (k === 'e' || e.code === 'KeyE')) fn = () => runQuery('explain')
+    else if (canRunHere && m && k === 'enter') fn = () => runQuery(e.shiftKey ? 'all' : 'current')
+    else if (canRunHere && m && e.altKey && (k === 'e' || e.code === 'KeyE')) fn = () => runQuery('explain')
     else if ((m && e.altKey && (k === 'l' || e.code === 'KeyL')) || (e.shiftKey && e.altKey && k === 'f'))
       fn = formatSql
     else if (k === 'f12') fn = jumpToTable
