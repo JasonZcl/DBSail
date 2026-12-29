@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { randomUUID } from 'node:crypto'
 import type { Browse, Cell, TaskProgress } from '../shared/model'
 import type { Bridge } from './bridge'
@@ -27,7 +28,7 @@ export class BulkJobs {
     total: number | undefined,
     work: (task: TaskProgress) => Promise<T>,
   ) {
-    if (ids.some((id) => this.busy(id))) throw new Error('所选连接有正在运行的数据任务')
+    if (ids.some((id) => this.busy(id))) throw new Error(tr('所选连接有正在运行的数据任务'))
     const progress: TaskProgress = {
       taskId: randomUUID(),
       done: 0,
@@ -45,7 +46,7 @@ export class BulkJobs {
   }
 }
 export function ensureRunning(task: TaskProgress) {
-  if (task.phase === 'cancelling') throw new Error('已取消数据任务')
+  if (task.phase === 'cancelling') throw new Error(tr('已取消数据任务'))
 }
 export function readBatches(
   db: Bridge,

@@ -1,6 +1,6 @@
+import { tr } from '../shared/i18n'
 import { useRef, useState } from 'react'
 import {
-  Check,
   CheckCircle,
   CircleAlert,
   Database,
@@ -10,13 +10,14 @@ import {
   FolderOpen,
   HardDriveUpload,
   PlugZap,
+  Link2,
   ShieldCheck,
 } from 'lucide-react'
 import {
   blankProfile,
   engineNames,
   environments,
-  engines,
+  isSearch,
   isFileEngine,
   isMysql,
   isNonSql,
@@ -29,13 +30,16 @@ import {
   type TunnelOptions,
   type Output,
 } from '../shared/model'
+import { parseConnectionUri } from '../shared/connectionUri'
 import { call, message, native, readFile, uploadBackup } from './api'
-import { Button, cx, EngineIcon, Field, IconButton, Modal, Toggle } from './primitives'
+import { EnginePicker, EngineDetails } from './EnginePicker'
+import { Button, cx, Field, IconButton, Modal, Toggle } from './primitives'
 import { dismiss, get } from './state'
 import { saveProfile, showProfile } from './workbench'
 
 export function ConnectionDialog({ profile, engine }: { profile?: Profile; engine?: Engine }) {
   const info = get().info!
+  const formRef = useRef<HTMLDivElement>(null)
   const [p, change] = useState<Profile>(profile ?? blankProfile(engine ?? 'mysql'))
   const [sshSecret, sshPass] = useState<string>()
   const [password, pass] = useState<string | undefined>()
@@ -50,6 +54,9 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
     [busy, setBusy] = useState<'test' | 'save'>()
   const [test, setTest] = useState<Output<'test'>>()
   const [error, setError] = useState('')
+  const [uriOpen, showUri] = useState(false)
+  const [uriVersion, usedUri] = useState(0)
+  const uriInput = useRef<HTMLInputElement>(null)
   const sqlite = p.engine === 'sqlite',
     local = isFileEngine(p.engine),
     scoped = hasSchemas(p.engine),
@@ -57,6 +64,11 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
     redis = p.engine === 'redis',
     mongo = p.engine === 'mongodb',
     mssql = p.engine === 'sqlserver',
+    search = isSearch(p.engine),
+    neo = p.engine === 'neo4j',
+    prom = p.engine === 'prometheus',
+    firebird = p.engine === 'firebird',
+    quest = p.engine === 'questdb',
     clickhouse = p.engine === 'clickhouse'
   const edit = !!profile?.id
   const patch = (part: Partial<Profile>) => {
@@ -90,7 +102,18 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
   }
   function engineChange(engine: Engine) {
     if (edit || engine === p.engine) return
-    change({ ...blankProfile(engine), name: p.name })
+    showUri(false)
+    usedUri(0)
+    setPeek(false)
+    memory(false)
+    formRef.current?.scrollTo({ top: 0 })
+    change({
+      ...blankProfile(engine),
+      name: p.name,
+      group: p.group,
+      env: p.env,
+      readOnly: queryOnly(engine) || p.env === 'prod',
+    })
     pass(undefined)
     sshPass(undefined)
     setTest(undefined)
@@ -100,13 +123,47 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
     setSource(undefined)
     advancedSet(false)
   }
+  function fillFromUrl() {
+    try {
+      const parsed = parseConnectionUri(uriInput.current?.value ?? '', p.engine)
+      const next = parsed.profile
+      change({
+        ...next,
+        name: p.name,
+        group: p.group,
+        env: p.env,
+        readOnly: next.readOnly || p.env === 'prod' || p.readOnly,
+      })
+      pass(parsed.password)
+      sshPass(undefined)
+      memory(false)
+      setPeek(false)
+      setTest(undefined)
+      setError('')
+      create(false)
+      restore(false)
+      setSource(undefined)
+      advancedSet(false)
+      usedUri((n) => n + 1)
+      showUri(false)
+      formRef.current?.scrollTo({ top: 0 })
+    } catch (e) {
+      setError(message(e))
+    }
+  }
+  function toggleUri() {
+    setTest(undefined)
+    setError('')
+    showUri((v) => !v)
+    formRef.current?.scrollTo({ top: 0 })
+  }
   async function chooseBackup() {
     const f = native
       ? await native.action(sqlite ? 'choose-file' : 'choose-duckdb')
       : await readFile(sqlite ? '.db,.db3,.sqlite,.sqlite3' : '.duckdb,.ddb')
     if (!f) return
     if (typeof f !== 'string' && (f.size < 512 || f.size > 2 * 1024 * 1024 * 1024)) {
-      setError('请选择有效的 ' + engineNames[p.engine] + ' 备份文件，最大 2 GiB。')
+      setError(tr('请选择有效的 ') + engineNames[p.engine] + tr(' 备份文件，最大 2 GiB。'))
       return
     }
     setSource(f)
@@ -116,7 +173,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
       .replace(/\.[^.]+$/, '')
     patch({
       file: native ? '' : base + (sqlite ? '_restored.db' : '_restored.duckdb'),
-      name: p.name || base + ' 恢复副本',
+      name: p.name || base + tr(' 恢复副本'),
     })
   }
   const run = async (action: 'test' | 'save') => {
@@ -132,7 +189,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
     }
     try {
       if (recover && local) {
-        if (!source || !p.file.trim()) throw new Error('请选择备份文件和恢复位置')
+        if (!source || !p.file.trim()) throw new Error(tr('请选择备份文件和恢复位置'))
         const abort = new AbortController()
         controller.current = abort
         setUpload(0)
@@ -145,7 +202,8 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
         const res = await call('test', data)
         setTest(res)
       } else {
-        if (local ? !creating : p.database.trim() || scoped || clickhouse) await call('test', data)
+        if (local ? !creating : p.database.trim() || scoped || clickhouse || quest || search || neo || prom)
+          await call('test', data)
         await saveProfile(data)
       }
     } catch (e) {
@@ -156,9 +214,9 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
   }
   return (
     <Modal
-      title={edit ? '编辑连接' : '新建连接'}
+      title={edit ? tr('编辑连接') : tr('新建连接')}
       icon={Database}
-      width={758}
+      width={edit ? 680 : 888}
       onClose={() => {
         if (!busy) dismiss()
       }}
@@ -169,15 +227,26 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
             <Button
               icon={PlugZap}
               busy={busy === 'test'}
-              disabled={!!busy || (local && creating)}
+              disabled={!!busy || uriOpen || (local && creating)}
               onClick={() => run('test')}
             >
-              测试连接
+              {tr('测试连接')}
+            </Button>
+          )}
+          {!edit && (
+            <Button
+              icon={Link2}
+              tone={uriOpen ? 'soft' : 'ghost'}
+              disabled={!!busy}
+              aria-expanded={uriOpen}
+              onClick={toggleUri}
+            >
+              {tr('从 URL 填写')}
             </Button>
           )}
           {busy && recover && (
             <small>
-              {native || upload === 100 ? '正在检查并恢复备份…' : '正在上传备份 · ' + upload + '%'}
+              {native || upload === 100 ? tr('正在检查并恢复备份…') : tr('正在上传备份 · ') + upload + '%'}
             </small>
           )}
           <span className="grow" />
@@ -185,502 +254,620 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
             disabled={!!busy && (!recover || !!native || upload === 100)}
             onClick={() => (busy ? controller.current?.abort() : dismiss())}
           >
-            {busy && recover && !native && upload < 100 ? '取消上传' : '取消'}
+            {busy && recover && !native && upload < 100 ? tr('取消上传') : tr('取消')}
           </Button>
-          <Button tone="primary" busy={busy === 'save'} disabled={!!busy} onClick={() => run('save')}>
-            {recover ? '恢复并连接' : creating && local ? '创建并连接' : '保存并连接'}
+          <Button
+            tone="primary"
+            busy={busy === 'save'}
+            disabled={!!busy || uriOpen}
+            onClick={() => run('save')}
+          >
+            {recover ? tr('恢复并连接') : creating && local ? tr('创建并连接') : tr('保存并连接')}
           </Button>
         </>
       }
     >
-      <fieldset disabled={!!busy} style={{ minWidth: 0, padding: 0, border: 0, margin: 0 }}>
-        <div className="engine-list">
-          {engines.map((engine) => (
-            <button
-              key={engine}
-              aria-pressed={p.engine === engine}
-              aria-label={engineNames[engine]}
-              disabled={edit && engine !== p.engine}
-              className={cx('engine-option', p.engine === engine && 'active', isNonSql(engine) && 'span2')}
-              onClick={() => engineChange(engine)}
-            >
-              <EngineIcon size={19} engine={engine} />
-              <span>{engineNames[engine]}</span>
-              {engine === 'redis' && <small>键值 · 只读浏览</small>}
-              {engine === 'mongodb' && <small>文档 · 只读浏览</small>}
-              {p.engine === engine && <Check size={13} />}
-            </button>
-          ))}
-        </div>
-        <div className="form-grid">
-          <Field label="连接名称" className="span3">
-            <input
-              value={p.name}
-              autoFocus
-              onChange={(e) => patch({ name: e.target.value })}
-              placeholder={local ? '例如 本地项目' : '例如 开发环境 · 订单服务'}
-            />
-          </Field>
-          <Field label="环境">
-            <select
-              value={p.env}
-              onChange={(e) =>
-                patch({
-                  env: e.target.value as Profile['env'],
-                  readOnly: e.target.value === 'prod' || p.readOnly,
-                })
-              }
-            >
-              {Object.entries(environments).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </Field>
-          {local ? (
-            <div className="full column">
-              {!edit && (
-                <div className="segment">
-                  <button
-                    onClick={() => {
-                      create(false)
-                      restore(false)
-                      patch({ file: '', schema: 'main' })
-                    }}
-                    className={cx(!creating && 'active')}
-                  >
-                    打开已有文件
-                  </button>
-                  <button
-                    onClick={() => {
-                      create(true)
-                      restore(false)
-                      patch({ file: '', schema: 'main', readOnly: false })
-                    }}
-                    className={cx(creating && !recover && 'active')}
-                  >
-                    新建数据库
-                  </button>
-                  <button
-                    className={cx(recover && 'active')}
-                    onClick={() => {
-                      create(true)
-                      restore(true)
-                      setSource(undefined)
-                      patch({ file: '', schema: 'main', readOnly: false })
-                    }}
-                  >
-                    从备份恢复
-                  </button>
-                </div>
-              )}
-              {recover && (
-                <button className="file-input" onClick={chooseBackup}>
-                  <HardDriveUpload size={20} />
-                  <span>
-                    {source
-                      ? typeof source === 'string'
-                        ? source
-                        : source.name
-                      : '选择 ' + engineNames[p.engine] + ' 备份文件'}
-                    <small>
-                      {sqlite
-                        ? '只读取备份，校验后生成独立新库。支持未加密的 SQLite 文件，最大 2 GiB。'
-                        : '请选已正常关闭的可信 DuckDB 文件，最大 2 GiB。校验后会创建独立副本。'}
-                    </small>
-                  </span>
-                </button>
-              )}
-              <Field
-                label={recover ? '恢复到新文件' : native ? engineNames[p.engine] + ' 文件' : '工作区文件名'}
-                hint={
-                  !native
-                    ? recover
-                      ? '备份会上传到当前账号的工作区。同名数据库不会被覆盖。'
-                      : sqlite
-                        ? '浏览器版使用服务端独立工作区中的 .db 或 .sqlite 文件。'
-                        : '浏览器版使用服务端独立工作区中的 .duckdb 或 .ddb 文件。'
-                    : creating
-                      ? '创建新文件，不会覆盖现有数据库。'
-                      : ''
+      <fieldset disabled={!!busy} className={cx('connection-layout', edit && 'editing')}>
+        {!edit && <EnginePicker key={uriVersion} value={p.engine} onChange={engineChange} />}
+        <div className="connection-scroll" ref={formRef}>
+          {uriOpen && (
+            <div className="connection-uri">
+              <label htmlFor="connection-uri">{tr('粘贴数据库连接 URL')}</label>
+              <div className="row">
+                <input
+                  type="password"
+                  id="connection-uri"
+                  ref={uriInput}
+                  autoFocus
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  placeholder="postgresql://user:password@host:5432/database"
+                  onChange={() => setError('')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault()
+                      fillFromUrl()
+                    }
+                  }}
+                />
+                <Button tone="primary" onClick={fillFromUrl}>
+                  {tr('填入表单')}
+                </Button>
+              </div>
+              <small>
+                {tr(
+                  '支持 MySQL、MariaDB、PostgreSQL、MongoDB、Redis 和 Bolt 单主机地址。可使用前三种数据库的 JDBC URL。',
+                )}
+              </small>
+              <small>
+                {tr('只在本机解析，替换当前服务器和认证设置。不会自动连接，也不会保存原始 URL。')}
+              </small>
+            </div>
+          )}
+          <EngineDetails engine={p.engine} />
+          {!uriOpen && uriVersion > 0 && !test && (
+            <div className="uri-applied" role="status">
+              <CheckCircle size={15} />
+              {tr('已填入连接设置，请核对主机、账号与加密选项。')}{' '}
+              {p.tls ? tr('TLS 已开启') : tr('TLS 未开启')}
+            </div>
+          )}
+          <div className="form-grid">
+            <Field label={tr('连接名称')} className="span2">
+              <input
+                value={p.name}
+                autoFocus
+                onChange={(e) => patch({ name: e.target.value })}
+                placeholder={local ? tr('例如 本地项目') : tr('例如 开发环境 · 订单服务')}
+              />
+            </Field>
+            <Field label={tr('分组')}>
+              <input
+                maxLength={48}
+                aria-label={tr('连接分组')}
+                placeholder={tr('未分组')}
+                list="connection-groups"
+                value={p.group ?? ''}
+                onChange={(e) => patch({ group: e.target.value })}
+              />
+              <datalist id="connection-groups">
+                {[
+                  ...new Set(
+                    get()
+                      .profiles.map((x) => x.group)
+                      .filter(Boolean),
+                  ),
+                ].map((x) => (
+                  <option key={x} value={x} />
+                ))}
+              </datalist>
+            </Field>
+            <Field label={tr('环境')}>
+              <select
+                value={p.env}
+                onChange={(e) =>
+                  patch({
+                    env: e.target.value as Profile['env'],
+                    readOnly: e.target.value === 'prod' || p.readOnly,
+                  })
                 }
               >
-                <div className="row">
-                  <input
-                    className="grow"
-                    value={p.file}
-                    onChange={(e) => patch({ file: e.target.value })}
-                    placeholder={
-                      native
-                        ? creating
-                          ? '选择新文件位置'
-                          : '选择本机数据库文件'
-                        : sqlite
-                          ? 'project.db'
-                          : 'project.duckdb'
-                    }
-                  />
-                  {native && (
-                    <Button
-                      icon={creating ? FilePlus : FolderOpen}
-                      onClick={async () => {
-                        const file = await native?.action(
-                          sqlite
-                            ? creating
-                              ? 'create-file'
-                              : 'choose-file'
-                            : creating
-                              ? 'create-duckdb'
-                              : 'choose-duckdb',
-                        )
-                        if (file) patch({ file })
+                {Object.entries(environments).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {local ? (
+              <div className="full column">
+                {!edit && (
+                  <div className="segment">
+                    <button
+                      onClick={() => {
+                        create(false)
+                        restore(false)
+                        patch({ file: '', schema: 'main' })
+                      }}
+                      className={cx(!creating && 'active')}
+                    >
+                      {tr('打开已有文件')}
+                    </button>
+                    <button
+                      onClick={() => {
+                        create(true)
+                        restore(false)
+                        patch({ file: '', schema: 'main', readOnly: false })
+                      }}
+                      className={cx(creating && !recover && 'active')}
+                    >
+                      {tr('新建数据库')}
+                    </button>
+                    <button
+                      className={cx(recover && 'active')}
+                      onClick={() => {
+                        create(true)
+                        restore(true)
+                        setSource(undefined)
+                        patch({ file: '', schema: 'main', readOnly: false })
                       }}
                     >
-                      {creating ? '选择保存位置' : '浏览文件'}
-                    </Button>
-                  )}
-                </div>
-              </Field>
-              {!sqlite && !creating && (
-                <Field label="架构" hint="默认为 main。测试连接后可选择已有架构。">
-                  <input
-                    list="schemas"
-                    value={p.schema}
-                    placeholder="main"
-                    onChange={(e) => patch({ schema: e.target.value })}
-                  />
-                  <datalist id="schemas">
-                    {test?.schemas.map((name) => (
-                      <option key={name} value={name} />
-                    ))}
-                  </datalist>
-                </Field>
-              )}
-            </div>
-          ) : (
-            <>
-              <Field label="主机" className="span3">
-                <input
-                  value={p.host}
-                  onChange={(e) => patch({ host: e.target.value })}
-                  placeholder="127.0.0.1"
-                />
-              </Field>
-              <Field label="端口">
-                <input
-                  type="number"
-                  min="1"
-                  max="65535"
-                  value={p.port || ''}
-                  onChange={(e) => patch({ port: Number(e.target.value) })}
-                />
-              </Field>
-              <Field
-                label="用户名"
-                className="span2"
-                hint={
-                  p.engine === 'oceanbase'
-                    ? '使用 MySQL 模式租户，例如 app@tenant。'
-                    : redis
-                      ? 'ACL 用户名，默认使用 default。'
-                      : mongo
-                        ? '未启用认证时可留空。'
-                        : undefined
-                }
-              >
-                <input
-                  aria-label="用户名"
-                  placeholder={p.engine === 'oceanbase' ? '用户名@租户名' : undefined}
-                  autoComplete="off"
-                  value={p.user}
-                  onChange={(e) => patch({ user: e.target.value })}
-                />
-              </Field>
-              <Field label="密码" className="span2">
-                <div className="password-wrap">
-                  <input
-                    type={peek ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    value={password ?? ''}
-                    placeholder={
-                      profile?.hasPassword && profile.authDatabase === p.authDatabase
-                        ? '保留已有密码'
-                        : '输入密码'
-                    }
-                    onChange={(e) => {
-                      pass(e.target.value)
-                      setTest(undefined)
-                    }}
-                  />
-                  <IconButton
-                    small
-                    title={peek ? '隐藏密码' : '显示密码'}
-                    type="button"
-                    icon={peek ? EyeOff : Eye}
-                    onClick={() => setPeek(!peek)}
-                  />
-                </div>
-              </Field>
-              <Field
-                label={oracle ? '服务名' : redis ? '数据库编号' : '数据库'}
-                className={scoped || mongo ? 'span2' : 'full'}
-                hint={
-                  redis
-                    ? '输入非负整数，默认使用 0。支持 Redis 单机直连。'
-                    : oracle
-                      ? '使用服务名直连，例如 FREEPDB1。'
-                      : scoped
-                        ? '切换数据库后重新测试可更新架构列表。'
-                        : clickhouse
-                          ? '请使用 HTTP 端口（通常为 8123）或 HTTPS 端口（通常为 8443）。'
-                          : '测试连接后可从下拉列表选择数据库。'
-                }
-              >
-                <input
-                  list="databases"
-                  value={p.database}
-                  onChange={(e) => patch({ database: e.target.value })}
-                  placeholder={blankProfile(p.engine).database || '输入数据库名'}
-                />
-                <datalist id="databases">
-                  {test?.databases.map((d) => (
-                    <option key={d} value={d} />
-                  ))}
-                </datalist>
-              </Field>
-              {mongo && (
-                <Field label="认证库" className="span2" hint="用户创建时所在的数据库，默认 admin。">
-                  <input
-                    aria-label="认证库"
-                    value={p.authDatabase ?? ''}
-                    placeholder="admin"
-                    onChange={(e) => patch({ authDatabase: e.target.value })}
-                  />
-                </Field>
-              )}
-              {scoped && (
+                      {tr('从备份恢复')}
+                    </button>
+                  </div>
+                )}
+                {recover && (
+                  <button className="file-input" onClick={chooseBackup}>
+                    <HardDriveUpload size={20} />
+                    <span>
+                      {source
+                        ? typeof source === 'string'
+                          ? source
+                          : source.name
+                        : tr('选择 ') + engineNames[p.engine] + tr(' 备份文件')}
+                      <small>
+                        {sqlite
+                          ? tr('只读取备份，校验后生成独立新库。支持未加密的 SQLite 文件，最大 2 GiB。')
+                          : tr('请选已正常关闭的可信 DuckDB 文件，最大 2 GiB。校验后会创建独立副本。')}
+                      </small>
+                    </span>
+                  </button>
+                )}
                 <Field
-                  label="架构"
+                  label={
+                    recover
+                      ? tr('恢复到新文件')
+                      : native
+                        ? engineNames[p.engine] + tr(' 文件')
+                        : tr('工作区文件名')
+                  }
+                  hint={
+                    !native
+                      ? recover
+                        ? tr('备份会上传到当前账号的工作区。同名数据库不会被覆盖。')
+                        : sqlite
+                          ? tr('浏览器版使用服务端独立工作区中的 .db 或 .sqlite 文件。')
+                          : tr('浏览器版使用服务端独立工作区中的 .duckdb 或 .ddb 文件。')
+                      : creating
+                        ? tr('创建新文件，不会覆盖现有数据库。')
+                        : ''
+                  }
+                >
+                  <div className="row">
+                    <input
+                      className="grow"
+                      value={p.file}
+                      onChange={(e) => patch({ file: e.target.value })}
+                      placeholder={
+                        native
+                          ? creating
+                            ? tr('选择新文件位置')
+                            : tr('选择本机数据库文件')
+                          : sqlite
+                            ? 'project.db'
+                            : 'project.duckdb'
+                      }
+                    />
+                    {native && (
+                      <Button
+                        icon={creating ? FilePlus : FolderOpen}
+                        onClick={async () => {
+                          const file = await native?.action(
+                            sqlite
+                              ? creating
+                                ? 'create-file'
+                                : 'choose-file'
+                              : creating
+                                ? 'create-duckdb'
+                                : 'choose-duckdb',
+                          )
+                          if (file) patch({ file })
+                        }}
+                      >
+                        {creating ? tr('选择保存位置') : tr('浏览文件')}
+                      </Button>
+                    )}
+                  </div>
+                </Field>
+                {!sqlite && !creating && (
+                  <Field label={tr('架构')} hint={tr('默认为 main。测试连接后可选择已有架构。')}>
+                    <input
+                      list="schemas"
+                      value={p.schema}
+                      placeholder="main"
+                      onChange={(e) => patch({ schema: e.target.value })}
+                    />
+                    <datalist id="schemas">
+                      {test?.schemas.map((name) => (
+                        <option key={name} value={name} />
+                      ))}
+                    </datalist>
+                  </Field>
+                )}
+              </div>
+            ) : (
+              <>
+                <Field label={tr('主机')} className="span3">
+                  <input
+                    value={p.host}
+                    onChange={(e) => patch({ host: e.target.value })}
+                    placeholder="127.0.0.1"
+                  />
+                </Field>
+                <Field label={tr('端口')}>
+                  <input
+                    type="number"
+                    min="1"
+                    max="65535"
+                    value={p.port || ''}
+                    onChange={(e) => patch({ port: Number(e.target.value) })}
+                  />
+                </Field>
+                <Field
+                  label={tr('用户名')}
                   className="span2"
                   hint={
-                    mssql
-                      ? '工作台自动限定架构。手写 SQL 请指定架构。'
-                      : oracle
-                        ? '留空使用用户名对应的架构，注意大小写。'
-                        : undefined
+                    p.engine === 'oceanbase'
+                      ? tr('使用 MySQL 模式租户，例如 app@tenant。')
+                      : redis
+                        ? tr('ACL 用户名，默认使用 default。')
+                        : prom
+                          ? tr('留空可使用 Bearer 令牌或匿名访问。')
+                          : mongo || search
+                            ? tr('未启用认证时可留空。')
+                            : undefined
                   }
                 >
                   <input
-                    list="schemas"
-                    value={p.schema}
-                    onChange={(e) => patch({ schema: e.target.value })}
-                    placeholder={oracle ? p.user.toUpperCase() || '当前用户' : blankProfile(p.engine).schema}
+                    aria-label={tr('用户名')}
+                    placeholder={p.engine === 'oceanbase' ? tr('用户名@租户名') : undefined}
+                    autoComplete="off"
+                    value={p.user}
+                    onChange={(e) => patch({ user: e.target.value })}
                   />
-                  <datalist id="schemas">
-                    {test?.schemas.map((n) => (
-                      <option key={n} value={n} />
+                </Field>
+                <Field label={prom && !p.user ? tr('Bearer 令牌') : tr('密码')} className="span2">
+                  <div className="password-wrap">
+                    <input
+                      type={peek ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={password ?? ''}
+                      placeholder={
+                        profile?.hasPassword && profile.authDatabase === p.authDatabase
+                          ? tr('保留已有密码')
+                          : prom && !p.user
+                            ? tr('可选，使用 HTTPS 发送')
+                            : tr('输入密码')
+                      }
+                      onChange={(e) => {
+                        pass(e.target.value)
+                        setTest(undefined)
+                      }}
+                    />
+                    <IconButton
+                      small
+                      title={peek ? tr('隐藏密码') : tr('显示密码')}
+                      type="button"
+                      icon={peek ? EyeOff : Eye}
+                      onClick={() => setPeek(!peek)}
+                    />
+                  </div>
+                </Field>
+                <Field
+                  label={
+                    prom
+                      ? tr('路径前缀')
+                      : search
+                        ? tr('索引范围')
+                        : oracle
+                          ? tr('服务名')
+                          : redis
+                            ? tr('数据库编号')
+                            : tr('数据库')
+                  }
+                  className={scoped || mongo ? 'span2' : 'full'}
+                  hint={
+                    prom
+                      ? tr('默认使用 /，反向代理可填写 /prometheus 等前缀。无需添加 /api/v1。')
+                      : firebird
+                        ? tr('填写服务器的数据库别名或 .fdb 完整路径。使用 Firebird 原生加密直连。')
+                        : search
+                          ? tr('填写单个索引或使用 * 通配，例如 logs-*。支持开放索引、别名和数据流。')
+                          : quest
+                            ? tr('使用 PGWire 端口，默认 8812，数据库名通常为 qdb。')
+                            : neo
+                              ? tr('使用 Bolt 端口，默认 7687。测试连接后可选择数据库。')
+                              : redis
+                                ? tr('输入非负整数，默认使用 0。支持 Redis 单机直连。')
+                                : oracle
+                                  ? tr('使用服务名直连，例如 FREEPDB1。')
+                                  : scoped
+                                    ? tr('切换数据库后重新测试可更新架构列表。')
+                                    : clickhouse
+                                      ? tr('请使用 HTTP 端口（通常为 8123）或 HTTPS 端口（通常为 8443）。')
+                                      : tr('测试连接后可从下拉列表选择数据库。')
+                  }
+                >
+                  <input
+                    list="databases"
+                    value={p.database}
+                    onChange={(e) => patch({ database: e.target.value })}
+                    placeholder={blankProfile(p.engine).database || tr('输入数据库名')}
+                  />
+                  <datalist id="databases">
+                    {test?.databases.map((d) => (
+                      <option key={d} value={d} />
                     ))}
                   </datalist>
                 </Field>
-              )}
-            </>
-          )}
-        </div>
-        <div className="settings-list">
-          <Toggle
-            label="只读连接"
-            checked={p.readOnly}
-            disabled={(local && creating) || queryOnly(p.engine)}
-            onChange={(v) => patch({ readOnly: v })}
-            description={
-              redis
-                ? '仅扫描键和查看值、类型与剩余有效期。'
-                : mongo
-                  ? '直连单个节点，支持筛选文档、查看索引与导出匹配结果。'
-                  : clickhouse
-                    ? '支持查询、浏览、导出和作为传输来源。'
-                    : p.engine === 'duckdb'
-                      ? '同一文件有写连接时不能另开连接。多个只读连接可共享文件。'
-                      : (p.engine === 'tidb' || mssql || oracle) && p.readOnly
-                        ? '工作台限制写入。请同时使用仅有查询权限的 ' + engineNames[p.engine] + ' 账号。'
-                        : p.env === 'prod'
-                          ? '建议使用仅有查询权限的生产账号。'
-                          : undefined
-            }
-          />
-          {!local && (
-            <>
-              <Toggle
-                label="记住密码"
-                checked={remember}
-                disabled={!info.canSavePassword}
-                onChange={memory}
-                description={
-                  !info.canSavePassword ? '此工作区仅临时保留会话凭据。' : '使用本机系统加密存储。'
-                }
-              />
-              <Toggle
-                label="使用 TLS 加密连接"
-                checked={p.tls}
-                description={
-                  oracle
-                    ? '启用后使用 TCPS 并验证服务器证书。'
-                    : mssql
-                      ? '使用 SQL Server 身份验证。启用 TLS 时须信任服务器证书。'
-                      : undefined
-                }
-                onChange={(v) => {
-                  const secure = clickhouse ? 8443 : oracle ? 2484 : undefined
-                  const standard = ports[p.engine]
-                  const port = secure && p.port === (v ? standard : secure) ? (v ? secure : standard) : p.port
-                  patch({ tls: v, port })
-                  if (v) advancedSet(true)
-                }}
-              />
-              {native && !oracle && !isNonSql(p.engine) && (
-                <Toggle
-                  label="通过 SSH 隧道连接"
-                  checked={!!ssh}
-                  onChange={(enabled) => {
-                    sshPass(undefined)
-                    patch({
-                      ssh: enabled
-                        ? { host: '', port: 22, user: '', auth: 'key', fingerprint: '' }
-                        : undefined,
-                    })
-                    if (enabled)
-                      requestAnimationFrame(() =>
-                        document.querySelector('.ssh-options')?.scrollIntoView({ block: 'nearest' }),
-                      )
-                  }}
-                  description={
-                    ssh ? '上方数据库地址需填写跳板机可访问的地址。SSH 凭据仅本次会话有效。' : undefined
-                  }
-                />
-              )}
-              {ssh && native && (
-                <div className="form-grid ssh-options">
-                  <Field label="SSH 主机" className="span3">
-                    <input
-                      autoComplete="off"
-                      value={ssh.host}
-                      placeholder="jump.example.com"
-                      onChange={(e) => sshPatch({ host: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="SSH 端口">
-                    <input
-                      type="number"
-                      min="1"
-                      max="65535"
-                      value={ssh.port || ''}
-                      onChange={(e) => sshPatch({ port: Number(e.target.value) })}
-                    />
-                  </Field>
-                  <Field label="SSH 用户名" className="span2">
-                    <input
-                      autoComplete="off"
-                      value={ssh.user}
-                      onChange={(e) => sshPatch({ user: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="SSH 认证方式" className="span2">
-                    <select
-                      aria-label="SSH 认证方式"
-                      value={ssh.auth}
-                      onChange={(e) =>
-                        sshPatch({ auth: e.target.value as TunnelOptions['auth'], keyFile: undefined })
-                      }
-                    >
-                      <option value="key">私钥文件</option>
-                      <option value="agent">SSH Agent</option>
-                      <option value="password">密码</option>
-                    </select>
-                  </Field>
-                  {ssh.auth === 'key' && (
-                    <Field label="私钥路径" className="full">
-                      <div className="row">
-                        <input
-                          className="grow"
-                          value={ssh.keyFile ?? ''}
-                          placeholder="请选择本机私钥"
-                          readOnly
-                        />
-                        <Button
-                          icon={FolderOpen}
-                          onClick={async () => {
-                            const path = await native?.action('choose-key')
-                            if (path) sshPatch({ keyFile: path })
-                          }}
-                        >
-                          选择私钥
-                        </Button>
-                      </div>
-                    </Field>
-                  )}
-                  {ssh.auth !== 'agent' && (
-                    <Field label={ssh.auth === 'key' ? '私钥口令' : 'SSH 密码'} className="full">
-                      <input
-                        autoComplete="new-password"
-                        type="password"
-                        placeholder={ssh.auth === 'key' ? '未加密私钥可留空' : '仅在本次会话中使用'}
-                        value={sshSecret ?? ''}
-                        onChange={(e) => {
-                          sshPass(e.target.value)
-                          setTest(undefined)
-                          setError('')
-                        }}
-                      />
-                    </Field>
-                  )}
-                  {ssh.auth === 'agent' && (
-                    <small className="full muted">使用已在系统 SSH Agent 加载的密钥进行认证。</small>
-                  )}
+                {mongo && (
                   <Field
-                    label="SSH 主机指纹"
-                    className="full"
-                    hint="请向管理员获取并独立核对主机的 SHA256 指纹。指纹不符会终止连接。"
+                    label={tr('认证库')}
+                    className="span2"
+                    hint={tr('用户创建时所在的数据库，默认 admin。')}
                   >
                     <input
-                      aria-label="SSH 主机指纹"
-                      value={ssh.fingerprint}
-                      autoComplete="off"
-                      placeholder="SHA256:…"
-                      onChange={(e) => sshPatch({ fingerprint: e.target.value })}
+                      aria-label={tr('认证库')}
+                      value={p.authDatabase ?? ''}
+                      placeholder="admin"
+                      onChange={(e) => patch({ authDatabase: e.target.value })}
                     />
                   </Field>
-                </div>
-              )}
-              <button className="link advanced-link" onClick={() => advancedSet(!advanced)}>
-                <ShieldCheck size={14} />
-                {advanced ? '收起' : '配置'}证书{isMysql(p.engine) ? '与公钥' : ''}
-              </button>
-              {advanced && (
-                <div className="column">
-                  {p.tls && (
-                    <Field label="CA 证书 · PEM" hint="留空使用系统信任的证书。">
-                      <textarea
-                        value={p.ca}
-                        placeholder="-----BEGIN CERTIFICATE-----"
-                        onChange={(e) => patch({ ca: e.target.value })}
+                )}
+                {scoped && (
+                  <Field
+                    label={tr('架构')}
+                    className="span2"
+                    hint={
+                      mssql
+                        ? tr('工作台自动限定架构。手写 SQL 请指定架构。')
+                        : oracle
+                          ? tr('留空使用用户名对应的架构，注意大小写。')
+                          : undefined
+                    }
+                  >
+                    <input
+                      list="schemas"
+                      value={p.schema}
+                      onChange={(e) => patch({ schema: e.target.value })}
+                      placeholder={
+                        oracle ? p.user.toUpperCase() || tr('当前用户') : blankProfile(p.engine).schema
+                      }
+                    />
+                    <datalist id="schemas">
+                      {test?.schemas.map((n) => (
+                        <option key={n} value={n} />
+                      ))}
+                    </datalist>
+                  </Field>
+                )}
+              </>
+            )}
+          </div>
+          <div className="settings-list">
+            <Toggle
+              label={tr('只读连接')}
+              checked={p.readOnly}
+              disabled={(local && creating) || queryOnly(p.engine)}
+              onChange={(v) => patch({ readOnly: v })}
+              description={
+                prom
+                  ? tr('通过 HTTP API 只读查询指标，可直接输入 PromQL。')
+                  : search
+                    ? tr('使用 HTTP 或 HTTPS 直连。建议授予索引读取和查看元数据权限。')
+                    : neo
+                      ? tr('允许只读 Cypher 查询，建议使用只读账号。')
+                      : quest
+                        ? tr('支持时序 SQL 和数据导出，建议使用 PGWire 只读账号。')
+                        : redis
+                          ? tr('仅扫描键和查看值、类型与剩余有效期。')
+                          : mongo
+                            ? tr('直连单个节点，支持筛选文档、查看索引与导出匹配结果。')
+                            : clickhouse
+                              ? tr('支持查询、浏览、导出和作为传输来源。')
+                              : p.engine === 'duckdb'
+                                ? tr('同一文件有写连接时不能另开连接。多个只读连接可共享文件。')
+                                : (p.engine === 'tidb' || mssql || oracle) && p.readOnly
+                                  ? tr('工作台限制写入。请同时使用仅有查询权限的 ') +
+                                    engineNames[p.engine] +
+                                    tr(' 账号。')
+                                  : p.env === 'prod'
+                                    ? tr('建议使用仅有查询权限的生产账号。')
+                                    : undefined
+              }
+            />
+            {!local && (
+              <>
+                <Toggle
+                  label={prom && !p.user ? tr('记住令牌') : tr('记住密码')}
+                  checked={remember}
+                  disabled={!info.canSavePassword}
+                  onChange={memory}
+                  description={
+                    !info.canSavePassword ? tr('此工作区仅临时保留会话凭据。') : tr('使用本机系统加密存储。')
+                  }
+                />
+                {!firebird && (
+                  <>
+                    <Toggle
+                      label={tr('使用 TLS 加密连接')}
+                      checked={p.tls}
+                      description={
+                        oracle
+                          ? tr('启用后使用 TCPS 并验证服务器证书。')
+                          : mssql
+                            ? tr('使用 SQL Server 身份验证。启用 TLS 时须信任服务器证书。')
+                            : undefined
+                      }
+                      onChange={(v) => {
+                        const secure = clickhouse ? 8443 : oracle ? 2484 : undefined
+                        const standard = ports[p.engine]
+                        const port =
+                          secure && p.port === (v ? standard : secure) ? (v ? secure : standard) : p.port
+                        patch({ tls: v, port })
+                        if (v) advancedSet(true)
+                      }}
+                    />
+                    {native && !oracle && (!isNonSql(p.engine) || search) && (
+                      <Toggle
+                        label={tr('通过 SSH 隧道连接')}
+                        checked={!!ssh}
+                        onChange={(enabled) => {
+                          sshPass(undefined)
+                          patch({
+                            ssh: enabled
+                              ? { host: '', port: 22, user: '', auth: 'key', fingerprint: '' }
+                              : undefined,
+                          })
+                          if (enabled)
+                            requestAnimationFrame(() =>
+                              document.querySelector('.ssh-options')?.scrollIntoView({ block: 'nearest' }),
+                            )
+                        }}
+                        description={
+                          ssh
+                            ? tr('上方数据库地址需填写跳板机可访问的地址。SSH 凭据仅本次会话有效。')
+                            : undefined
+                        }
                       />
-                    </Field>
-                  )}
-                  {isMysql(p.engine) && (
-                    <Field label="服务器公钥 · PEM" hint="仅填写已核对的公钥，请勿粘贴私钥。">
-                      <textarea
-                        value={p.serverKey || ''}
-                        placeholder="-----BEGIN PUBLIC KEY-----"
-                        onChange={(e) => patch({ serverKey: e.target.value })}
-                      />
-                    </Field>
-                  )}
-                  {!isMysql(p.engine) && !p.tls && <small>启用 TLS 后可配置 CA 证书。</small>}
-                </div>
-              )}
-            </>
-          )}
+                    )}
+                    {ssh && native && (
+                      <div className="form-grid ssh-options">
+                        <Field label={tr('SSH 主机')} className="span3">
+                          <input
+                            autoComplete="off"
+                            value={ssh.host}
+                            placeholder="jump.example.com"
+                            onChange={(e) => sshPatch({ host: e.target.value })}
+                          />
+                        </Field>
+                        <Field label={tr('SSH 端口')}>
+                          <input
+                            type="number"
+                            min="1"
+                            max="65535"
+                            value={ssh.port || ''}
+                            onChange={(e) => sshPatch({ port: Number(e.target.value) })}
+                          />
+                        </Field>
+                        <Field label={tr('SSH 用户名')} className="span2">
+                          <input
+                            autoComplete="off"
+                            value={ssh.user}
+                            onChange={(e) => sshPatch({ user: e.target.value })}
+                          />
+                        </Field>
+                        <Field label={tr('SSH 认证方式')} className="span2">
+                          <select
+                            aria-label={tr('SSH 认证方式')}
+                            value={ssh.auth}
+                            onChange={(e) =>
+                              sshPatch({ auth: e.target.value as TunnelOptions['auth'], keyFile: undefined })
+                            }
+                          >
+                            <option value="key">{tr('私钥文件')}</option>
+                            <option value="agent">SSH Agent</option>
+                            <option value="password">{tr('密码')}</option>
+                          </select>
+                        </Field>
+                        {ssh.auth === 'key' && (
+                          <Field label={tr('私钥路径')} className="full">
+                            <div className="row">
+                              <input
+                                className="grow"
+                                value={ssh.keyFile ?? ''}
+                                placeholder={tr('请选择本机私钥')}
+                                readOnly
+                              />
+                              <Button
+                                icon={FolderOpen}
+                                onClick={async () => {
+                                  const path = await native?.action('choose-key')
+                                  if (path) sshPatch({ keyFile: path })
+                                }}
+                              >
+                                {tr('选择私钥')}
+                              </Button>
+                            </div>
+                          </Field>
+                        )}
+                        {ssh.auth !== 'agent' && (
+                          <Field
+                            label={ssh.auth === 'key' ? tr('私钥口令') : tr('SSH 密码')}
+                            className="full"
+                          >
+                            <input
+                              autoComplete="new-password"
+                              type="password"
+                              placeholder={
+                                ssh.auth === 'key' ? tr('未加密私钥可留空') : tr('仅在本次会话中使用')
+                              }
+                              value={sshSecret ?? ''}
+                              onChange={(e) => {
+                                sshPass(e.target.value)
+                                setTest(undefined)
+                                setError('')
+                              }}
+                            />
+                          </Field>
+                        )}
+                        {ssh.auth === 'agent' && (
+                          <small className="full muted">
+                            {tr('使用已在系统 SSH Agent 加载的密钥进行认证。')}
+                          </small>
+                        )}
+                        <Field
+                          label={tr('SSH 主机指纹')}
+                          className="full"
+                          hint={tr('请向管理员获取并独立核对主机的 SHA256 指纹。指纹不符会终止连接。')}
+                        >
+                          <input
+                            aria-label={tr('SSH 主机指纹')}
+                            value={ssh.fingerprint}
+                            autoComplete="off"
+                            placeholder="SHA256:…"
+                            onChange={(e) => sshPatch({ fingerprint: e.target.value })}
+                          />
+                        </Field>
+                      </div>
+                    )}
+                    <button className="link advanced-link" onClick={() => advancedSet(!advanced)}>
+                      <ShieldCheck size={14} />
+                      {advanced ? tr('收起') : tr('配置')}
+                      {tr('证书')}
+                      {isMysql(p.engine) ? tr('与公钥') : ''}
+                    </button>
+                    {advanced && (
+                      <div className="column">
+                        {p.tls && (
+                          <Field label={tr('CA 证书 · PEM')} hint={tr('留空使用系统信任的证书。')}>
+                            <textarea
+                              value={p.ca}
+                              placeholder="-----BEGIN CERTIFICATE-----"
+                              onChange={(e) => patch({ ca: e.target.value })}
+                            />
+                          </Field>
+                        )}
+                        {isMysql(p.engine) && (
+                          <Field
+                            label={tr('服务器公钥 · PEM')}
+                            hint={tr('仅填写已核对的公钥，请勿粘贴私钥。')}
+                          >
+                            <textarea
+                              value={p.serverKey || ''}
+                              placeholder="-----BEGIN PUBLIC KEY-----"
+                              onChange={(e) => patch({ serverKey: e.target.value })}
+                            />
+                          </Field>
+                        )}
+                        {!isMysql(p.engine) && !p.tls && <small>{tr('启用 TLS 后可配置 CA 证书。')}</small>}
+                      </div>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+          </div>
         </div>
       </fieldset>
       {error ? (
@@ -691,7 +878,8 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
       ) : test ? (
         <p className="inline-ok">
           <CheckCircle size={16} />
-          连接成功 · {test.version}
+          {tr('连接成功 · ')}
+          {test.version}
         </p>
       ) : null}
     </Modal>

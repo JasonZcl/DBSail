@@ -1,3 +1,4 @@
+import { tr } from './i18n'
 import type { Column, Engine, Operator, Table } from './model'
 import {
   lobCompare,
@@ -23,7 +24,26 @@ export type Join = {
   pairs: { column: string; target: string }[]
   kind: 'LEFT' | 'INNER'
 }
-export const functions = { '': '原值', COUNT: '计数', SUM: '合计', AVG: '平均', MAX: '最大', MIN: '最小' }
+export const functions = {
+  get ''() {
+    return tr('原值')
+  },
+  get COUNT() {
+    return tr('计数')
+  },
+  get SUM() {
+    return tr('合计')
+  },
+  get AVG() {
+    return tr('平均')
+  },
+  get MAX() {
+    return tr('最大')
+  },
+  get MIN() {
+    return tr('最小')
+  },
+}
 export type FieldRef = { at: number; column: string }
 export type Picked = FieldRef & { fn: keyof typeof functions; order: '' | 'ASC' | 'DESC' }
 export type Criterion = FieldRef & { op: Operator; value: string }
@@ -64,12 +84,12 @@ function filterSql(e: Engine, f: Criterion, c: Column, key: string) {
     return textMatch(e, key, f.value, f.op === 'starts', (v) => literal(e, v), c.type)
   }
   const operator = { eq: '=', ne: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=' }[f.op]
-  if (!operator) throw new Error('请选择有效的筛选条件')
+  if (!operator) throw new Error(tr('请选择有效的筛选条件'))
   const param = /^:[a-z_]\w{0,79}$/i.test(f.value)
-  const value = param ? f.value : columnValue(e, c.type, asCell(c, f.value))
-  const operand = param || isNumeric(c.type) ? String(value) : literal(e, value)
+  const value = param ? f.value : columnValue(e, c.type, asCell(c, f.value, e))
+  const operand = param || isNumeric(c.type, e) ? String(value) : literal(e, value)
   if (e === 'oracle' && /^n?clob\b/i.test(c.type)) {
-    if (f.op !== 'eq' && f.op !== 'ne') throw new Error('Oracle 大文本列支持相等、不等、包含或开头筛选。')
+    if (f.op !== 'eq' && f.op !== 'ne') throw new Error(tr('Oracle 大文本列支持相等、不等、包含或开头筛选。'))
     return lobCompare(key, c.type, operand) + ' ' + operator + ' 0'
   }
   return key + ' ' + operator + ' ' + operand
@@ -78,15 +98,15 @@ export function queryText(e: Engine, tables: Table[], spec: SelectSpec) {
   const names = [spec.table, ...spec.joins.map((j) => j.table)]
   const selected = names.map((n) => {
     const t = tables.find((t) => t.name === n)
-    if (!t) throw new Error('请先选表')
+    if (!t) throw new Error(tr('请先选表'))
     return t
   })
   if (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 50000)
-    throw new Error('返回行数须在 1 到 50,000 之间')
+    throw new Error(tr('返回行数须在 1 到 50,000 之间'))
   const alias = (i: number) => 't' + (i + 1)
   const q = (name: string) => quote(e, name)
   const ref = (f: FieldRef) => {
-    if (!selected[f.at]) throw new Error('未找到关联表')
+    if (!selected[f.at]) throw new Error(tr('未找到关联表'))
     const c = findColumn(selected[f.at], f.column)
     return alias(f.at) + '.' + q(c.name)
   }
@@ -97,14 +117,14 @@ export function queryText(e: Engine, tables: Table[], spec: SelectSpec) {
     const key = ref(item)
     const column = findColumn(selected[item.at], item.column)
     if (isVector(e, column.type)) {
-      if (item.order && !item.fn) throw new Error('向量列不能直接排序。请按距离函数排序。')
-      if (item.fn && item.fn !== 'COUNT') throw new Error('向量列仅支持计数汇总')
+      if (item.order && !item.fn) throw new Error(tr('向量列不能直接排序。请按距离函数排序。'))
+      if (item.fn && item.fn !== 'COUNT') throw new Error(tr('向量列仅支持计数汇总'))
       if (!item.fn) return vectorText(key) + ' AS ' + q(column.name)
     }
     if (!item.fn) return key
-    if (!Object.hasOwn(functions, item.fn)) throw new Error('未知的汇总方式')
-    if (isBinary(column.type) || ((item.fn === 'SUM' || item.fn === 'AVG') && !isNumeric(column.type)))
-      throw new Error(item.column + ' 不支持此汇总方式')
+    if (!Object.hasOwn(functions, item.fn)) throw new Error(tr('未知的汇总方式'))
+    if (isBinary(column.type) || ((item.fn === 'SUM' || item.fn === 'AVG') && !isNumeric(column.type, e)))
+      throw new Error(item.column + tr(' 不支持此汇总方式'))
     return item.fn + '(' + key + ') AS ' + q(item.fn.toLowerCase() + '_' + item.column)
   })
   if (!expr.length && selected[0].columns.some((c) => isVector(e, c.type))) {
@@ -119,7 +139,7 @@ export function queryText(e: Engine, tables: Table[], spec: SelectSpec) {
   ]
   spec.joins.forEach((j, i) => {
     if (!j.pairs.length || j.source > i || !['LEFT', 'INNER'].includes(j.kind))
-      throw new Error('请完善关联条件')
+      throw new Error(tr('请完善关联条件'))
     const on = j.pairs
       .map((p) => ref({ at: j.source, column: p.column }) + ' = ' + ref({ at: i + 1, column: p.target }))
       .join(' AND ')

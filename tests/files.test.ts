@@ -7,6 +7,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as pause } from 'node:timers/promises'
 import Papa from 'papaparse'
+import { previewFile } from '../src/shared/streamFile'
+import { serialize } from '../src/shared/exchange'
 import { spawnNode } from '../src/server/bridge'
 import { startWeb } from '../src/server/http'
 import { Service } from '../src/server/service'
@@ -66,11 +68,11 @@ async function data({ sql, run }: Awaited<ReturnType<typeof setup>>) {
  INSERT INTO products_export SELECT i,9007199254740993,printf('%07d', i), CASE WHEN i=2 THEN NULL ELSE '=商品"🍋, '||char(10)||'''折扣''' END,x'0001FF' FROM seq`)
   await run('catalog', { id })
 }
-test('Streaming CSV, JSON and SQL export exact selected columns over 50k rows, including the last chunk', async (t) => {
+test('Streaming CSV, TSV, JSON, JSONL and SQL export exact selected columns over 50k rows, including the last chunk', async (t) => {
   const ctx = await setup(t)
   const { run, svc, root } = ctx
   await data(ctx)
-  for (const format of ['csv', 'json', 'sql'] as const) {
+  for (const format of ['csv', 'tsv', 'json', 'jsonl', 'sql'] as const) {
     const info = await run('exportTable', { ...options, format })
     assert.ok(info?.token)
     assert.equal(info.rows, 50123)
@@ -89,6 +91,24 @@ test('Streaming CSV, JSON and SQL export exact selected columns over 50k rows, i
         assert.deepEqual(rows.data[0], options.columns)
         assert.deepEqual(rows.data[1], ['50123', '9007199254740993', '0050123', "'=商品\"🍋, \n'折扣'"])
         assert.equal(rows.data.at(-1)![0], '1')
+      } else if (format === 'tsv' || format === 'jsonl') {
+        const preview = await previewFile(new Blob([text]), format)
+        assert.deepEqual(preview.columns, options.columns)
+        assert.equal(preview.count, 50123)
+        const row = [50123, '9007199254740993', '0050123', "=商品\"🍋, \n'折扣'"]
+        assert.deepEqual(
+          preview.rows[0],
+          format === 'tsv' ? [String(row[0]), row[1], row[2], "'" + row[3]] : row,
+        )
+        const single = serialize(format, options.columns, [row], 'sqlite', 'products_export')
+        assert.ok(typeof single === 'string' && text.startsWith(single))
+        if (format === 'jsonl')
+          assert.deepEqual(JSON.parse(text.trimEnd().split('\n').at(-2)!), {
+            id: 2,
+            price: '9007199254740993',
+            code: '0000002',
+            note: null,
+          })
       } else if (format === 'json') {
         const rows = JSON.parse(text)
         assert.equal(rows.length, 50123)

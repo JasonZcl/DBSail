@@ -37,6 +37,13 @@ export const nodeBuild = {
   logLevel: 'info',
 }
 
+function iconChunk(type, data) {
+  const header = Buffer.alloc(8)
+  header.write(type, 0, 'ascii')
+  header.writeUInt32BE(data.length + 8, 4)
+  return Buffer.concat([header, data])
+}
+
 export async function icon() {
   await mkdir('dist', { recursive: true })
   const pngs = []
@@ -46,6 +53,26 @@ export async function icon() {
   }
   await writeFile('dist/sail.png', pngs.at(-1))
   await writeFile('dist/sail.ico', await pngToIco(pngs))
+  // PNG-backed ICNS entries for Finder, the Dock and Retina displays.
+  const sizes = {
+    icp4: 16,
+    icp5: 32,
+    icp6: 64,
+    ic07: 128,
+    ic08: 256,
+    ic09: 512,
+    ic10: 1024,
+    ic11: 32,
+    ic12: 64,
+    ic13: 256,
+    ic14: 512,
+  }
+  const chunks = []
+  for (const [type, size] of Object.entries(sizes)) {
+    const png = await sharp('assets/sail.svg', { density: 1600 }).resize(size, size).png().toBuffer()
+    chunks.push(iconChunk(type, png))
+  }
+  await writeFile('dist/sail.icns', iconChunk('icns', Buffer.concat(chunks)))
 }
 
 if (process.argv[1]?.replaceAll('\\', '/').endsWith('/build.mjs')) {

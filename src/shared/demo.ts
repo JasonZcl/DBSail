@@ -1,3 +1,4 @@
+import { tr } from './i18n'
 export const sampleQuery = `-- 查看最近订单与客户信息
 SELECT o.order_no, c.name AS customer, c.city,
        o.amount, o.status, o.channel, o.created_at
@@ -7,9 +8,16 @@ ORDER BY o.created_at DESC
 LIMIT 200;`
 
 export const recipes = [
-  { name: '最近订单', sql: sampleQuery },
   {
-    name: '各渠道销售额',
+    get name() {
+      return tr('最近订单')
+    },
+    sql: sampleQuery,
+  },
+  {
+    get name() {
+      return tr('各渠道销售额')
+    },
     sql: `SELECT channel, COUNT(*) AS orders,
        ROUND(SUM(amount), 2) AS revenue
 FROM orders
@@ -18,7 +26,9 @@ GROUP BY channel
 ORDER BY revenue DESC;`,
   },
   {
-    name: '畅销商品 TOP 10',
+    get name() {
+      return tr('畅销商品 TOP 10')
+    },
     sql: `SELECT p.name AS product, SUM(i.quantity) AS units,
        ROUND(SUM(i.price * i.quantity), 2) AS sales
 FROM order_items i
@@ -30,7 +40,9 @@ ORDER BY sales DESC
 LIMIT 10;`,
   },
   {
-    name: '客户消费排名',
+    get name() {
+      return tr('客户消费排名')
+    },
     sql: `WITH spend AS (
   SELECT customer_id, SUM(amount) AS total
   FROM orders WHERE status = '已完成'

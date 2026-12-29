@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { useEffect, useMemo, useState } from 'react'
 import {
   Background,
@@ -19,6 +20,7 @@ import {
   Database,
   KeyRound,
   Link2,
+  Download,
   LocateFixed,
   Network,
   RefreshCw,
@@ -26,10 +28,12 @@ import {
   SquareTerminal,
 } from 'lucide-react'
 import { type Table } from '../shared/model'
+import { schemaSvg } from '../shared/diagram'
+import { download } from './api'
 import { Button, cx, Empty, IconButton } from './primitives'
 import { relations, relationQuery, joinCondition } from '../shared/joins'
 import { RelationEdge, type RelationLine } from './RelationEdge'
-import { patchTab, profileBy, useApp, type ERTab } from './state'
+import { patchTab, profileBy, report, useApp, type ERTab } from './state'
 import { openSql, openTable, refresh } from './workbench'
 
 type TableNode = Node<{ table: Table; profile: string; focus: boolean }, 'relation'>
@@ -38,7 +42,11 @@ function Entity({ data: { table, profile, focus }, selected }: NodeProps<TableNo
     <div className={cx('entity', (selected || focus) && 'focused')}>
       <div className="entity-title">
         <Table2 size={15} />
-        <button title="打开表数据" className="truncate nodrag" onClick={() => openTable(profile, table.name)}>
+        <button
+          title={tr('打开表数据')}
+          className="truncate nodrag"
+          onClick={() => openTable(profile, table.name)}
+        >
           {table.name}
         </button>
         <small>{table.columns.length}</small>
@@ -162,14 +170,14 @@ function Diagram({ tab }: { tab: ERTab }) {
     <div className="diagram">
       <div className="toolbar">
         <Network size={17} className="accent" />
-        <strong>关系图</strong>
+        <strong>{tr('关系图')}</strong>
         <span className="sep" />
         <select
-          aria-label="聚焦关系表"
+          aria-label={tr('聚焦关系表')}
           value={tab.focus ?? ''}
           onChange={(e) => patchTab(tab.id, { focus: e.target.value || undefined })}
         >
-          <option value="">全部表</option>
+          <option value="">{tr('全部表')}</option>
           {cat?.tables
             .filter((t) => t.kind === 'table')
             .map((t) => (
@@ -177,14 +185,15 @@ function Diagram({ tab }: { tab: ERTab }) {
             ))}
         </select>
         <span className="muted">
-          {nodes.length} 张表 · {graph.links.length} 条关联
-          {!tab.focus && cat && cat.tables.length > 100 ? ' · 显示前 100 张表' : ''}
+          {nodes.length} {tr('张表 · ')}
+          {graph.links.length} {tr('条关联')}
+          {!tab.focus && cat && cat.tables.length > 100 ? tr(' · 显示前 100 张表') : ''}
         </span>
         <span className="grow" />
         {!!graph.links.length && (
           <>
             <select
-              aria-label="选择外键"
+              aria-label={tr('选择外键')}
               title={active ? joinCondition(active, active.from, active.to) : undefined}
               value={active ? graph.links.indexOf(active) : -1}
               onChange={(event) =>
@@ -193,7 +202,7 @@ function Diagram({ tab }: { tab: ERTab }) {
                 )
               }
             >
-              <option value={-1}>选择外键或点选连线</option>
+              <option value={-1}>{tr('选择外键或点选连线')}</option>
               {graph.links.map((r, i) => (
                 <option key={i} value={i}>
                   {joinCondition(r, r.from, r.to)}
@@ -201,18 +210,34 @@ function Diagram({ tab }: { tab: ERTab }) {
               ))}
             </select>
             <Button small tone="soft" icon={SquareTerminal} disabled={!active} onClick={generate}>
-              生成 JOIN
+              {tr('生成 JOIN')}
             </Button>
           </>
         )}
         <Button small tone="ghost" icon={LocateFixed} onClick={() => void fitView({ ...fit, duration: 250 })}>
-          适应窗口
+          {tr('适应窗口')}
         </Button>
-        <IconButton title="重新加载关系" icon={RefreshCw} onClick={() => refresh(tab.profile)} />
+        <IconButton
+          title={tr('导出关系图 SVG')}
+          icon={Download}
+          disabled={!nodes.length}
+          onClick={() => {
+            try {
+              download(
+                schemaSvg(nodes, edges, picked),
+                (tab.focus || cat?.database || 'DBSail') + tr('-关系图.svg'),
+                'image/svg+xml;charset=utf-8',
+              )
+            } catch (e) {
+              report(e)
+            }
+          }}
+        />
+        <IconButton title={tr('重新加载关系')} icon={RefreshCw} onClick={() => refresh(tab.profile)} />
       </div>
       {!nodes.length ? (
-        <Empty icon={Database} title="当前没有可展示的表">
-          <Button onClick={() => refresh(tab.profile)}>刷新连接</Button>
+        <Empty icon={Database} title={tr('当前没有可展示的表')}>
+          <Button onClick={() => refresh(tab.profile)}>{tr('刷新连接')}</Button>
         </Empty>
       ) : (
         <div className="canvas">

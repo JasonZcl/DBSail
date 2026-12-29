@@ -1,3 +1,4 @@
+import { tr } from './i18n'
 import type { Engine, Grid } from './model'
 
 export type PlanKind = 'scan' | 'index' | 'sort' | 'join' | 'temp' | 'other'
@@ -53,8 +54,8 @@ function sqlite(grid: Grid): PlanStep[] {
       kind: index ? 'index' : kindOf(operation),
       detail,
       facts: [
-        ['节点编号', text(key)],
-        ['父节点', text(parentId)],
+        [tr('节点编号'), text(key)],
+        [tr('父节点'), text(parentId)],
       ],
     }
   })
@@ -150,7 +151,7 @@ function oceanbase(grid: Grid): PlanStep[] {
       if (child) children.push([Number(child[1]), v as Json])
       else if (!['OPERATOR', 'NAME', 'EST.ROWS', 'COST'].includes(k) && v != null)
         facts.push([
-          k === 'EST.TIME(us)' ? '预估时间 (µs)' : k,
+          k === 'EST.TIME(us)' ? tr('预估时间 (µs)') : k,
           typeof v === 'object' ? JSON.stringify(v) : text(v),
         ])
     }
@@ -326,6 +327,67 @@ function operatorPlan(grid: Grid, oracle: boolean): PlanStep[] {
     return step
   })
 }
+function quest(grid: Grid): PlanStep[] {
+  const steps: PlanStep[] = [],
+    parents: string[] = []
+  for (const [raw] of grid.rows) {
+    const line = text(raw),
+      operation = line.trim()
+    if (!operation) continue
+    const id = String(steps.length),
+      depth = Math.min(parents.length, Math.floor((line.length - line.trimStart().length) / 4))
+    parents.length = depth
+    steps.push({
+      id,
+      parent: parents.at(-1),
+      depth,
+      operation,
+      kind: kindOf(operation),
+      detail: operation,
+      facts: [],
+    })
+    parents.push(id)
+    if (steps.length >= 5000) break
+  }
+  return steps
+}
+function firebird(grid: Grid): PlanStep[] {
+  const steps: PlanStep[] = []
+  for (const [raw] of grid.rows) {
+    const detail = text(raw)
+    const parts = [
+      ...detail.matchAll(/(?:"((?:[^"]|"")+)"|([\w$]+))\s+(NATURAL|INDEX\s*\(([^)]*)\)|ORDER\s+([\w$]+))/gi),
+    ]
+    const branch = parts.length > 1 || /\b(SORT|JOIN|MERGE|HASH)\s*\(/i.test(detail)
+    const parent = String(steps.length)
+    if (branch || !parts.length) {
+      const operation = detail.match(/\b(SORT|JOIN|MERGE|HASH)\s*\(/i)?.[1] || 'PLAN'
+      steps.push({
+        id: parent,
+        depth: 0,
+        kind: operation === 'SORT' ? 'sort' : branch ? 'join' : 'other',
+        operation,
+        detail,
+        facts: [],
+      })
+    }
+    for (const [, quoted, plain, access, list, ordered] of parts) {
+      const index = list ?? ordered
+      steps.push({
+        id: String(steps.length),
+        depth: branch ? 1 : 0,
+        parent: branch ? parent : undefined,
+        kind: index ? 'index' : 'scan',
+        operation: access.split(/\s/)[0],
+        relation: quoted?.replaceAll('""', '"') ?? plain,
+        index,
+        detail,
+        facts: [],
+      })
+    }
+  }
+  return steps
+}
 const parse: Record<Engine, (grid: Grid) => PlanStep[]> = {
   sqlserver: (g) => operatorPlan(g, false),
   oracle: (g) => operatorPlan(g, true),
@@ -333,6 +395,12 @@ const parse: Record<Engine, (grid: Grid) => PlanStep[]> = {
   clickhouse: jsonPlan,
   redis: () => [],
   mongodb: () => [],
+  neo4j: () => [],
+  prometheus: () => [],
+  elasticsearch: () => [],
+  opensearch: () => [],
+  questdb: quest,
+  firebird,
   sqlite,
   mysql,
   mariadb: mysql,

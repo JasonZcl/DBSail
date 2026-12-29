@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { ResponsePacket } from '../shared/model'
@@ -24,7 +25,7 @@ export class WebTransactions {
     const current = this.active.get(id)
     if (resume) {
       if (page && connect && current?.challenge === resume) return
-      throw new AppError('该事务已结束或已被接管，请重新确认连接状态。', 'DISCONNECTED')
+      throw new AppError(tr('该事务已结束或已被接管，请重新确认连接状态。'), 'DISCONNECTED')
     }
     if (this.owner(id, page)) return
     if (!current) {
@@ -34,7 +35,7 @@ export class WebTransactions {
       return {
         ok: false,
         code: 'TX_CHANGED',
-        error: '原事务已结束，此次操作未执行。请重新连接后核对数据。',
+        error: tr('原事务已结束，此次操作未执行。请重新连接后核对数据。'),
         connection: id,
       }
     }
@@ -42,12 +43,12 @@ export class WebTransactions {
       ok: false,
       code: 'TX_BUSY',
       connection: id,
-      error: '同一账号的其他页面正在使用手动事务。请回到原页面处理，或点击左侧连接接管事务。',
+      error: tr('同一账号的其他页面正在使用手动事务。请回到原页面处理，或点击左侧连接接管事务。'),
       resume: connect && page ? current.challenge : undefined,
     }
   }
   claim(id: string, page: PageTransactions, takeover = false) {
-    if (!takeover && this.active.has(id)) throw new Error('事务已开启')
+    if (!takeover && this.active.has(id)) throw new Error(tr('事务已开启'))
     this.active.set(id, { ticket: page ? randomUUID() : undefined, challenge: randomUUID() })
   }
   clear(id: string) {

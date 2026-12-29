@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useLanguage } from './appearance'
+import { tr } from '../shared/i18n'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { EditorState, StateEffect, type Extension } from '@codemirror/state'
 import {
   EditorView,
@@ -57,23 +59,57 @@ const style = HighlightStyle.define([
   { tag: [tags.punctuation, tags.operator], color: 'var(--sql-punc)' },
 ])
 const phrases = {
-  Find: '查找',
-  Replace: '替换',
-  next: '下一个',
-  previous: '上一个',
-  replace: '替换',
-  'replace all': '全部替换',
-  all: '全部',
-  'match case': '区分大小写',
-  regexp: '正则表达式',
-  'by word': '全词匹配',
-  close: '关闭',
-  'fold line': '折叠行',
-  'unfold line': '展开行',
-  'No diagnostics': '无诊断',
-  'Go to line': '转到行',
-  go: '前往',
-  'Selection deleted': '已删除选区',
+  get Find() {
+    return tr('查找')
+  },
+  get Replace() {
+    return tr('替换')
+  },
+  get next() {
+    return tr('下一个')
+  },
+  get previous() {
+    return tr('上一个')
+  },
+  get replace() {
+    return tr('替换')
+  },
+  get 'replace all'() {
+    return tr('全部替换')
+  },
+  get all() {
+    return tr('全部')
+  },
+  get 'match case'() {
+    return tr('区分大小写')
+  },
+  get regexp() {
+    return tr('正则表达式')
+  },
+  get 'by word'() {
+    return tr('全词匹配')
+  },
+  get close() {
+    return tr('关闭')
+  },
+  get 'fold line'() {
+    return tr('折叠行')
+  },
+  get 'unfold line'() {
+    return tr('展开行')
+  },
+  get 'No diagnostics'() {
+    return tr('无诊断')
+  },
+  get 'Go to line'() {
+    return tr('转到行')
+  },
+  get go() {
+    return tr('前往')
+  },
+  get 'Selection deleted'() {
+    return tr('已删除选区')
+  },
 }
 const theme = EditorView.theme({
   '&': { height: '100%', background: 'var(--surface)', color: 'var(--text)', fontSize: 'var(--editor-size)' },
@@ -203,7 +239,7 @@ export function schemaHints(text: string, before: string, tables: Table[], engin
         opts.push({
           label: other + ' ON ' + joinCondition(r, left, right),
           type: 'class',
-          detail: '外键关联',
+          detail: tr('外键关联'),
           boost: 90,
           apply: q(other) + ' ON ' + joinCondition(r, left, right, engine),
         })
@@ -230,7 +266,7 @@ function language(engine: Engine, catalog?: Catalog): Extension {
           apply:
             engine === 'oracle' || engine === 'sqlserver' ? tableName(engine, t.name, t.schema) : undefined,
           type: 'class',
-          detail: t.kind === 'table' ? '表' : '视图',
+          detail: t.kind === 'table' ? tr('表') : tr('视图'),
           boost: 8,
         },
         children: columnOptions(t, engine),
@@ -248,17 +284,17 @@ function language(engine: Engine, catalog?: Catalog): Extension {
       options.push(
         snippetCompletion(limitSelect(engine, 'SELECT ${*} FROM ${table} WHERE ${condition}', 100) + ';', {
           label: 'sel',
-          detail: '查询模板',
+          detail: tr('查询模板'),
           type: 'snippet',
         }),
         snippetCompletion('INSERT INTO ${table} (${columns}) VALUES (${values});', {
           label: 'ins',
-          detail: '插入模板',
+          detail: tr('插入模板'),
           type: 'snippet',
         }),
         snippetCompletion('UPDATE ${table} SET ${column} = ${value} WHERE ${id} = ${key};', {
           label: 'upd',
-          detail: '更新模板',
+          detail: tr('更新模板'),
           type: 'snippet',
         }),
       )
@@ -292,15 +328,18 @@ export async function formatSql() {
   try {
     const { format } = await import('sql-formatter')
     const formatted = format(text, {
-      language: isPg(engine)
-        ? 'postgresql'
-        : engine === 'sqlserver'
-          ? 'transactsql'
-          : engine === 'oracle'
-            ? 'plsql'
-            : isOceanBase(engine)
-              ? 'mysql'
-              : engine,
+      language:
+        engine === 'firebird'
+          ? 'sql'
+          : isPg(engine) || engine === 'questdb'
+            ? 'postgresql'
+            : engine === 'sqlserver'
+              ? 'transactsql'
+              : engine === 'oracle'
+                ? 'plsql'
+                : isOceanBase(engine)
+                  ? 'mysql'
+                  : engine,
       // ClickHouse's keyword list includes valid case-sensitive identifiers such as name.
       keywordCase: engine === 'clickhouse' ? 'preserve' : 'upper',
       tabWidth: 2,
@@ -324,7 +363,7 @@ export function jumpToTable() {
   if (!t || !v) return
   const match = tableAt(v, v.state.selection.main.head, get().catalogs[t.profile]?.tables ?? [])
   if (match) void openTable(t.profile, match.t.name, 'columns')
-  else toast('请把光标放在当前连接的表名或别名上', 'info')
+  else toast(tr('请把光标放在当前连接的表名或别名上'), 'info')
 }
 function extensions(tab: ScriptTab, engine: Engine, catalog?: Catalog): Extension {
   const tables = catalog?.tables ?? []
@@ -346,7 +385,7 @@ function extensions(tab: ScriptTab, engine: Engine, catalog?: Catalog): Extensio
     highlightActiveLineGutter(),
     highlightSelectionMatches(),
     search({ top: true }),
-    placeholder('输入 SQL，按 Ctrl + Enter 执行当前语句'),
+    placeholder(tr('输入 SQL，按 Ctrl + Enter 执行当前语句')),
     language(engine, catalog),
     syntaxHighlighting(style),
     theme,
@@ -403,12 +442,12 @@ function extensions(tab: ScriptTab, engine: Engine, catalog?: Catalog): Extensio
               m.t.name +
               '  ·  ' +
               m.t.columns.length +
-              ' 列\n' +
+              tr(' 列\n') +
               m.t.columns
                 .slice(0, 9)
                 .map((c) => c.name + '   ' + c.type + (c.pk ? '   PK' : ''))
                 .join('\n') +
-              '\nCtrl + 单击查看结构'
+              tr('\nCtrl + 单击查看结构')
             return { dom }
           },
         }
@@ -435,9 +474,14 @@ export default function SqlEditor({ tab }: { tab: ScriptTab }) {
   const cat = useApp((s) => s.catalogs[tab.profile])
   const wrap = useApp((s) => s.prefs.wrap)
   const font = useApp((s) => s.prefs.fontSize)
+  const lang = useLanguage()
+  // Changes to language, wrapping or schema must not remount CodeMirror,
+  // which would reset the user's scroll position in a long SQL script.
+  const config = useMemo(() => extensions(tab, engine, cat), [tab.id, tab.profile, engine, cat, wrap, lang])
+  const installed = useRef<Extension | null>(null)
   useLayoutEffect(() => {
     const saved = editor.states.get(tab.id)
-    const config = extensions(tab, engine, cat)
+    installed.current = config
     const state =
       saved && saved.doc.toString() === tab.sql
         ? saved.update({ effects: StateEffect.reconfigure.of(config) }).state
@@ -445,14 +489,22 @@ export default function SqlEditor({ tab }: { tab: ScriptTab }) {
     const view = new EditorView({ parent: el.current!, state })
     editor.current = view
     editor.tab = tab.id
-    view.contentDOM.setAttribute('aria-label', 'SQL 编辑器')
+    view.contentDOM.setAttribute('aria-label', tr('SQL 编辑器'))
     return () => {
       if (get().tabs.some((t) => t.id === tab.id)) editor.states.set(tab.id, view.state)
       view.destroy()
       editor.current = undefined
       editor.tab = undefined
     }
-  }, [tab.id, tab.profile, engine, cat, wrap])
+  }, [tab.id, tab.profile])
+  useLayoutEffect(() => {
+    const view = editor.current
+    if (view && editor.tab === tab.id && installed.current !== config) {
+      installed.current = config
+      view.dispatch({ effects: StateEffect.reconfigure.of(config) })
+      view.contentDOM.setAttribute('aria-label', tr('SQL 编辑器'))
+    }
+  }, [config, tab.id])
   useEffect(() => {
     const v = editor.current
     if (v && tab.errorPos !== undefined) {
@@ -461,7 +513,7 @@ export default function SqlEditor({ tab }: { tab: ScriptTab }) {
       const res = tab.result?.find((r) => r.error)
       v.dispatch(
         setDiagnostics(v.state, [
-          { from: pos, to: Math.max(pos, line.to), severity: 'error', message: res?.error || '执行错误' },
+          { from: pos, to: Math.max(pos, line.to), severity: 'error', message: res?.error || tr('执行错误') },
         ]),
       )
       v.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'center' }) })

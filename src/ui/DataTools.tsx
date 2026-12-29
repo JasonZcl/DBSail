@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { tr } from '../shared/i18n'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   ArrowRightLeft,
@@ -23,6 +24,8 @@ import { copyColumns, copySql, fileColumns } from '../shared/copy'
 import { fieldTypes } from '../shared/design'
 import { isBinary } from '../shared/sql'
 import { readWorkbook, type ExcelBook } from '../shared/excel'
+import { previewFile, type StreamFormat } from '../shared/streamFile'
+import { streamImport, type StreamingFile } from './streamImport'
 import { parseFile, serialize, type Format } from '../shared/exchange'
 import { Button, cx, Field, Modal, Spinner, Toggle } from './primitives'
 import { ask, dismiss, get, patchTab, profileBy, toast, useApp, type Modal as ModalType } from './state'
@@ -33,13 +36,22 @@ import { MetaTable } from './TablePane'
 import { uniqueNames } from './gridLogic'
 
 type BackupOpts = Extract<ModalType, { kind: 'backup' }>
-type MongoExportOpts = Extract<ModalType, { kind: 'mongoExport' }>
+type DocumentExportOpts = Extract<ModalType, { kind: 'mongoExport' | 'indexExport' }>
 type ExportOpts = Extract<ModalType, { kind: 'export' }>
 type ImportOpts = Extract<ModalType, { kind: 'import' | 'transfer' }>
-const formats: Record<Format, string> = { csv: 'CSV', json: 'JSON', sql: 'SQL', xlsx: 'Excel' }
+const formats: Record<Format, string> = {
+  csv: 'CSV',
+  tsv: 'TSV',
+  json: 'JSON',
+  jsonl: 'JSONL',
+  sql: 'SQL',
+  xlsx: 'Excel',
+}
 const types: Record<Format, string> = {
   csv: 'text/csv;charset=utf-8',
   json: 'application/json',
+  tsv: 'text/tab-separated-values;charset=utf-8',
+  jsonl: 'application/x-ndjson;charset=utf-8',
   sql: 'text/plain;charset=utf-8',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 }
@@ -55,13 +67,13 @@ function Backup({ profile }: { profile: string }) {
   const hasChanges = useApp((s) =>
     s.tabs.some((t) => t.profile === profile && t.kind === 'table' && Object.keys(t.edits).length > 0),
   )
-  const issue = mustDisconnect && hasChanges ? '请先提交或撤销表格中的修改。' : dumpIssue(p)
+  const issue = mustDisconnect && hasChanges ? tr('请先提交或撤销表格中的修改。') : dumpIssue(p)
   async function backup() {
     setBusy(true)
     setError('')
     try {
       if (mustDisconnect) {
-        if (get().jobs[profile]) throw new Error('当前连接正在执行操作，请稍候')
+        if (get().jobs[profile]) throw new Error(tr('当前连接正在执行操作，请稍候'))
         await disconnect(profile)
         if (get().catalogs[profile]) return
       }
@@ -83,15 +95,15 @@ function Backup({ profile }: { profile: string }) {
       icon={HardDriveDownload}
       footer={
         <>
-          <Button onClick={dismiss}>取消</Button>
+          <Button onClick={dismiss}>{tr('取消')}</Button>
           <Button tone="primary" icon={HardDriveDownload} disabled={!!tx || !!issue} onClick={backup}>
             {spec
-              ? '选择 ' + spec.tool
+              ? tr('选择 ') + spec.tool
               : mustDisconnect
-                ? '断开并备份'
+                ? tr('断开并备份')
                 : native
-                  ? '选择保存位置'
-                  : '下载备份'}
+                  ? tr('选择保存位置')
+                  : tr('下载备份')}
           </Button>
         </>
       }
@@ -108,39 +120,53 @@ function Backup({ profile }: { profile: string }) {
           <>
             <p>
               {p.engine === 'postgres'
-                ? '通过 pg_dump 备份当前数据库的所有架构和已提交数据，生成 .dump 文件。还原时请使用 pg_restore。'
-                : '通过 ' +
+                ? tr(
+                    '通过 pg_dump 备份当前数据库的所有架构和已提交数据，生成 .dump 文件。还原时请使用 pg_restore。',
+                  )
+                : tr('通过 ') +
                   spec.tool +
-                  ' 生成当前库的 .sql 备份，包含表、视图、触发器、例程和事件。非事务表请暂停写入。'}
+                  tr(' 生成当前库的 .sql 备份，包含表、视图、触发器、例程和事件。非事务表请暂停写入。')}
             </p>
             <p>
-              请从本机可信的安装目录选择 <b>{spec.tool}.exe</b>
-              ，再选择保存位置。该程序将通过独立连接读取数据库，并通过子进程环境接收登录凭据。
+              {tr('请从本机可信的安装目录选择 ')}
+              <b>{spec.tool}.exe</b>
+              {tr('，再选择保存位置。该程序将通过独立连接读取数据库，并通过子进程环境接收登录凭据。')}
             </p>
             <p className="muted">
-              需要与服务器兼容的客户端工具和对象读取权限。备份期间请勿修改表结构。建议先在独立空库中进行还原验证。
+              {tr(
+                '需要与服务器兼容的客户端工具和对象读取权限。备份期间请勿修改表结构。建议先在独立空库中进行还原验证。',
+              )}
             </p>
           </>
         ) : duck ? (
           <p>
-            {mustDisconnect && '将先断开写连接并关闭表标签，临时表不会保留。'}
-            以只读方式复制整个 DuckDB 文件，完成后重新打开副本并检查目录。请在备份期间保持其他写连接关闭。
+            {mustDisconnect && tr('将先断开写连接并关闭表标签，临时表不会保留。')}
+            {tr(
+              '以只读方式复制整个 DuckDB 文件，完成后重新打开副本并检查目录。请在备份期间保持其他写连接关闭。',
+            )}
           </p>
         ) : (
-          <p>将当前数据库的表、视图、索引、触发器和已提交数据备份到独立的 .db 文件，完成后自动检查完整性。</p>
+          <p>
+            {tr(
+              '将当前数据库的表、视图、索引、触发器和已提交数据备份到独立的 .db 文件，完成后自动检查完整性。',
+            )}
+          </p>
         )}
-        <p className="muted">备份文件未加密，包含库中全部数据。请保存在可信位置。单个文件最大 2 GiB。</p>
-        {hasChanges && <p className="muted">表格中尚未提交的编辑不会包含在备份中。</p>}
+        <p className="muted">
+          {tr('备份文件未加密，包含库中全部数据。请保存在可信位置。单个文件最大 2 GiB。')}
+        </p>
+        {hasChanges && <p className="muted">{tr('表格中尚未提交的编辑不会包含在备份中。')}</p>}
         {(tx || issue || error) && (
-          <p className="inline-error">{tx ? '请先提交或回滚当前事务。' : issue || error}</p>
+          <p className="inline-error">{tx ? tr('请先提交或回滚当前事务。') : issue || error}</p>
         )}
       </div>
     </Modal>
   )
 }
-function ExportDocuments({ data }: { data: MongoExportOpts }) {
+function ExportDocuments({ data }: { data: DocumentExportOpts }) {
   const { profile, query, expected } = data
-  const [name, setName] = useState(query.collection.slice(0, 100))
+  const objectName = 'index' in query ? query.index : query.collection
+  const [name, setName] = useState(objectName.slice(0, 100))
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')
   const over = expected > MAX_TRANSFER
@@ -149,12 +175,14 @@ function ExportDocuments({ data }: { data: MongoExportOpts }) {
     setBusy(true)
     fail('')
     try {
-      const file = await job(profile, '导出文档', () =>
-        call('mongoExport', { id: profile, ...query, name: name.trim(), expected }),
+      const file = await job(profile, tr('导出文档'), () =>
+        'index' in query
+          ? call('indexExport', { id: profile, ...query, name: name.trim(), expected })
+          : call('mongoExport', { id: profile, ...query, name: name.trim(), expected }),
       )
       if (file) {
         dismiss()
-        toast(saveGenerated(file, '篇'))
+        toast(saveGenerated(file, tr('篇')))
       }
     } catch (e) {
       fail(message(e))
@@ -165,32 +193,43 @@ function ExportDocuments({ data }: { data: MongoExportOpts }) {
   if (busy) return <BulkProgress id={profile} kind="export" subtitle={name.trim() + '.json'} />
   return (
     <Modal
-      title="导出全部匹配文档"
+      title={tr('导出全部匹配文档')}
       icon={Download}
       footer={
         <>
-          <small className="grow">{expected.toLocaleString()} 篇文档 · 扩展 JSON</small>
-          <Button onClick={dismiss}>取消</Button>
+          <small className="grow">
+            {expected.toLocaleString()} {tr('篇文档 · ')}
+            {data.kind === 'indexExport' ? 'JSON' : tr('扩展 JSON')}
+          </small>
+          <Button onClick={dismiss}>{tr('取消')}</Button>
           <Button tone="primary" icon={Download} onClick={save} disabled={over || !name.trim()}>
-            开始导出
+            {tr('开始导出')}
           </Button>
         </>
       }
     >
       <div className="column exchange-form">
         <strong className="truncate">
-          {profileBy(profile)?.name} / {query.collection}
+          {profileBy(profile)?.name} / {objectName}
         </strong>
-        <Field label="文件名" hint="自动添加 .json 后缀。">
-          <input aria-label="文件名" value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
+        <Field label={tr('文件名')} hint={tr('自动添加 .json 后缀。')}>
+          <input
+            aria-label={tr('文件名')}
+            value={name}
+            maxLength={100}
+            onChange={(e) => setName(e.target.value)}
+          />
         </Field>
         <p className="muted">
-          按当前筛选、字段和排序从头读取，保存为包含 BSON 类型标记的 JSON 数组。文件上限 2
-          GiB。导出期间请避免修改来源数据。
+          {tr('按当前筛选、字段和排序从头读取，保存为')}
+          {data.kind === 'indexExport'
+            ? tr('包含 _index、_id 和 _source 的')
+            : tr('包含 BSON 类型标记的')}{' '}
+          {tr('JSON 数组。文件上限 2 GiB。导出期间请避免修改来源数据。')}
         </p>
         {(error || over) && (
           <p role="alert" className="inline-error">
-            {over ? '超过 1,000 万篇，请先缩小筛选范围。' : error}
+            {over ? tr('超过 1,000 万篇，请先缩小筛选范围。') : error}
           </p>
         )}
       </div>
@@ -221,7 +260,7 @@ function ExportFile({ data }: { data: ExportOpts }) {
     try {
       if (all && source && count && format !== 'xlsx') {
         setStreaming(true)
-        const result = await job(profile, '导出数据', () =>
+        const result = await job(profile, tr('导出数据'), () =>
           call('exportTable', {
             id: profile,
             source,
@@ -240,11 +279,11 @@ function ExportFile({ data }: { data: ExportOpts }) {
       }
       let items = rows
       if (all && source) {
-        const page = await job(profile, '准备导出', () =>
+        const page = await job(profile, tr('准备导出'), () =>
           call('browse', { id: profile, ...source, offset: 0, size: Math.max(1, count ?? 1) }),
         )
         if (page.count !== count || page.rows.length !== count)
-          throw new Error('记录数发生变化，请刷新表格再导出')
+          throw new Error(tr('记录数发生变化，请刷新表格再导出'))
         items = page.rows
       }
       const content = serialize(
@@ -258,7 +297,7 @@ function ExportFile({ data }: { data: ExportOpts }) {
       )
       download(content, title.trim() + '.' + format, types[format])
       dismiss()
-      toast('已生成 ' + items.length + ' 行 ' + formats[format] + ' 文件')
+      toast(tr('已生成 ') + items.length + tr(' 行 ') + formats[format] + tr(' 文件'))
     } catch (e) {
       setError(message(e))
     } finally {
@@ -269,8 +308,8 @@ function ExportFile({ data }: { data: ExportOpts }) {
   if (streaming) return <BulkProgress id={profile} kind="export" subtitle={title.trim() + '.' + format} />
   return (
     <Modal
-      title="导出数据"
-      width={495}
+      title={tr('导出数据')}
+      width={555}
       icon={Download}
       onClose={() => {
         if (!busy) dismiss()
@@ -278,10 +317,11 @@ function ExportFile({ data }: { data: ExportOpts }) {
       footer={
         <>
           <small className="grow">
-            {n?.toLocaleString()} 行 · {positions.length} 列
+            {n?.toLocaleString()} {tr('行 · ')}
+            {positions.length} {tr('列')}
           </small>
           <Button onClick={dismiss} disabled={busy}>
-            取消
+            {tr('取消')}
           </Button>
           <Button
             tone="primary"
@@ -290,7 +330,7 @@ function ExportFile({ data }: { data: ExportOpts }) {
             busy={busy}
             disabled={!title.trim() || !n || !positions.length || over}
           >
-            导出
+            {tr('导出')}
           </Button>
         </>
       }
@@ -303,7 +343,7 @@ function ExportFile({ data }: { data: ExportOpts }) {
             </button>
           ))}
         </div>
-        <Field label={format === 'sql' ? '文件名与 INSERT 目标表名' : '文件名称'}>
+        <Field label={format === 'sql' ? tr('文件名与 INSERT 目标表名') : tr('文件名称')}>
           <div className="row">
             <input autoFocus value={title} className="grow" onChange={(e) => setTitle(e.target.value)} />
             <span className="muted">.{format}</span>
@@ -311,45 +351,51 @@ function ExportFile({ data }: { data: ExportOpts }) {
         </Field>
         {source ? (
           <Field
-            label="范围"
+            label={tr('范围')}
             hint={
               format === 'xlsx'
-                ? 'Excel 最多 50,000 行、150 万个单元格。'
-                : '全部匹配记录包含当前筛选与排序，最多 1,000 万行、2 GiB。'
+                ? tr('Excel 最多 50,000 行、150 万个单元格。')
+                : tr('全部匹配记录包含当前筛选与排序，最多 1,000 万行、2 GiB。')
             }
           >
             <select value={all ? 'all' : 'page'} onChange={(e) => changeAll(e.target.value === 'all')}>
-              <option value="page">当前页 · {rows.length} 行</option>
-              <option value="all">全部匹配记录 · {count?.toLocaleString()} 行</option>
+              <option value="page">
+                {tr('当前页 · ')}
+                {rows.length} {tr('行')}
+              </option>
+              <option value="all">
+                {tr('全部匹配记录 · ')}
+                {count?.toLocaleString()} {tr('行')}
+              </option>
             </select>
           </Field>
         ) : (
           <p className="muted">
             {data.selection
-              ? '仅导出本页选中的 ' + rows.length + ' 行记录。'
-              : '导出结果集中符合筛选条件的所有已加载记录。'}
+              ? tr('仅导出本页选中的 ') + rows.length + tr(' 行记录。')
+              : tr('导出结果集中符合筛选条件的所有已加载记录。')}
           </p>
         )}
         {over && (
           <p className="inline-error">
             {format === 'xlsx'
-              ? '超出 Excel 上限，请改用 CSV、JSON、SQL 或导出当前页。'
-              : '数据量过大，请先筛选或导出当前页。'}
+              ? tr('超出 Excel 上限，请改用 CSV、TSV、JSON、JSONL、SQL 或导出当前页。')
+              : tr('数据量过大，请先筛选或导出当前页。')}
           </p>
         )}
         <details className="export-columns">
           <summary>
-            导出字段{' '}
+            {tr('导出字段')}{' '}
             <span>
               {positions.length} / {fields.length}
             </span>
           </summary>
           <div className="row">
             <Button small tone="ghost" onClick={() => chooseCols(available)}>
-              全部选择
+              {tr('全部选择')}
             </Button>
             <Button small tone="ghost" onClick={() => chooseCols(available.map(() => false))}>
-              清空选择
+              {tr('清空选择')}
             </Button>
           </div>
           <div className="export-checks">
@@ -362,26 +408,31 @@ function ExportFile({ data }: { data: ExportOpts }) {
                   onChange={() => chooseCols(kept.map((v, j) => (j === i ? !v : v)))}
                 />
                 <span>{field.name || 'column_' + (i + 1)}</span>
-                {!available[i] && <small>二进制</small>}
+                {!available[i] && <small>{tr('二进制')}</small>}
               </label>
             ))}
           </div>
         </details>
         {available.includes(false) && (
-          <p className="muted">已排除二进制列，可通过 SQL 转成十六进制文本后导出。</p>
+          <p className="muted">{tr('已排除二进制列，可通过 SQL 转成十六进制文本后导出。')}</p>
         )}
-        {format === 'csv' && (
+        {(format === 'csv' || format === 'tsv') && (
           <Toggle
-            label="防止电子表格将文本识别为公式"
+            label={tr('防止电子表格将文本识别为公式')}
             checked={safe}
             onChange={protect}
-            description="为可能被识别为公式的字符串加单引号。CSV 将 NULL 导出为空字段。"
+            description={tr('为可能被识别为公式的字符串加单引号。NULL 将导出为空字段。')}
           />
         )}
         {format === 'sql' && (profileItem.engine === 'sqlserver' || profileItem.engine === 'oracle') && (
-          <p className="muted">生成 INSERT 前，请在导出字段中取消选择目标表的自动生成列。</p>
+          <p className="muted">{tr('生成 INSERT 前，请在导出字段中取消选择目标表的自动生成列。')}</p>
         )}
-        {format === 'json' && <p className="muted">保留 NULL。精确小数和部分大整数按字符串导出。</p>}
+        {(format === 'json' || format === 'jsonl') && (
+          <p className="muted">
+            {format === 'jsonl' ? tr('每行保存一个 JSON 对象。') : ''}
+            {tr('保留 NULL。精确小数和部分大整数按字符串导出。')}
+          </p>
+        )}
         {error && <p className="inline-error">{error}</p>}
       </div>
     </Modal>
@@ -410,34 +461,34 @@ export function PickTable({
   const tables = cat?.tables.filter((t) => !write || (t.kind === 'table' && t.transactional !== false)) ?? []
   return (
     <div className="picker-row">
-      <Field label={title + '连接'}>
+      <Field label={tr('{0}连接', title)}>
         <select value={profile} onChange={(e) => choose(e.target.value)}>
-          <option value="">选择连接</option>
+          <option value="">{tr('选择连接')}</option>
           {profiles
             .filter((p) => !isNonSql(p.engine) && !(write && p.readOnly))
             .map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
-                {!get().catalogs[p.id] ? ' · 未连接' : ''}
+                {!get().catalogs[p.id] ? tr(' · 未连接') : ''}
               </option>
             ))}
         </select>
       </Field>
-      <Field label={creating ? '新表名' : title + '表'}>
+      <Field label={creating ? tr('新表名') : tr('{0}表', title)}>
         {profile && !cat ? (
           <Button icon={ArrowRight} busy={!!busy} onClick={() => connect(profile, false)}>
-            连接数据库
+            {tr('连接数据库')}
           </Button>
         ) : creating ? (
           <input
             disabled={!cat}
             value={table}
-            placeholder="填写新表名称"
+            placeholder={tr('填写新表名称')}
             onChange={(e) => change(e.target.value)}
           />
         ) : (
           <select value={table} disabled={!cat} onChange={(e) => change(e.target.value)}>
-            <option value="">{cat && !tables.length ? '没有可选表' : '选择表'}</option>
+            <option value="">{cat && !tables.length ? tr('没有可选表') : tr('选择表')}</option>
             {tables.map((t) => (
               <option key={t.name}>{t.name}</option>
             ))}
@@ -447,6 +498,12 @@ export function PickTable({
     </div>
   )
 }
+const fileSize = (n: number) =>
+  n < 1024
+    ? n + ' B'
+    : n < 1024 * 1024
+      ? (n / 1024).toFixed(1) + ' KiB'
+      : (n / 1024 / 1024).toFixed(2) + ' MiB'
 function Load({ data }: { data: ImportOpts }) {
   const transfer = data.kind === 'transfer'
   const [source, setSource] = useState(data.profile),
@@ -462,6 +519,10 @@ function Load({ data }: { data: ImportOpts }) {
   const tx = useApp((s) => s.tx[profile])
   const src = useApp((s) => s.catalogs[source]?.tables.find((t) => t.name === from))
   const target = useApp((s) => s.catalogs[profile]?.tables.find((t) => t.name === table))
+  const [stream, setStream] = useState<StreamingFile>()
+  const [percent, setPercent] = useState(0)
+  const controller = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => controller.current?.abort(), [])
   const [book, workbook] = useState<ExcelBook>(),
     [sheet, selectSheet] = useState(0)
   const [filename, fileName] = useState(''),
@@ -480,6 +541,10 @@ function Load({ data }: { data: ImportOpts }) {
   const view = keepView ? initialView : undefined
   const parsed = useMemo(() => {
     if (transfer) return
+    if (stream) {
+      const { columns, rows } = stream.preview
+      return { columns, rows }
+    }
     if (book)
       try {
         return book.read(sheet)
@@ -488,23 +553,31 @@ function Load({ data }: { data: ImportOpts }) {
       }
     if (!text) return
     try {
-      return parseFile(text, filename.toLowerCase().endsWith('.json') ? 'json' : 'csv', emptyNull)
+      return parseFile(text, filename.toLowerCase().endsWith('.json') ? 'json' : 'csv')
     } catch (e) {
       return message(e)
     }
-  }, [text, filename, emptyNull, transfer, book, sheet])
+  }, [text, filename, transfer, book, sheet, stream])
   const columns = useMemo(
     () =>
       transfer ? (src?.columns.map((c) => c.name) ?? []) : typeof parsed === 'object' ? parsed.columns : [],
     [src, parsed, transfer],
   )
-  const rows = transfer ? sample : typeof parsed === 'object' ? parsed.rows : []
-  const amount = transfer ? count : rows.length
+  // Changing empty-cell semantics must preserve the user's column mappings,
+  // renamed fields, types and primary keys.
+  const rows = useMemo(() => {
+    if (transfer) return sample
+    if (typeof parsed !== 'object') return []
+    return emptyNull && /\.(csv|tsv)$/i.test(filename)
+      ? parsed.rows.map((row) => row.map((v) => (v === '' ? null : v)))
+      : parsed.rows
+  }, [parsed, transfer, sample, emptyNull, filename])
+  const amount = transfer ? count : (stream?.preview.count ?? rows.length)
   const targets = useMemo(
     () => target?.columns.filter((c) => !c.generated && !isBinary(c.type)) ?? [],
     [target],
   )
-  useEffect(() => {
+  useLayoutEffect(() => {
     mapCols(
       columns.map((c, i) =>
         transfer && isBinary(src?.columns[i].type ?? '')
@@ -525,7 +598,7 @@ function Load({ data }: { data: ImportOpts }) {
       previewQueue.current = previewQueue.current
         .then(async () => {
           if (!live) return
-          const res = await job(source, '读取预览', () =>
+          const res = await job(source, tr('读取预览'), () =>
             call('browse', { search: '', filters: [], ...view, id: source, table: from, size: 5, offset: 0 }),
           )
           if (live) {
@@ -546,34 +619,62 @@ function Load({ data }: { data: ImportOpts }) {
   }, [source, from, src, transfer, view])
   const pick = async () => {
     try {
-      const f = await readFile('.csv,.json,.xlsx')
+      const f = await readFile('.csv,.tsv,.json,.jsonl,.ndjson,.xlsx')
       if (!f) return
       read(true)
       fileName(f.name)
+      setStream(undefined)
+      setPercent(0)
       rename(undefined)
       setText('')
       workbook(undefined)
       selectSheet(0)
       setError('')
-      if (f.size > 16 * 1024 * 1024) throw new Error('文件超过 16 MB，请先拆分')
-      if (f.name.toLowerCase().endsWith('.xlsx'))
-        workbook(readWorkbook(new Uint8Array(await f.arrayBuffer())))
-      else setText(await f.text())
+      if (/\.(csv|tsv|jsonl|ndjson)$/i.test(f.name)) {
+        const format: StreamFormat = /\.tsv$/i.test(f.name) ? 'tsv' : /\.csv$/i.test(f.name) ? 'csv' : 'jsonl'
+        if (format === 'csv' && f.size <= 2 * 1024 * 1024) {
+          // Keep the small, single-request path (including manual transactions).
+          let small
+          try {
+            small = new TextDecoder('utf-8', { fatal: true }).decode(await f.arrayBuffer())
+          } catch {
+            throw new Error(tr('文件不是有效的 UTF-8，请转换编码后重试。'))
+          }
+          if ((small.match(/\r\n|\n|\r/g)?.length ?? 0) < MAX_BATCH) {
+            try {
+              parseFile(small, 'csv', emptyNull)
+              setText(small)
+              return
+            } catch {
+              /* validate via incremental parser */
+            }
+          }
+        }
+        const abort = (controller.current = new AbortController())
+        const preview = await previewFile(f, format, { signal: abort.signal, progress: setPercent })
+        setStream({ file: f, preview })
+      } else {
+        if (f.size > 16 * 1024 * 1024)
+          throw new Error(tr('JSON 数组和 Excel 文件上限为 16 MB，请改用 CSV 或 JSONL。'))
+        if (f.name.toLowerCase().endsWith('.xlsx'))
+          workbook(readWorkbook(new Uint8Array(await f.arrayBuffer())))
+        else setText(await f.text())
+      }
     } catch (e) {
       setError(message(e))
     } finally {
       read(false)
     }
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!creating) return
     define(transfer && src
       ? copyColumns(engine, src.columns, profileBy(source)?.engine)
       : typeof parsed === 'object'
-        ? fileColumns(engine, columns, parsed.rows)
+        ? fileColumns(engine, columns, stream ? [stream.preview.typeSample] : parsed.rows)
         : [])
     skip(columns.map((_, i) => !!(transfer && src && isBinary(src.columns[i].type))))
-  }, [creating, engine, columns, transfer, src, parsed, source])
+  }, [creating, engine, columns, transfer, src, parsed, source, stream])
   const suggested = transfer ? from : filename.replace(/\.[^.]+$/, '').trim()
   const newName =
     nameOverride ??
@@ -590,8 +691,9 @@ function Load({ data }: { data: ImportOpts }) {
   let ddl = '',
     invalid = ''
   if (definition && destination && columns.length) {
-    if (catalog?.tables.some((t) => t.name === destination)) invalid = '已存在同名对象，请更换名称。'
-    else if (tx && implicitDdl(engine)) invalid = '创建新表前请先提交或回滚当前事务。'
+    if (catalog?.tables.some((t) => t.name === destination)) invalid = tr('已存在同名对象，请更换名称。')
+    else if (tx && (implicitDdl(engine) || engine === 'firebird'))
+      invalid = tr('创建新表前请先提交或回滚当前事务。')
     else
       try {
         ddl = copySql(engine, destination, definition, profileBy(profile)?.schema)
@@ -599,6 +701,10 @@ function Load({ data }: { data: ImportOpts }) {
         invalid = message(e)
       }
   }
+  const createNote =
+    creating && engine === 'firebird'
+      ? tr('Firebird 会先提交建表，再用独立事务写入。写入失败或取消后，新表仍会保留。')
+      : ''
   const pairs = creating
     ? draft.flatMap((c, i) => (skips[i] ? [] : [{ from: columns[i], i, to: c.name }]))
     : mapping.map((to, i) => ({ from: columns[i], i, to })).filter((m) => !!m.to)
@@ -615,39 +721,47 @@ function Load({ data }: { data: ImportOpts }) {
   )
   const issue =
     invalid ||
+    (stream && tx ? tr('分批导入需要独立事务，请先提交或回滚当前事务。') : '') ||
     (typeof parsed === 'string'
       ? parsed
-      : amount > (transfer ? MAX_TRANSFER : MAX_BATCH)
+      : amount > (transfer || stream ? MAX_TRANSFER : MAX_BATCH)
         ? transfer
-          ? '记录数超过单次 1,000 万行上限，请筛选后再传输。'
-          : '源文件超过 20,000 行，请先拆分。'
+          ? tr('记录数超过单次 1,000 万行上限，请筛选后再传输。')
+          : tr('源文件超过 20,000 行，请先拆分。')
         : duplicate
-          ? '同一目标列只能映射一次。'
+          ? tr('同一目标列只能映射一次。')
           : pending
-            ? '请先处理目标表的待提交变更。'
+            ? tr('请先处理目标表的待提交变更。')
             : !creating && amount && required.length
-              ? '请映射必填字段 ' + required.map((c) => c.name).join('、')
+              ? tr('请映射必填字段 ') + required.map((c) => c.name).join('、')
               : transfer && profile === source && from && from === destination
-                ? '源表与目标表不能相同。'
+                ? tr('源表与目标表不能相同。')
                 : '')
   async function submit() {
     const targetName = profileBy(profile)?.name
     if (
       !(await ask({
-        title: creating ? '创建表并写入数据？' : '确认追加数据？',
+        title: creating ? tr('创建表并写入数据？') : tr('确认追加数据？'),
         code: ddl || undefined,
         description: creating
-          ? `在 ${targetName} 新建 ${destination} 并写入 ${amount} 行，请核对建表语句。`
-          : `向 ${targetName} / ${destination} 追加 ${amount} 行。不会清空目标表。请确认映射及目标列类型。`,
-        accept: '确认写入',
+          ? tr('在 {0} 新建 {1} 并写入 {2} 行，请核对建表语句。', targetName, destination, amount) +
+            (createNote ? ' ' + createNote : '')
+          : tr(
+              '向 {0} / {1} 追加 {2} 行。不会清空目标表。请确认映射及目标列类型。',
+              targetName,
+              destination,
+              amount,
+            ),
+        accept: tr('确认写入'),
         danger: profileBy(profile)?.env === 'prod',
       }))
     )
       return
     waiting(true)
     setError('')
+    const abort = (controller.current = new AbortController())
     try {
-      const written = await job(profile, transfer ? '传输数据' : '导入数据', () =>
+      const written = await job(profile, transfer ? tr('传输数据') : tr('导入数据'), () =>
         transfer
           ? call('transfer', {
               source,
@@ -660,13 +774,27 @@ function Load({ data }: { data: ImportOpts }) {
               limit: MAX_TRANSFER,
               sourceView: view,
             })
-          : call('import', {
-              id: profile,
-              table: destination,
-              create: definition,
-              columns: pairs.map((v) => v.to),
-              rows: rows.map((r) => pairs.map((v) => r[v.i])),
-            }),
+          : stream
+            ? streamImport(
+                stream,
+                {
+                  id: profile,
+                  table: destination,
+                  create: definition,
+                  columns: pairs.map((v) => v.to),
+                  expected: amount,
+                },
+                pairs.map((v) => v.i),
+                emptyNull,
+                abort.signal,
+              )
+            : call('import', {
+                id: profile,
+                table: destination,
+                create: definition,
+                columns: pairs.map((v) => v.to),
+                rows: rows.map((r) => pairs.map((v) => r[v.i])),
+              }),
       )
       if (creating) await refresh(profile, true)
       invalidatePages(profile, destination)
@@ -682,17 +810,27 @@ function Load({ data }: { data: ImportOpts }) {
       dismiss()
       await openTable(profile, destination)
       toast(
-        (creating ? '已创建 ' + destination + '，写入 ' : '已追加 ') +
+        (creating ? tr('已创建 ') + destination + tr('，写入 ') : tr('已追加 ')) +
           written +
-          ' 行' +
-          (get().tx[profile] ? '，请提交当前事务' : ''),
+          tr(' 行') +
+          (get().tx[profile] ? tr('，请提交当前事务') : ''),
       )
     } catch (e) {
       setError(message(e))
+      if (createNote) await refresh(profile, true).catch(() => {})
     } finally {
       waiting(false)
     }
   }
+  if (busy && stream)
+    return (
+      <BulkProgress
+        kind="import"
+        id={profile}
+        subtitle={filename + ' → ' + destination}
+        onStop={() => controller.current?.abort()}
+      />
+    )
   if (busy && transfer)
     return (
       <BulkProgress
@@ -703,7 +841,7 @@ function Load({ data }: { data: ImportOpts }) {
     )
   return (
     <Modal
-      title={transfer ? '跨库数据传输' : '导入数据'}
+      title={transfer ? tr('跨库数据传输') : tr('导入数据')}
       icon={transfer ? ArrowRightLeft : Upload}
       width={700}
       onClose={() => {
@@ -712,10 +850,11 @@ function Load({ data }: { data: ImportOpts }) {
       footer={
         <>
           <span className="grow muted">
-            {amount.toLocaleString()} 行 · 已映射 {pairs.length} 列
+            {amount.toLocaleString()} {tr('行 · 已映射 ')}
+            {pairs.length} {tr('列')}
           </span>
           <Button onClick={dismiss} disabled={busy}>
-            取消
+            {tr('取消')}
           </Button>
           <Button
             tone="primary"
@@ -726,7 +865,7 @@ function Load({ data }: { data: ImportOpts }) {
             busy={busy}
             onClick={submit}
           >
-            {transfer ? '开始传输' : '开始导入'}
+            {transfer ? tr('开始传输') : tr('开始导入')}
           </Button>
         </>
       }
@@ -735,7 +874,7 @@ function Load({ data }: { data: ImportOpts }) {
         {transfer ? (
           <>
             <PickTable
-              title="来源"
+              title={tr('来源')}
               profile={source}
               table={from}
               choose={(id) => {
@@ -750,12 +889,12 @@ function Load({ data }: { data: ImportOpts }) {
             />
             {hasFilter && (
               <Toggle
-                label="仅传输符合当前筛选条件的记录"
+                label={tr('仅传输符合当前筛选条件的记录')}
                 checked={keepView}
                 onChange={changeView}
                 description={[
-                  initialView?.search ? '搜索「' + initialView.search + '」' : '',
-                  initialView?.filters.length ? initialView.filters.length + ' 个字段条件' : '',
+                  initialView?.search ? tr('搜索「') + initialView.search + '」' : '',
+                  initialView?.filters.length ? initialView.filters.length + tr(' 个字段条件') : '',
                 ]
                   .filter(Boolean)
                   .join(' · ')}
@@ -767,14 +906,26 @@ function Load({ data }: { data: ImportOpts }) {
             <button className="file-input" onClick={pick} disabled={busy || reading}>
               <FileSpreadsheet size={21} />
               <span>
-                {filename || '选择 CSV、JSON 或 Excel 文件'}
-                <small>CSV / JSON 使用 UTF-8，Excel 支持 .xlsx · 最多 16 MB，20,000 行</small>
+                {filename || tr('选择 CSV、TSV、JSON、JSONL 或 Excel 文件')}
+                <small>
+                  {stream
+                    ? tr('分批导入 · ') +
+                      stream.preview.count.toLocaleString() +
+                      tr(' 行 · ') +
+                      fileSize(stream.file.size)
+                    : tr(
+                        'UTF-8 CSV / TSV / JSONL 最多 2 GiB、1,000 万行 · JSON 数组和 Excel 最多 16 MB、2 万行',
+                      )}
+                </small>
               </span>
             </button>
             {book && (
-              <Field label="Excel 工作表" hint="以首个非空行为表头，跳过空行。公式只读取已保存的计算结果。">
+              <Field
+                label={tr('Excel 工作表')}
+                hint={tr('以首个非空行为表头，跳过空行。公式只读取已保存的计算结果。')}
+              >
                 <select
-                  aria-label="工作表"
+                  aria-label={tr('工作表')}
                   value={sheet}
                   onChange={(e) => {
                     selectSheet(Number(e.target.value))
@@ -789,8 +940,12 @@ function Load({ data }: { data: ImportOpts }) {
                 </select>
               </Field>
             )}
-            {filename.toLowerCase().endsWith('.csv') && (
-              <Toggle label="CSV 空字段写入 NULL" checked={emptyNull} onChange={empty} />
+            {/\.(csv|tsv)$/i.test(filename) && (
+              <Toggle
+                label={/\.tsv$/i.test(filename) ? tr('TSV 空字段写入 NULL') : tr('CSV 空字段写入 NULL')}
+                checked={emptyNull}
+                onChange={empty}
+              />
             )}
           </>
         )}
@@ -802,7 +957,7 @@ function Load({ data }: { data: ImportOpts }) {
               setError('')
             }}
           >
-            追加到现有表
+            {tr('追加到现有表')}
           </button>
           <button
             className={cx(creating && 'active')}
@@ -811,11 +966,11 @@ function Load({ data }: { data: ImportOpts }) {
               setError('')
             }}
           >
-            新建目标表
+            {tr('新建目标表')}
           </button>
         </div>
         <PickTable
-          title="目标"
+          title={tr('目标')}
           write
           profile={profile}
           creating={creating}
@@ -831,22 +986,23 @@ function Load({ data }: { data: ImportOpts }) {
         {creating && catalog && !!draft.length && (
           <>
             <h4>
-              新表字段 <small>取消勾选可跳过字段。类型可修改，请核对精度。</small>
+              {tr('新表字段 ')}
+              <small>{tr('取消勾选可跳过字段。类型可修改，请核对精度。')}</small>
             </h4>
             <div className="mapping">
               <div className="copy-row muted">
-                <span>来源字段</span>
-                <span>目标名称</span>
-                <span>目标类型</span>
-                <span>主键</span>
-                <span>非空</span>
+                <span>{tr('来源字段')}</span>
+                <span>{tr('目标名称')}</span>
+                <span>{tr('目标类型')}</span>
+                <span>{tr('主键')}</span>
+                <span>{tr('非空')}</span>
               </div>
               {draft.map((c, i) => {
                 const binary = transfer && isBinary(src?.columns[i].type ?? '')
                 const types = [...new Set([c.type, ...fieldTypes[engine]])].filter((t) => !isBinary(t))
                 return (
                   <div className="copy-row" key={i}>
-                    <label className="row" title={binary ? '跳过二进制字段' : columns[i]}>
+                    <label className="row" title={binary ? tr('跳过二进制字段') : columns[i]}>
                       <input
                         type="checkbox"
                         disabled={binary}
@@ -857,13 +1013,13 @@ function Load({ data }: { data: ImportOpts }) {
                     </label>
                     <input
                       disabled={skips[i]}
-                      aria-label={'字段名称 ' + columns[i]}
+                      aria-label={tr('字段名称 ') + columns[i]}
                       value={c.name}
                       onChange={(e) => updateColumn(i, { name: e.target.value })}
                     />
                     <select
                       disabled={skips[i]}
-                      aria-label={'字段类型 ' + columns[i]}
+                      aria-label={tr('字段类型 ') + columns[i]}
                       value={c.type}
                       onChange={(e) => updateColumn(i, { type: e.target.value })}
                     >
@@ -874,14 +1030,14 @@ function Load({ data }: { data: ImportOpts }) {
                     <input
                       disabled={skips[i]}
                       type="checkbox"
-                      aria-label={'主键 ' + columns[i]}
+                      aria-label={tr('主键 ') + columns[i]}
                       checked={c.primary}
                       onChange={(e) => updateColumn(i, { primary: e.target.checked })}
                     />
                     <input
                       disabled={skips[i] || c.primary}
                       type="checkbox"
-                      aria-label={'非空 ' + columns[i]}
+                      aria-label={tr('非空 ') + columns[i]}
                       checked={c.primary || c.required}
                       onChange={(e) => updateColumn(i, { required: e.target.checked })}
                     />
@@ -891,7 +1047,7 @@ function Load({ data }: { data: ImportOpts }) {
             </div>
             {ddl && (
               <details>
-                <summary>预览建表 SQL</summary>
+                <summary>{tr('预览建表 SQL')}</summary>
                 <pre className="preview code">{ddl}</pre>
               </details>
             )}
@@ -900,7 +1056,8 @@ function Load({ data }: { data: ImportOpts }) {
         {!creating && target && !!columns.length && (
           <>
             <h4>
-              字段映射 <small>选择跳过的字段将使用目标表默认值</small>
+              {tr('字段映射 ')}
+              <small>{tr('选择跳过的字段将使用目标表默认值')}</small>
             </h4>
             <div className="mapping">
               {columns.map((name, i) => (
@@ -911,11 +1068,11 @@ function Load({ data }: { data: ImportOpts }) {
                   <ArrowRight size={14} />
                   <select
                     value={mapping[i] ?? ''}
-                    aria-label={'目标列 ' + name}
+                    aria-label={tr('目标列 ') + name}
                     disabled={transfer && isBinary(src?.columns[i].type ?? '')}
                     onChange={(e) => mapCols(mapping.map((v, j) => (i === j ? e.target.value : v)))}
                   >
-                    <option value="">跳过</option>
+                    <option value="">{tr('跳过')}</option>
                     {targets.map((c) => (
                       <option key={c.name} value={c.name}>
                         {c.name} · {c.type}
@@ -928,12 +1085,16 @@ function Load({ data }: { data: ImportOpts }) {
           </>
         )}
         {reading ? (
-          <Spinner text="读取预览…" />
+          <Spinner text={transfer ? tr('读取预览…') : tr('正在检查文件 · ') + percent + '%'} />
         ) : (
           !!rows.length && (
             <>
               <h4>
-                源数据预览 <small>前 {Math.min(5, rows.length)} 行</small>
+                {tr('源数据预览 ')}
+                <small>
+                  {tr('前 ')}
+                  {Math.min(5, rows.length)} {tr('行')}
+                </small>
               </h4>
               <div className="import-sample">
                 <MetaTable
@@ -948,8 +1109,9 @@ function Load({ data }: { data: ImportOpts }) {
         )}
         <p className="muted">
           {creating
-            ? '新表仅按当前字段、主键和非空约束创建。自增、默认值、索引、外键及触发器不会复制。'
-            : '向现有表追加记录，保留原数据。仅支持事务表。'}
+            ? tr('新表仅按当前字段、主键和非空约束创建。自增、默认值、索引、外键及触发器不会复制。')
+            : tr('向现有表追加记录，保留原数据。仅支持事务表。')}
+          {createNote && ' ' + createNote}
         </p>
         {(error || issue) && (
           <p className="inline-error">
@@ -964,9 +1126,9 @@ function Load({ data }: { data: ImportOpts }) {
 export default function DataTools({
   modal,
 }: {
-  modal: ExportOpts | ImportOpts | BackupOpts | MongoExportOpts
+  modal: ExportOpts | ImportOpts | BackupOpts | DocumentExportOpts
 }) {
-  if (modal.kind === 'mongoExport') return <ExportDocuments data={modal} />
+  if (modal.kind === 'mongoExport' || modal.kind === 'indexExport') return <ExportDocuments data={modal} />
   if (modal.kind === 'backup') return <Backup profile={modal.profile} />
   return modal.kind === 'export' ? <ExportFile data={modal} /> : <Load data={modal} />
 }

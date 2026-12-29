@@ -1,7 +1,11 @@
+import { startupTheme } from './appearance'
+import { tr } from '../shared/i18n'
+import type { SearchSelection } from '../shared/explore'
 import type { MongoSelection } from '../shared/mongo'
 import { create } from 'zustand'
 import type { LucideIcon } from 'lucide-react'
 import type {
+  InspectorEngine,
   Browse,
   Catalog,
   Change,
@@ -20,6 +24,7 @@ import { message, safeParse, uid } from './api'
 export type Pane = 'objects' | 'history' | 'library' | 'favorites'
 export type TableSection = 'rows' | 'columns' | 'indexes' | 'relations' | 'ddl'
 export interface ScriptTab {
+  autoTitle?: 'demo' | number
   pinned?: boolean
   kind: 'sql'
   id: string
@@ -59,7 +64,7 @@ export interface ERTab {
   focus?: string
 }
 export interface InspectorTab {
-  kind: 'redis' | 'mongodb'
+  kind: InspectorEngine
   id: string
   profile: string
   title: string
@@ -68,6 +73,8 @@ export interface InspectorTab {
 export type Tab = ScriptTab | TableTab | ERTab | InspectorTab
 export type Modal =
   | { kind: 'connection'; p?: Profile; engine?: Profile['engine'] }
+  | { kind: 'catalogTools'; profile: string; tool: 'search' | 'dictionary'; table?: string }
+  | { kind: 'manageConnections'; profile?: string }
   | { kind: 'sibling'; profile: string }
   | { kind: 'settings' | 'help' | 'palette' | 'about' | 'shortcuts' }
   | { kind: 'builder'; profile: string; table?: string }
@@ -86,6 +93,7 @@ export type Modal =
       selection?: boolean
       count?: number
     }
+  | { kind: 'indexExport'; profile: string; query: SearchSelection; expected: number }
   | { kind: 'mongoExport'; profile: string; query: MongoSelection; expected: number }
   | { kind: 'backup'; profile: string }
   | { kind: 'import' | 'transfer'; profile: string; table?: string; sourceView?: Browse }
@@ -137,7 +145,7 @@ export interface Prefs {
   minimap: boolean
 }
 export const defaults: Prefs = {
-  theme: 'light',
+  theme: 'system',
   fontSize: 15,
   density: 'standard',
   wrap: false,
@@ -197,7 +205,7 @@ export const useApp = create<State>(() => ({
   tabs: [],
   recent: [],
   active: '',
-  prefs: defaults,
+  prefs: { ...defaults, theme: startupTheme },
   mode: 'split',
   line: 1,
   column: 1,
@@ -219,6 +227,16 @@ export const sqlTab = (profile: string, title: string, sql = '', script?: Script
   resultIndex: 0,
   show: 'data',
 })
+// Only generated names follow the interface language. Imported filenames,
+// saved scripts and database objects must never be translated by value.
+export function tabTitle(t: Tab) {
+  if (t.kind === 'erd') return tr('关系图')
+  if (t.kind === 'sql' && !t.script) {
+    if (t.autoTitle === 'demo' && t.profile === DEMO_ID) return tr('订单查询.sql')
+    if (typeof t.autoTitle === 'number') return tr('查询 ') + t.autoTitle + '.sql'
+  }
+  return t.title
+}
 export const tabWithChanges = (t: Tab) =>
   t.kind === 'table' ? Object.keys(t.edits).length > 0 : t.kind === 'sql' && t.sql !== t.saved
 export function patchTab(id: string, patch: Partial<ScriptTab> | Partial<TableTab> | Partial<ERTab>) {
@@ -230,7 +248,7 @@ export function storeItem(key: string, value: unknown) {
     localStorage.setItem(ns(key), JSON.stringify(value))
     return true
   } catch {
-    toast('本地存储空间不足，无法保存偏好或草稿', 'error')
+    toast(tr('本地存储空间不足，无法保存偏好或草稿'), 'error')
     return false
   }
 }
@@ -241,7 +259,7 @@ export function prefs(update: Partial<Prefs>) {
   storeItem('preferences', next)
 }
 export function loadPrefs() {
-  return { ...defaults, ...safeParse<Partial<Prefs>>(ns('preferences'), {}) }
+  return { ...defaults, theme: get().prefs.theme, ...safeParse<Partial<Prefs>>(ns('preferences'), {}) }
 }
 export function openModal(modal: Modal) {
   set({ modal, menu: undefined, toast: undefined })
@@ -281,12 +299,12 @@ export function toast(text: string, tone: 'ok' | 'error' | 'info' = 'ok') {
 export function report(err: unknown) {
   toast(message(err), 'error')
 }
-export async function copyText(text: string, ok = '已复制到剪贴板') {
+export async function copyText(text: string, ok = tr('已复制到剪贴板')) {
   try {
     await navigator.clipboard.writeText(text)
     toast(ok)
   } catch {
-    openModal({ kind: 'value', value: text, title: '请选择并复制内容' })
+    openModal({ kind: 'value', value: text, title: tr('请选择并复制内容') })
   }
 }
 export function toggleFavorite(id: string, table: string) {

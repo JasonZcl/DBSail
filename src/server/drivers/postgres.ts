@@ -1,3 +1,4 @@
+import { tr } from '../../shared/i18n'
 import { Client, type ClientConfig, type QueryResult, types } from 'pg'
 import Cursor from 'pg-cursor'
 import type { Cell, Table } from '../../shared/model'
@@ -11,16 +12,12 @@ const parsers = {
     return (value: string) => value
   },
 }
-export class PgDriver extends Driver {
-  private db!: Client
-  private pid = 0
-  private sessionId = ''
-  private get cockroach() {
-    return this.profile.engine === 'cockroachdb'
-  }
-  private origins = new Map<string, { table: string; column: string }>()
-  private broken = false
-  private async options(): Promise<ClientConfig> {
+// PGWire is also supported by QuestDB, which has different catalog, SQL and cancellation semantics.
+export abstract class PgWireDriver extends Driver {
+  protected db!: Client
+  protected origins = new Map<string, { table: string; column: string }>()
+  protected broken = false
+  protected async options(): Promise<ClientConfig> {
     const stream = await this.tunnel?.stream()
     const p = this.profile
     return {
@@ -29,7 +26,9 @@ export class PgDriver extends Driver {
       port: p.port,
       user: p.user,
       password: async () => this.password,
-      database: p.database || (this.cockroach ? 'defaultdb' : 'postgres'),
+      database:
+        p.database ||
+        (p.engine === 'questdb' ? 'qdb' : p.engine === 'cockroachdb' ? 'defaultdb' : 'postgres'),
       ssl: p.tls ? { rejectUnauthorized: true, ca: p.ca || undefined } : false,
       application_name: 'DBSail',
       connectionTimeoutMillis: 10000,
@@ -37,52 +36,23 @@ export class PgDriver extends Driver {
       types: parsers as ClientConfig['types'],
     }
   }
-  async open(testOnly = false) {
-    this.db = new Client(await this.options())
-    this.db.on('error', () => {
-      this.broken = true
+  protected async openWire() {
+    const client = new Client(await this.options())
+    this.db = client
+    client.on('error', () => {
+      if (this.db === client) this.broken = true
     })
-    await this.db.connect()
-    if (this.cockroach) {
-      this.sessionId = String(await this.scalar('SHOW session_id'))
-      // CockroachDB can commit an open transaction before CREATE TABLE.
-      // A failed import must roll back its newly created target as well.
-      await this.query('SET autocommit_before_ddl = off')
-    } else this.pid = Number(await this.scalar('SELECT pg_backend_pid()'))
-    if (this.profile.readOnly) await this.query('SET default_transaction_read_only = on')
-    if (!testOnly || this.profile.schema) {
-      const schema = this.profile.schema || 'public'
-      if (
-        !(await this.scalar(
-          "SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1 AND has_schema_privilege(oid,'USAGE'))",
-          [schema],
-        ))
-      )
-        throw new Error(`找不到架构 ${schema}`)
-      await this.query('SET search_path TO ' + this.q(schema))
-    }
+    await client.connect()
+    this.broken = false
+  }
+  protected async ensureWire() {
+    if (this.broken) throw new Error(tr('连接已断开，请重新连接'))
   }
   async close() {
     await this.db?.end()
   }
-  async cancel() {
-    if ((!this.pid && !this.sessionId) || this.broken) return
-    const killer = new Client(await this.options())
-    killer.on('error', () => {})
-    try {
-      await killer.connect()
-      if (this.cockroach)
-        await killer.query(
-          'CANCEL QUERIES SELECT query_id FROM [SHOW CLUSTER QUERIES] WHERE session_id = $1',
-          [this.sessionId],
-        )
-      else await killer.query('SELECT pg_cancel_backend($1)', [this.pid])
-    } finally {
-      await killer.end()
-    }
-  }
   async *stream(sql: string, params: Cell[]) {
-    if (this.broken) throw new Error('连接已断开，请重新连接')
+    await this.ensureWire()
     const cursor = this.db.query(
       new Cursor<unknown[]>(sql, params, { rowMode: 'array', types: parsers as ClientConfig['types'] }),
     )
@@ -101,11 +71,11 @@ export class PgDriver extends Driver {
         size = Math.max(1, Math.min(512, Math.floor(2_000_000 / largest)))
       }
     } finally {
-      await cursor.close()
+      if (!this.broken) await cursor.close()
     }
   }
   async query(sql: string, params: Cell[] = [], max = 10000) {
-    if (this.broken) throw new Error('连接已断开，请重新连接')
+    await this.ensureWire()
     const grid = EMPTY(),
       add = collector(grid, max)
     const cursor = this.db.query(
@@ -129,7 +99,51 @@ export class PgDriver extends Driver {
       }
       return grid
     } finally {
-      await cursor.close()
+      if (!this.broken) await cursor.close()
+    }
+  }
+}
+export class PgDriver extends PgWireDriver {
+  private pid = 0
+  private sessionId = ''
+  private get cockroach() {
+    return this.profile.engine === 'cockroachdb'
+  }
+  async open(testOnly = false) {
+    await this.openWire()
+    if (this.cockroach) {
+      this.sessionId = String(await this.scalar('SHOW session_id'))
+      // CockroachDB can commit an open transaction before CREATE TABLE.
+      // A failed import must roll back its newly created target as well.
+      await this.query('SET autocommit_before_ddl = off')
+    } else this.pid = Number(await this.scalar('SELECT pg_backend_pid()'))
+    if (this.profile.readOnly) await this.query('SET default_transaction_read_only = on')
+    if (!testOnly || this.profile.schema) {
+      const schema = this.profile.schema || 'public'
+      if (
+        !(await this.scalar(
+          "SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1 AND has_schema_privilege(oid,'USAGE'))",
+          [schema],
+        ))
+      )
+        throw new Error(tr('找不到架构 {0}', schema))
+      await this.query('SET search_path TO ' + this.q(schema))
+    }
+  }
+  async cancel() {
+    if ((!this.pid && !this.sessionId) || this.broken) return
+    const killer = new Client(await this.options())
+    killer.on('error', () => {})
+    try {
+      await killer.connect()
+      if (this.cockroach)
+        await killer.query(
+          'CANCEL QUERIES SELECT query_id FROM [SHOW CLUSTER QUERIES] WHERE session_id = $1',
+          [this.sessionId],
+        )
+      else await killer.query('SELECT pg_cancel_backend($1)', [this.pid])
+    } finally {
+      await killer.end()
     }
   }
   private async version() {
@@ -227,7 +241,7 @@ export class PgDriver extends Driver {
         index = { name: String(n), columns: [], unique: !!unique, primary: !!primary, sql: String(sql) }
         tab.indexes.push(index)
       }
-      index.columns.push(String(c ?? '(表达式)'))
+      index.columns.push(String(c ?? tr('(表达式)')))
       const field = tab.columns.find((x) => x.name === c)
       if (primary && field) field.pk = true
     }

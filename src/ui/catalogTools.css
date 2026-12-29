@@ -1,0 +1,244 @@
+.catalog-dialog .dialog-body {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+.catalog-location {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  color: var(--muted);
+  padding: 12px 17px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.catalog-location svg {
+  color: var(--accent);
+}
+.catalog-location strong {
+  font-size: 13px;
+  color: var(--strong);
+}
+.catalog-layout {
+  display: grid;
+  grid-template-columns: 226px minmax(0, 1fr);
+  height: min(552px, calc(91vh - 159px));
+  min-height: 0;
+}
+.catalog-layout > aside,
+.catalog-layout > section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  padding: 15px;
+}
+.catalog-layout > aside {
+  border-right: 1px solid var(--line);
+  background: var(--sidebar);
+  padding-inline: 12px;
+}
+.catalog-layout .input-icon {
+  flex-shrink: 0;
+}
+.catalog-layout label,
+.catalog-choices,
+.lookup-query,
+.dictionary-types,
+.lookup-progress,
+.lookup-result > div,
+.lookup-entry,
+.catalog-layout summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.catalog-layout label {
+  cursor: pointer;
+}
+.catalog-choices {
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+  padding: 0 5px;
+}
+.catalog-tables,
+.lookup-results,
+.dictionary-preview {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+}
+.catalog-tables label {
+  font-size: 12.5px;
+  padding: 7px 5px;
+  border-radius: 5px;
+}
+.catalog-tables label:hover {
+  background: var(--hover);
+}
+.catalog-tables label.disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+.catalog-tables label small,
+.lookup-result .btn {
+  margin-left: auto;
+}
+.catalog-tables label svg {
+  color: var(--muted);
+}
+.lookup-query input {
+  width: 100%;
+  min-width: 0;
+}
+.lookup-query input:last-of-type {
+  width: 34%;
+  flex-shrink: 0;
+}
+.catalog-layout > section > small {
+  line-height: 1.55;
+  flex-shrink: 0;
+}
+.lookup-progress {
+  position: relative;
+  padding: 9px 12px 12px;
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 12px;
+}
+.lookup-progress strong {
+  margin-left: auto;
+  white-space: nowrap;
+  color: var(--accent);
+}
+.lookup-progress progress {
+  width: 100%;
+  height: 4px;
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  accent-color: var(--accent);
+}
+.lookup-results {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.lookup-result,
+.dictionary-preview details {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+.lookup-result > div,
+.dictionary-preview summary {
+  padding: 6px 10px;
+  background: var(--panel);
+  border-radius: 8px 8px 0 0;
+}
+.catalog-layout summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+  padding: 8px 11px;
+}
+.catalog-layout details:not([open]) summary svg {
+  transform: rotate(-90deg);
+}
+.lookup-entry {
+  display: grid;
+  grid-template-columns: minmax(65px, 20%) 1fr minmax(50px, 22%);
+  padding: 7px 13px;
+  border-top: 1px solid var(--subline);
+  font-size: 12.5px;
+  user-select: text;
+}
+.lookup-entry span {
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+.lookup-entry mark {
+  color: var(--orange);
+  background: var(--orange-bg);
+  border-radius: 3px;
+  padding: 0 1px;
+}
+.lookup-entry code,
+.dictionary-preview code {
+  color: var(--sql-key);
+  font-size: 12px;
+  font-family: var(--mono);
+}
+.lookup-entry small {
+  text-align: right;
+}
+.dictionary-types button {
+  flex: 1;
+  justify-content: flex-start;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  gap: 9px;
+  text-align: left;
+  padding: 11px 14px;
+  font-weight: 600;
+}
+.dictionary-types small {
+  display: block;
+  font-weight: 400;
+  margin-top: 3px;
+}
+.dictionary-types button.active {
+  border-color: var(--accent);
+  background: var(--focusbg);
+  color: var(--accent);
+}
+.dictionary-preview details {
+  margin-bottom: 7px;
+}
+.dictionary-preview details:not([open]) summary {
+  border-radius: 8px;
+}
+.dictionary-preview strong {
+  color: var(--strong);
+  overflow-wrap: anywhere;
+}
+.dictionary-preview summary small {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.dictionary-preview details > div > div {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.25fr;
+  padding: 8px 12px;
+  gap: 8px;
+  border-top: 1px solid var(--subline);
+  font-size: 12px;
+  word-break: break-all;
+  user-select: text;
+}
+.dictionary-preview p,
+.dictionary-preview details > small {
+  display: block;
+  padding: 7px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+@media (max-width: 770px) {
+  .catalog-layout {
+    grid-template-columns: 175px minmax(0, 1fr);
+  }
+  .catalog-layout > section {
+    padding: 10px;
+  }
+  .dictionary-types small,
+  .lookup-entry small {
+    display: none;
+  }
+  .lookup-entry {
+    grid-template-columns: 1fr 2fr;
+  }
+}

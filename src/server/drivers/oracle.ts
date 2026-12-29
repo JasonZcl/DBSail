@@ -1,3 +1,4 @@
+import { tr } from '../../shared/i18n'
 import { tableDefinition } from './definition'
 import { randomBytes } from 'node:crypto'
 import { getCACertificates, setDefaultCACertificates } from 'node:tls'
@@ -38,7 +39,7 @@ export class OracleDriver extends Driver {
   async open(testOnly = false) {
     this.api = (await import('oracledb')).default
     const p = this.profile
-    if (this.tunnel) throw new Error('当前 Oracle 驱动仅支持直连。')
+    if (this.tunnel) throw new Error(tr('当前 Oracle 驱动仅支持直连。'))
     const connectString =
       '(DESCRIPTION=(ADDRESS=(PROTOCOL=' +
       (p.tls ? 'TCPS' : 'TCP') +
@@ -105,7 +106,7 @@ export class OracleDriver extends Driver {
     try {
       if (value.type === this.api.DB_TYPE_BFILE) return '⟨BFILE⟩'
       if (value.type === this.api.DB_TYPE_BLOB) return '⟨BLOB · ' + value.length + ' B⟩'
-      if (value.length > MAX_BYTES / 3) throw new Error('单个 CLOB 超过结果大小限制，请缩小查询范围')
+      if (value.length > MAX_BYTES / 3) throw new Error(tr('单个 CLOB 超过结果大小限制，请缩小查询范围'))
       return await value.getData()
     } finally {
       value.destroy()
@@ -129,7 +130,9 @@ export class OracleDriver extends Driver {
       fetchTypeHandler: (meta) => {
         if (meta.dbType === api.DB_TYPE_NUMBER) return { type: api.DB_TYPE_VARCHAR, converter: numberValue }
         if (/^TIMESTAMP/.test(meta.dbTypeName ?? ''))
-          grid.notice = 'Oracle 直接查询的时间戳以毫秒显示。需要完整精度时请用 TO_CHAR 指定格式或打开表格。'
+          grid.notice = tr(
+            'Oracle 直接查询的时间戳以毫秒显示。需要完整精度时请用 TO_CHAR 指定格式或打开表格。',
+          )
       },
     })
     grid.affected = result.rowsAffected ?? 0
@@ -180,7 +183,7 @@ export class OracleDriver extends Driver {
     // Oracle needs a consistent bind type per column across all rows.
     const data = rows.map((row) =>
       row.map((value, i) => {
-        if (value === '') throw new Error('Oracle 会把空字符串存为 NULL，请先将空值明确设置为 NULL。')
+        if (value === '') throw new Error(tr('Oracle 会把空字符串存为 NULL，请先将空值明确设置为 NULL。'))
         return parameter(columnValue('oracle', types[i], value))
       }),
     )
@@ -329,7 +332,7 @@ export class OracleDriver extends Driver {
       this.schema,
       t.name,
     ])
-    if (!body) throw new Error('无法读取视图定义，请检查当前用户的访问权限。')
+    if (!body) throw new Error(tr('无法读取视图定义，请检查当前用户的访问权限。'))
     return (
       'CREATE VIEW ' +
       this.q(t.name) +

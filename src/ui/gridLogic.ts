@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import type { Field, Cell, Filter, Table, Change, Page, Column } from '../shared/model'
 import { compareDecimals } from '../shared/decimal'
 import { asCell, isNumeric } from '../shared/sql'
@@ -69,7 +70,7 @@ export function widthFor(f: Field) {
 export function entryValue(c: Column, mode: 'default' | 'null' | 'value', raw: string) {
   if (mode === 'default') return undefined
   if (mode === 'null') {
-    if (!c.nullable) throw new Error(c.name + ' 不允许 NULL')
+    if (!c.nullable) throw new Error(c.name + tr(' 不允许 NULL'))
     return null
   }
   return asCell(c, raw)

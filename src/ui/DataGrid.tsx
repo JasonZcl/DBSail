@@ -1,3 +1,4 @@
+import { tr, shortcut, rowCount, language } from '../shared/i18n'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
@@ -298,7 +299,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
     else if ('sql' in grid && typeof grid.sql === 'string') {
       const stmts = splitSql(grid.sql, p.engine)
       if (stmts.length !== 1 || !isRead(stmts[0]) || stmts[0].words[0] === 'WITH')
-        return toast('请在编辑器中确认后重新执行此语句', 'info')
+        return toast(tr('请在编辑器中确认后重新执行此语句'), 'info')
       void runQuery('current', false, grid.sql)
     }
   }
@@ -386,12 +387,13 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
     const names = uniqueNames(fields)
     return [
       {
-        text: items === group ? '复制已选 ' + group.length + ' 行' : r ? '复制整行' : '复制当前页',
+        text:
+          items === group ? tr('复制已选 ') + rowCount(group.length) : r ? tr('复制整行') : tr('复制当前页'),
         icon: Copy,
         run: () => multiCopy(items),
       },
       {
-        text: '复制为 JSON',
+        text: tr('复制为 JSON'),
         icon: Braces,
         run: () =>
           copyText(
@@ -403,7 +405,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
           ),
       },
       {
-        text: '复制为 INSERT',
+        text: tr('复制为 INSERT'),
         disabled: fields.some((f) => f.binary || isBinary(f.type)),
         icon: TextCursorInput,
         run: () => copyText(insertScript(p.engine, name, names, cells, schema)),
@@ -421,9 +423,9 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
       if (tab) {
         items.push(
           null,
-          { text: '批量修改…', icon: PencilLine, disabled: !canFill || busy, run: () => show('batch') },
+          { text: tr('批量修改…'), icon: PencilLine, disabled: !canFill || busy, run: () => show('batch') },
           {
-            text: '暂存删除 ' + group.length + ' 行',
+            text: tr('暂存删除 ') + rowCount(group.length),
             icon: Trash2,
             danger: true,
             disabled: !canRemove,
@@ -437,14 +439,14 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
     const f = fields[j],
       v = r.cells[j]
     const entries: MenuEntry[] = [
-      { text: '复制单元格', key: 'Ctrl C', icon: Copy, run: () => copyText(valText(v)) },
+      { text: tr('复制单元格'), key: shortcut('Ctrl C'), icon: Copy, run: () => copyText(valText(v)) },
       {
-        text: '查看完整值',
+        text: tr('查看完整值'),
         icon: Maximize2,
         run: () => openModal({ kind: 'value', title: f.name, value: v }),
       },
       {
-        text: '筛选该值',
+        text: tr('筛选该值'),
         icon: Filter,
         run: () =>
           rules([...filters, { column: f.name, op: v === null ? 'isnull' : 'eq', value: valText(v) }]),
@@ -457,18 +459,18 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
       entries.push(null)
       if (source.primary.length)
         entries.push({
-          text: '按主键查看源记录 · ' + base,
+          text: tr('按主键查看源记录 · ') + base,
           icon: KeyRound,
           run: () => openTable(profile, base, 'rows', { filters: source.primary }),
         })
       if (source.same.length && !(source.column.pk && source.primary.length === 1))
         entries.push({
-          text: '查看同值记录 · ' + base + '.' + source.column.name,
+          text: tr('查看同值记录 · ') + base + '.' + source.column.name,
           icon: Table2,
           run: () => openTable(profile, base, 'rows', { filters: source.same }),
         })
       entries.push({
-        text: '查看源表结构 · ' + base,
+        text: tr('查看源表结构 · ') + base,
         icon: Columns3,
         run: () => openTable(profile, base, 'columns'),
       })
@@ -477,7 +479,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
     if (originTable && !unknownBinary && r.change?.action !== 'delete') {
       const links = rowLinks(tables, originTable, source?.column.name ?? f.name, source?.projected ?? r.cells)
       for (const link of links) {
-        const label = (link.reverse ? '查看引用记录 · ' : '查看关联记录 · ') + link.table
+        const label = (link.reverse ? tr('查看引用记录 · ') : tr('查看关联记录 · ')) + link.table
         const repeat = links.some(
           (other) => other !== link && link.reverse === other.reverse && link.table === other.table,
         )
@@ -491,18 +493,18 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
     if (tab && table && canEdit(r, table.columns[j]))
       entries.push(
         null,
-        { text: '编辑单元格', icon: Edit3, run: () => startEdit(r, j) },
+        { text: tr('编辑单元格'), icon: Edit3, run: () => startEdit(r, j) },
         {
-          text: '设为 NULL',
+          text: tr('设为 NULL'),
           icon: Eraser,
           disabled: !table.columns[j].nullable,
           run: () => update(r, j, null),
         },
-        { text: '编辑整行', run: () => show(r.index) },
-        { text: '暂存删除', danger: true, icon: Trash2, run: () => remove(r) },
+        { text: tr('编辑整行'), run: () => show(r.index) },
+        { text: tr('暂存删除'), danger: true, icon: Trash2, run: () => remove(r) },
       )
     if (tab && r.change)
-      entries.push({ text: '撤销该行更改', icon: RotateCcw, run: () => stage(tab, r.index) })
+      entries.push({ text: tr('撤销该行更改'), icon: RotateCcw, run: () => stage(tab, r.index) })
     context(e, [...entries, null, ...copyMenu(r)])
   }
   function keyboard(e: KeyboardEvent) {
@@ -574,8 +576,8 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
         <div className="input-icon grid-search">
           <Search size={14} />
           <input
-            aria-label="搜索数据"
-            placeholder={tab ? '搜索全表，回车应用' : '搜索结果…'}
+            aria-label={tr('搜索数据')}
+            placeholder={tab ? tr('搜索全表，回车应用') : tr('搜索结果…')}
             value={draft}
             onChange={(e) => {
               setDraft(e.target.value)
@@ -587,7 +589,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
           />
           {draft && (
             <button
-              title="清空搜索"
+              title={tr('清空搜索')}
               onClick={() => {
                 setDraft('')
                 commitSearch('')
@@ -603,15 +605,16 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
           icon={ListFilter}
           onClick={() => show('filters')}
         >
-          筛选{filters.length ? ' ' + filters.length : ''}
+          {tr('筛选')}
+          {filters.length ? ' ' + filters.length : ''}
         </Button>
         <MenuButton
           small
           tone="ghost"
-          title="显示或隐藏列"
+          title={tr('显示或隐藏列')}
           icon={Columns3}
           items={[
-            { text: '显示全部列', run: () => hide([]) },
+            { text: tr('显示全部列'), run: () => hide([]) },
             null,
             ...fields.map((f, i) => ({
               text: f.name,
@@ -621,7 +624,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
             })),
           ]}
         >
-          列
+          {tr(language() === 'en' ? '列选择' : '列')}
         </MenuButton>
         {tab && (
           <>
@@ -629,21 +632,21 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
             <IconButton
               small
               icon={Plus}
-              title="新增行"
+              title={tr('新增行')}
               disabled={!writable || busy}
               onClick={() => show(Math.min(0, ...Object.keys(tab.edits).map(Number)) - 1)}
             />
             <IconButton
               small
               icon={Minus}
-              title="暂存删除所选行"
+              title={tr('暂存删除所选行')}
               disabled={!canRemove}
               onClick={removeGroup}
             />
             <IconButton
               small
               icon={group.length > 1 ? PencilLine : Edit3}
-              title={group.length > 1 ? '批量修改所选行' : '编辑整行'}
+              title={group.length > 1 ? tr('批量修改所选行') : tr('编辑整行')}
               disabled={
                 busy ||
                 (group.length > 1
@@ -655,7 +658,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
             {writable && (
               <IconButton
                 small
-                title="粘贴表格数据  Ctrl+V"
+                title={tr('粘贴表格数据  Ctrl+V')}
                 icon={ClipboardPaste}
                 disabled={busy}
                 onClick={() => paste('')}
@@ -666,14 +669,14 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
                 <IconButton
                   small
                   icon={Undo2}
-                  title="撤销上一步  Ctrl+Z"
+                  title={tr('撤销上一步  Ctrl+Z')}
                   disabled={busy || !tab.undo?.length}
                   onClick={() => undoGrid(tab, 'undo')}
                 />
                 <IconButton
                   small
                   icon={Redo2}
-                  title="重做  Ctrl+Y"
+                  title={tr('重做  Ctrl+Y')}
                   disabled={busy || !tab.redo?.length}
                   onClick={() => undoGrid(tab, 'redo')}
                 />
@@ -682,11 +685,12 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
             {changed > 0 && (
               <>
                 <Button tone="primary" icon={Check} small disabled={busy} onClick={() => show('commit')}>
-                  提交 {changed}
+                  {tr('提交 ')}
+                  {changed}
                 </Button>
                 <IconButton
                   icon={RotateCcw}
-                  title="撤销全部未提交修改"
+                  title={tr('撤销全部未提交修改')}
                   small
                   disabled={busy}
                   onClick={() => stageMany(tab, () => ({}))}
@@ -699,7 +703,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
         <IconButton
           small
           icon={RefreshCw}
-          title={tab ? '刷新数据' : '重新执行此结果的查询'}
+          title={tab ? tr('刷新数据') : tr('重新执行此结果的查询')}
           disabled={busy}
           onClick={() => refresh()}
         />
@@ -707,7 +711,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
           small
           tone="ghost"
           icon={Copy}
-          title="复制数据"
+          title={tr('复制数据')}
           align="right"
           items={copyMenu(active)}
           disabled={!rows.length}
@@ -715,7 +719,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
         {tab && (
           <IconButton
             small
-            title="跨库传输当前表"
+            title={tr('跨库传输当前表')}
             icon={ArrowRightLeft}
             disabled={busy || !!changed || !count}
             onClick={() => openModal({ kind: 'transfer', profile, table: tab.table, sourceView: tab.browse })}
@@ -729,7 +733,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
             disabled={busy || !!changed}
             onClick={() => openModal({ kind: 'import', profile, table: tab.table })}
           >
-            导入
+            {tr('导入')}
           </Button>
         )}
         <Button
@@ -751,7 +755,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
             })
           }
         >
-          导出
+          {tr('导出')}
         </Button>
       </div>
       {!!filters.length && (
@@ -762,7 +766,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
               <X size={12} />
             </button>
           ))}
-          <button onClick={() => rules([])}>清除全部</button>
+          <button onClick={() => rules([])}>{tr('清除全部')}</button>
         </div>
       )}
       <div
@@ -787,7 +791,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
             <button
               type="button"
               className={cx('row-number', hasGroup && 'marked')}
-              title={all ? '清除选择' : '选择当前页  Ctrl+A'}
+              title={all ? tr('清除选择') : tr('选择当前页  Ctrl+A')}
               disabled={!rows.length}
               onClick={() => (all ? clear() : selectAll())}
             >
@@ -802,7 +806,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
                   f.name +
                   ' · ' +
                   f.type +
-                  (f.origin ? ' · 来源 ' + f.origin.table + '.' + f.origin.column : '')
+                  (f.origin ? tr(' · 来源 ') + f.origin.table + '.' + f.origin.column : '')
                 }
                 onClick={() => changeSort(f.i)}
               >
@@ -867,9 +871,9 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
                     onClick={(e) => choose(r, visible[0]?.i || 0, e, true)}
                     aria-pressed={marked.has(r.index)}
                     aria-label={
-                      r.index < 0 ? '选择新增行 ' + -r.index : '选择第 ' + (r.index + 1 + offset) + ' 行'
+                      r.index < 0 ? tr('选择新增行 ') + -r.index : tr('选择第 {0} 行', r.index + 1 + offset)
                     }
-                    title="点击多选，Shift 连续选择"
+                    title={tr('点击多选，Shift 连续选择')}
                   >
                     {marked.has(r.index) ? (
                       <SquareCheck size={15} />
@@ -939,7 +943,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
         {!rows.length && (
           <div className="empty-grid">
             <Empty
-              title={filters.length || search || tab?.browse.search ? '没有匹配的记录' : '暂无数据'}
+              title={filters.length || search || tab?.browse.search ? tr('没有匹配的记录') : tr('暂无数据')}
               icon={Table2}
             />
           </div>
@@ -948,47 +952,52 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
       <div className="pagination">
         <span>
           {count ? `${offset + 1} – ${Math.min(offset + limit, count)}` : '0'}
-          <span className="muted">　共 {count.toLocaleString()} 行</span>
+          <span className="muted">
+            {count === 1 ? tr('　共 1 行') : tr('　共 {0} 行', count.toLocaleString())}
+          </span>
         </span>
-        {grid.more && <span className="warning">已到结果上限</span>}
+        {grid.more && <span className="warning">{tr('已到结果上限')}</span>}
         {tab && !editable && (
           <span className="muted">
             {unknownBinary
-              ? '检测到二进制值，本页只读'
+              ? tr('检测到二进制值，本页只读')
               : p.readOnly
-                ? '只读连接'
+                ? tr('只读连接')
                 : table?.kind === 'view'
-                  ? '只读视图'
+                  ? tr('只读视图')
                   : table?.transactional === false
-                    ? '表引擎不支持事务'
-                    : '无可编辑主键'}
+                    ? tr('表引擎不支持事务')
+                    : tr('无可编辑主键')}
           </span>
         )}
         {hasGroup && (
           <div className="marked-tools">
-            <strong>已选 {group.length} 行</strong>
+            <strong>
+              {tr('已选 ')}
+              {rowCount(group.length)}
+            </strong>
             {canFill && (
               <Button small tone="ghost" icon={PencilLine} disabled={busy} onClick={() => show('batch')}>
-                批量修改
+                {tr('批量修改')}
               </Button>
             )}
-            <IconButton small icon={X} title="清除选中  Esc" onClick={clear} />
+            <IconButton small icon={X} title={tr('清除选中  Esc')} onClick={clear} />
           </div>
         )}
         {tab && editable && !changed && !hasGroup && (
-          <span className="grid-hint muted">双击编辑 · 点击行号多选</span>
+          <span className="grid-hint muted">{tr('双击编辑 · 点击行号多选')}</span>
         )}
         <span className="grow" />
         <label className="select-small">
           <select
             value={limit}
-            aria-label="每页行数"
+            aria-label={tr('每页行数')}
             disabled={busy}
             onChange={(e) => go(0, Number(e.target.value))}
           >
             {[25, 50, 100, 200, 500, 1000].map((n) => (
               <option key={n} value={n}>
-                {n} 行 / 页
+                {n} {tr('行 / 页')}
               </option>
             ))}
           </select>
@@ -996,14 +1005,14 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
         </label>
         <IconButton
           icon={ChevronsLeft}
-          title="第一页"
+          title={tr('第一页')}
           small
           disabled={offset === 0 || busy}
           onClick={() => go(0)}
         />
         <IconButton
           icon={ChevronLeft}
-          title="上一页"
+          title={tr('上一页')}
           small
           disabled={offset === 0 || busy}
           onClick={() => go(Math.max(0, offset - limit))}
@@ -1013,14 +1022,14 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
         </span>
         <IconButton
           icon={ChevronRight}
-          title="下一页"
+          title={tr('下一页')}
           small
           disabled={page >= pages || busy}
           onClick={() => go(offset + limit)}
         />
         <IconButton
           icon={ChevronsRight}
-          title="最后一页"
+          title={tr('最后一页')}
           small
           disabled={page >= pages || busy}
           onClick={() => go((pages - 1) * limit)}

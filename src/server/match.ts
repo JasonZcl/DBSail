@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { DatabaseSync } from 'node:sqlite'
 import type { Cell, MatchSummary, Table, RowDelta } from '../shared/model'
 import { matchPlan } from '../shared/match'
@@ -51,17 +52,17 @@ export async function compareTables(left: Table, right: Table, pull: PullRows) {
         for (const row of rows) {
           bytes += rowCost(row)
           if (++count[side] > 1000000 || bytes > 512 * 1024 * 1024)
-            throw new Error('单表比对超过 100 万行或 512 MiB 估算容量上限。')
+            throw new Error(tr('单表比对超过 100 万行或 512 MiB 估算容量上限。'))
           if (side === 'source') {
             const k = plan.key(row)
-            if (find.get(k)) throw new Error('来源主键重复，请核对主键和数据类型。')
+            if (find.get(k)) throw new Error(tr('来源主键重复，请核对主键和数据类型。'))
             insert.run(k, JSON.stringify(row))
           } else {
             const compact = plan.project(row)
             const k = plan.key(compact)
             const match = find.get(k)
             if (match) {
-              if (match.src === null) throw new Error('目标主键重复，请核对主键和数据类型。')
+              if (match.src === null) throw new Error(tr('目标主键重复，请核对主键和数据类型。'))
               const source = JSON.parse(String(match.src)) as Cell[]
               used.run(k)
               const values = plan.changes(source, compact)

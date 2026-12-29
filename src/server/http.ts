@@ -1,3 +1,5 @@
+import { tr } from '../shared/i18n'
+import { inLanguage } from './locale'
 import { timingSafeEqual, createHash, randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer as secureServer } from 'node:https'
@@ -46,13 +48,13 @@ export async function startWeb(config: Config) {
         !/^[\p{L}\d_-]{1,40}$/u.test(name) || typeof t !== 'string' || !/^[a-zA-Z0-9_-]{32,256}$/.test(t),
     )
   )
-    throw new Error('请给每位用户设置唯一的用户名和至少 32 位的随机访问密钥')
+    throw new Error(tr('请给每位用户设置唯一的用户名和至少 32 位的随机访问密钥'))
   const byToken = accounts.map(([name, t]) => ({ name, hash: digest(t) }))
   const host = config.listen || '127.0.0.1'
   if (host !== '127.0.0.1' && (!isTeam || !config.tls || !config.origin?.startsWith('https://')))
-    throw new Error('非本机访问需配置团队密钥、HTTPS 证书和完整访问地址')
+    throw new Error(tr('非本机访问需配置团队密钥、HTTPS 证书和完整访问地址'))
   if (config.origin && new URL(config.origin).origin !== config.origin)
-    throw new Error('访问地址应为完整来源，不含路径')
+    throw new Error(tr('访问地址应为完整来源，不含路径'))
   const ui = config.ui || join(typeof __dirname === 'string' ? __dirname : join(process.cwd(), 'dist'), 'ui')
   const services = new Map<string, { service: Service; last: number; downloadKey: string }>()
   const idle = setInterval(() => {
@@ -85,7 +87,7 @@ export async function startWeb(config: Config) {
       req.headers.host !== new URL(origin).host ||
       (req.headers.origin && req.headers.origin !== origin)
     )
-      return fail(403, '请求来源不匹配')
+      return fail(403, tr('请求来源不匹配'))
     const url = (req.url ?? '/').split('?')[0]
     if (req.method === 'GET' && /^\/download\/[a-f0-9-]{36}$/.test(url)) {
       const token = url.slice('/download/'.length)
@@ -94,9 +96,9 @@ export async function startWeb(config: Config) {
       )
       const owner = cookie && services.get(cookie[1])
       if (!owner || !timingSafeEqual(digest(cookie[2]), digest(owner.downloadKey)))
-        return fail(403, '下载凭据无效')
+        return fail(403, tr('下载凭据无效'))
       const file = owner.service.takeDownload(token)
-      if (!file) return fail(404, '下载已完成或文件已过期，请重新导出')
+      if (!file) return fail(404, tr('下载已完成或文件已过期，请重新导出'))
       try {
         res.setHeader(
           'Set-Cookie',
@@ -120,26 +122,26 @@ export async function startWeb(config: Config) {
     }
     if (req.method === 'GET') {
       const name = url === '/' ? 'index.html' : url.slice(1)
-      if (name !== 'index.html' && !/^assets\/[a-zA-Z0-9_.-]+$/.test(name)) return fail(404, '无此资源')
+      if (name !== 'index.html' && !/^assets\/[a-zA-Z0-9_.-]+$/.test(name)) return fail(404, tr('无此资源'))
       const type = mime[extname(name)]
-      if (!type) return fail(404, '无此资源')
+      if (!type) return fail(404, tr('无此资源'))
       try {
         const file = readFileSync(join(ui, name))
         res.writeHead(200, { 'Content-Type': type })
         res.end(file)
       } catch {
-        fail(404, '无此资源')
+        fail(404, tr('无此资源'))
       }
       return
     }
     const mimeType = req.headers['content-type']?.split(';')[0]
     const restore = url === '/restore' && mimeType === 'application/octet-stream'
     if (req.method !== 'POST' || (!restore && (url !== '/api' || mimeType !== 'application/json')))
-      return fail(405, '无效请求')
+      return fail(405, tr('无效请求'))
     const auth = req.headers.authorization ?? ''
     const key = digest(auth.startsWith('Bearer ') ? auth.slice(7) : '')
     const who = byToken.find((e) => timingSafeEqual(e.hash, key))
-    if (!who) return fail(401, '请输入有效的访问密钥')
+    if (!who) return fail(401, tr('请输入有效的访问密钥'))
     const id = digest(who.name).toString('hex').slice(0, 24)
     if (!services.has(id)) {
       const service = new Service({
@@ -159,29 +161,29 @@ export async function startWeb(config: Config) {
       try {
         profile = JSON.parse(decodeURIComponent(String(req.headers['x-dbsail-profile'])))
       } catch {
-        return fail(400, '恢复连接配置无效。')
+        return fail(400, tr('恢复连接配置无效。'))
       }
       const length = Number(req.headers['content-length'])
       if (!Number.isSafeInteger(length) || length < 512 || length > 2 * 1024 * 1024 * 1024)
-        return fail(413, '备份文件无效或超过 2 GiB。')
+        return fail(413, tr('备份文件无效或超过 2 GiB。'))
       return send(200, await s.service.restoreUpload({ profile }, req))
     }
     const chunks: Buffer[] = []
     let size = 0
     for await (const chunk of req) {
       size += chunk.length
-      if (size > MAX_BYTES * 2) return fail(413, '请求超过 48 MB，请拆分后重试')
+      if (size > MAX_BYTES * 2) return fail(413, tr('请求超过 48 MB，请拆分后重试'))
       chunks.push(chunk)
     }
     let packet
     try {
       packet = JSON.parse(Buffer.concat(chunks).toString('utf8'))
     } catch {
-      return fail(400, '请求内容无效')
+      return fail(400, tr('请求内容无效'))
     }
-    if (!packet || typeof packet !== 'object') return fail(400, '请求内容无效')
+    if (!packet || typeof packet !== 'object') return fail(400, tr('请求内容无效'))
     const page = pageTransactions.safeParse(packet.transactions)
-    if (!page.success) return fail(400, '事务状态格式无效')
+    if (!page.success) return fail(400, tr('事务状态格式无效'))
     if (packet.method === 'logout') {
       const shared = s.service.closePage(page.data)
       if (shared) await shared
@@ -192,7 +194,7 @@ export async function startWeb(config: Config) {
       return send(200, { ok: true })
     }
     const result = await s.service.request(packet.method, packet.payload, page.data)
-    if (['exportTable', 'mongoExport', 'backup'].includes(packet.method) && result.ok) {
+    if (['exportTable', 'mongoExport', 'indexExport', 'backup'].includes(packet.method) && result.ok) {
       const token = (result.data as { token?: string } | null)?.token
       if (token)
         res.setHeader(
@@ -210,10 +212,12 @@ export async function startWeb(config: Config) {
     send(200, result)
   }
   const handler = (req: IncomingMessage, res: ServerResponse) => {
-    void handle(req, res).catch(() => {
-      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({ ok: false, error: '工作区请求失败，请检查服务端目录和连接状态' }))
-    })
+    void inLanguage(req.headers['x-dbsail-language'], () =>
+      handle(req, res).catch(() => {
+        if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ ok: false, error: tr('工作区请求失败，请检查服务端目录和连接状态') }))
+      }),
+    )
   }
   const server = config.tls ? secureServer(config.tls, handler) : createServer(handler)
   await new Promise<void>((resolve, reject) => {

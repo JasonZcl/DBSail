@@ -1,3 +1,6 @@
+import { tr } from '../shared/i18n'
+import { inLanguage } from './locale'
+import { language, type Language } from '../shared/i18n'
 import { fork } from 'node:child_process'
 import { join } from 'node:path'
 import type { Cell, Profile, ResponsePacket } from '../shared/model'
@@ -46,6 +49,7 @@ export class AppError extends Error {
 }
 export type PullRows = (written: number) => Promise<Cell[][]>
 type Task = {
+  language: Language
   method: string
   pull?: PullRows
   report?: (n: number, total: number) => void
@@ -66,35 +70,40 @@ export class Bridge {
     private readonly closed: () => void,
   ) {
     this.channel = spawn()
-    this.channel.onMessage((packet) => {
-      if (packet.code === 'PROGRESS') {
-        const { done, total } = packet.data as { done: number; total: number }
-        this.task?.report?.(done, total)
-        return
-      }
-      if (packet.code === 'PULL') {
-        const active = this.task
-        if (!active?.pull) return
-        const respond = (data: unknown) => {
-          if (this.task === active) this.channel.post(data)
+    this.channel.onMessage((packet) =>
+      inLanguage(this.task?.language, () => {
+        if (packet.code === 'PROGRESS') {
+          const { done, total } = packet.data as { done: number; total: number }
+          this.task?.report?.(done, total)
+          return
         }
-        void active.pull(Number(packet.data)).then(
-          (rows) => respond({ method: 'rows', rows }),
-          (error) =>
-            respond({ method: 'rows', error: error instanceof Error ? error.message : '读取来源表失败' }),
-        )
-        return
-      }
-      const task = this.take()
-      if (!task) return
-      if (task.cancel)
-        task.reject(new AppError(task.cancel + '。已完成的语句可能已生效，请核对结果。', packet.code))
-      else if (packet.ok) task.resolve(packet.data)
-      else task.reject(new AppError(packet.error || '数据库操作失败', packet.code))
-    })
+        if (packet.code === 'PULL') {
+          const active = this.task
+          if (!active?.pull) return
+          const respond = (data: unknown) => {
+            if (this.task === active) this.channel.post(data)
+          }
+          void active.pull(Number(packet.data)).then(
+            (rows) => respond({ method: 'rows', rows }),
+            (error) =>
+              respond({
+                method: 'rows',
+                error: error instanceof Error ? error.message : tr('读取来源表失败'),
+              }),
+          )
+          return
+        }
+        const task = this.take()
+        if (!task) return
+        if (task.cancel)
+          task.reject(new AppError(task.cancel + tr('。已完成的语句可能已生效，请核对结果。'), packet.code))
+        else if (packet.ok) task.resolve(packet.data)
+        else task.reject(new AppError(packet.error || tr('数据库操作失败'), packet.code))
+      }),
+    )
     this.exited = new Promise((resolve) =>
       this.channel.onExit(() => {
-        this.finish('数据库连接已断开，请重新连接')
+        inLanguage(this.task?.language, () => this.finish(tr('数据库连接已断开，请重新连接')))
         resolve()
       }),
     )
@@ -122,12 +131,19 @@ export class Bridge {
     ms = 60000,
     hooks: Pick<Task, 'pull' | 'report'> = {},
   ) {
-    if (this.dead) throw new AppError('请先连接数据库', 'DISCONNECTED')
-    if (this.task) throw new AppError('该连接正在执行操作，请稍候或取消正在运行的查询')
+    if (this.dead) throw new AppError(tr('请先连接数据库'), 'DISCONNECTED')
+    if (this.task) throw new AppError(tr('该连接正在执行操作，请稍候或取消正在运行的查询'))
     return new Promise<T>((resolve, reject) => {
-      this.task = { method, resolve, reject, ...hooks, timer: setTimeout(() => this.cancel('操作超时'), ms) }
+      this.task = {
+        language: language(),
+        method,
+        resolve,
+        reject,
+        ...hooks,
+        timer: setTimeout(() => this.cancel(tr('操作超时')), ms),
+      }
       try {
-        this.channel.post({ method, args, config })
+        this.channel.post({ method, args, config, language: language() })
       } catch (e) {
         this.take()
         reject(e)
@@ -135,15 +151,16 @@ export class Bridge {
     })
   }
   stopBackup() {
-    if (!this.dead && this.task?.report) this.channel.post({ method: 'cancel' })
+    if (!this.dead && this.task?.report)
+      this.channel.post({ method: 'cancel', language: this.task?.language })
   }
-  cancel(reason = '操作已取消') {
+  cancel(reason = tr('操作已取消')) {
     const task = this.task
     if (!task || task.cancel) return
     task.cancel = reason
     clearTimeout(task.timer)
     const forced = () => {
-      this.finish(reason + '，连接已断开。请重新连接，核对已完成的语句和事务。')
+      this.finish(reason + tr('，连接已断开。请重新连接，核对已完成的语句和事务。'))
       this.channel.kill()
     }
     // SQLite may be blocked inside a native sqlite3_step(). The dedicated
@@ -151,13 +168,13 @@ export class Bridge {
     // A canceled BEGIN or COMMIT has no reliable transaction state. Do
     // not allow a different operation to reuse that connection.
     if (this.engine === 'sqlite' || task.method === 'transaction') return forced()
-    this.channel.post({ method: 'cancel' })
+    this.channel.post({ method: 'cancel', language: this.task?.language })
     task.timer = setTimeout(forced, 3500)
   }
   close() {
     if (this.dead) return
     const running = this.busy
-    this.finish('连接已关闭')
+    this.finish(tr('连接已关闭'))
     if (running) this.channel.kill()
     else {
       this.timer = setTimeout(() => this.channel.kill(), 1500)

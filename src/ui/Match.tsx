@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { useMemo, useState } from 'react'
 import {
   ArrowRightLeft,
@@ -21,7 +22,17 @@ import { PickTable } from './DataTools'
 import { BulkProgress } from './BulkProgress'
 import './match.css'
 
-const labels = { insert: '来源独有', update: '字段不同', onlyTarget: '目标独有' } as const
+const labels = {
+  get insert() {
+    return tr('来源独有')
+  },
+  get update() {
+    return tr('字段不同')
+  },
+  get onlyTarget() {
+    return tr('目标独有')
+  },
+} as const
 type Filter = keyof typeof labels | 'all'
 const size = 50
 function display(value: Cell | undefined) {
@@ -30,7 +41,7 @@ function display(value: Cell | undefined) {
   ) : value === null ? (
     <i>NULL</i>
   ) : value === '' ? (
-    <i>空字符串</i>
+    <i>{tr('空字符串')}</i>
   ) : (
     String(value)
   )
@@ -59,7 +70,7 @@ export default function Match({ profile, initial }: { profile: string; initial?:
   const profileTo = profileBy(target)
   const issue = useMemo(() => {
     if (!left || !right) return ''
-    if (left === right) return '请选择两张不同的表。'
+    if (left === right) return tr('请选择两张不同的表。')
     try {
       matchPlan(left, right)
       return ''
@@ -109,7 +120,7 @@ export default function Match({ profile, initial }: { profile: string; initial?:
     for (const entry of items)
       if (add) next.add(entry)
       else next.delete(entry)
-    if (next.size > 1000) return fail('一次最多应用 1,000 项，请先减少选择。')
+    if (next.size > 1000) return fail(tr('一次最多应用 1,000 项，请先减少选择。'))
     fail('')
     tick(next)
   }
@@ -117,7 +128,7 @@ export default function Match({ profile, initial }: { profile: string; initial?:
     reset()
     setBusy('compare')
     try {
-      const summary = await job(source, '表数据比对', () =>
+      const summary = await job(source, tr('表数据比对'), () =>
         call('compareRows', { source, target, table, destination }),
       )
       setResult(summary)
@@ -136,35 +147,35 @@ export default function Match({ profile, initial }: { profile: string; initial?:
       for (const ch of changes) {
         const sql = changeSql(profileTo.engine, right, ch, true).sql + ';'
         length += sql.length + 1
-        if (length > MAX_SQL) throw new Error('SQL 预览过长，请减少选择。')
+        if (length > MAX_SQL) throw new Error(tr('SQL 预览过长，请减少选择。'))
         codes.push(sql)
       }
       const insert = changes.filter((c) => c.action === 'insert').length
       if (
         !(await ask({
-          title: '将选中差异写入目标表？',
+          title: tr('将选中差异写入目标表？'),
           description:
             profileTo.name +
             ' / ' +
             destination +
-            ' · 新增 ' +
+            tr(' · 新增 ') +
             insert +
-            ' 行，更新 ' +
+            tr(' 行，更新 ') +
             (changes.length - insert) +
-            ' 行。使用本次比对读取的源值，保留目标独有行。' +
-            (tx ? '写入后仍需提交事务。' : ''),
-          accept: tx ? '写入事务' : '确认写入',
+            tr(' 行。使用本次比对读取的源值，保留目标独有行。') +
+            (tx ? tr('写入后仍需提交事务。') : ''),
+          accept: tx ? tr('写入事务') : tr('确认写入'),
           danger: profileTo.env === 'prod',
           code: codes.join('\n'),
         }))
       )
         return
       setBusy('apply')
-      const written = await job(target, '写入选中差异', () =>
+      const written = await job(target, tr('写入选中差异'), () =>
         call('apply', { id: target, table: destination, changes }),
       )
       invalidatePages(target, destination)
-      toast('已写入 ' + written + ' 行' + (tx ? '，请提交事务' : ''))
+      toast(tr('已写入 ') + written + tr(' 行') + (tx ? tr('，请提交事务') : ''))
       await compare()
     } catch (e) {
       fail(message(e))
@@ -179,7 +190,7 @@ export default function Match({ profile, initial }: { profile: string; initial?:
   const patchRows = current?.action === 'update' ? Object.keys(current.values) : (result?.fields ?? [])
   return (
     <Modal
-      title="表数据比对"
+      title={tr('表数据比对')}
       icon={GitCompareArrows}
       width={960}
       onClose={() => {
@@ -188,15 +199,17 @@ export default function Match({ profile, initial }: { profile: string; initial?:
       footer={
         <>
           <span className="grow muted">
-            {result ? '已选 ' + checked.size + ' 项 · 保留目标独有行' : '以同名主键匹配 · 支持联合主键'}
+            {result
+              ? tr('已选 ') + checked.size + tr(' 项 · 保留目标独有行')
+              : tr('以同名主键匹配 · 支持联合主键')}
           </span>
           {checked.size > 0 && (
             <Button tone="ghost" disabled={!!busy} onClick={() => tick(new Set())}>
-              清空选择
+              {tr('清空选择')}
             </Button>
           )}
           <Button disabled={!!busy} onClick={dismiss}>
-            关闭
+            {tr('关闭')}
           </Button>
           {result && (
             <Button
@@ -206,7 +219,7 @@ export default function Match({ profile, initial }: { profile: string; initial?:
               disabled={!checked.size || locked || waiting || conflict}
               onClick={apply}
             >
-              预览写入
+              {tr('预览写入')}
             </Button>
           )}
         </>
@@ -217,7 +230,7 @@ export default function Match({ profile, initial }: { profile: string; initial?:
           <PickTable
             profile={source}
             table={table}
-            title="来源"
+            title={tr('来源')}
             choose={(id) => {
               reset()
               from(id)
@@ -232,7 +245,7 @@ export default function Match({ profile, initial }: { profile: string; initial?:
           />
           <IconButton
             icon={ArrowRightLeft}
-            title="交换比对方向"
+            title={tr('交换比对方向')}
             onClick={() => {
               reset()
               from(target)
@@ -244,7 +257,7 @@ export default function Match({ profile, initial }: { profile: string; initial?:
           <PickTable
             profile={target}
             table={destination}
-            title="目标"
+            title={tr('目标')}
             choose={(id) => {
               reset()
               to(id)
@@ -262,33 +275,44 @@ export default function Match({ profile, initial }: { profile: string; initial?:
             disabled={waiting || !left || !right || !!issue || conflict}
             onClick={compare}
           >
-            {result ? '重新比对' : '开始比对'}
+            {result ? tr('重新比对') : tr('开始比对')}
           </Button>
         </fieldset>
         {(issue || error || conflict) && (
           <p className="inline-error">
-            {conflict ? '所选表有未提交的编辑，请先处理后再比对。' : issue || error}
+            {conflict ? tr('所选表有未提交的编辑，请先处理后再比对。') : issue || error}
           </p>
         )}
         {!result ? (
           <Empty
             icon={Table2}
-            title="选择来源表和目标表"
-            description="逐行核对同名字段，忽略二进制和计算列。每张表最多 100 万行、估算容量 512 MiB。"
+            title={tr('选择来源表和目标表')}
+            description={tr('逐行核对同名字段，忽略二进制和计算列。每张表最多 100 万行、估算容量 512 MiB。')}
           />
         ) : (
           <>
             <div className="match-summary">
-              <span>来源 {result.count.source.toLocaleString()} 行</span>
-              <span>目标 {result.count.target.toLocaleString()} 行</span>
+              <span>
+                {tr('来源 ')}
+                {result.count.source.toLocaleString()} {tr('行')}
+              </span>
+              <span>
+                {tr('目标 ')}
+                {result.count.target.toLocaleString()} {tr('行')}
+              </span>
               <span className="match-same">
                 <CheckCircle2 size={14} />
-                一致 {result.count.same.toLocaleString()} 行
+                {tr('一致 ')}
+                {result.count.same.toLocaleString()} {tr('行')}
               </span>
               <span className="grow" />
-              <span title={result.fields.join('、')}>比对 {result.fields.length} 列</span>
+              <span title={result.fields.join('、')}>
+                {tr('比对 ')}
+                {result.fields.length} {tr('列')}
+              </span>
               <span className="truncate" title={result.keys.join('、')}>
-                主键 {result.keys.join('、')}
+                {tr('主键 ')}
+                {result.keys.join('、')}
               </span>
             </div>
             <div className="row diff-tools">
@@ -302,7 +326,7 @@ export default function Match({ profile, initial }: { profile: string; initial?:
                   }}
                 >
                   {key === 'all'
-                    ? '全部差异 ' + (result.count.insert + result.count.update + result.count.onlyTarget)
+                    ? tr('全部差异 ') + (result.count.insert + result.count.update + result.count.onlyTarget)
                     : labels[key] + ' ' + result.count[key]}
                 </button>
               ))}
@@ -310,7 +334,7 @@ export default function Match({ profile, initial }: { profile: string; initial?:
               <div className="input-icon">
                 <Search size={14} />
                 <input
-                  placeholder="搜索主键值或字段…"
+                  placeholder={tr('搜索主键值或字段…')}
                   value={q}
                   onChange={(e) => {
                     search(e.target.value)
@@ -325,14 +349,14 @@ export default function Match({ profile, initial }: { profile: string; initial?:
                   <div className="match-line match-head">
                     <input
                       type="checkbox"
-                      aria-label="选择本页可写差异"
+                      aria-label={tr('选择本页可写差异')}
                       checked={all}
                       disabled={!selectable.length || !!busy}
                       onChange={() => check(selectable, !all)}
                     />
-                    <span>类型</span>
-                    <span>主键</span>
-                    <span>涉及字段</span>
+                    <span>{tr('类型')}</span>
+                    <span>{tr('主键')}</span>
+                    <span>{tr('涉及字段')}</span>
                   </div>
                   {rows.map((d, i) => (
                     <div
@@ -344,7 +368,7 @@ export default function Match({ profile, initial }: { profile: string; initial?:
                         type="checkbox"
                         checked={checked.has(d)}
                         disabled={!canSelect(d) || !!busy}
-                        aria-label={'选择 ' + rowKey(d)}
+                        aria-label={tr('选择 ') + rowKey(d)}
                         onChange={(e) => check([d], e.target.checked)}
                       />
                       <span className={d.action}>{labels[d.action]}</span>
@@ -355,17 +379,17 @@ export default function Match({ profile, initial }: { profile: string; initial?:
                         {d.action === 'update'
                           ? Object.keys(d.values).join('、')
                           : d.action === 'onlyTarget'
-                            ? '仅查看'
-                            : '新增整行'}
+                            ? tr('仅查看')
+                            : tr('新增整行')}
                       </span>
                     </div>
                   ))}
                 </div>
                 <div className="match-details">
                   <div className="match-fields match-head">
-                    <span>字段</span>
-                    <span>来源值</span>
-                    <span>目标值</span>
+                    <span>{tr('字段')}</span>
+                    <span>{tr('来源值')}</span>
+                    <span>{tr('目标值')}</span>
                   </div>
                   {patchRows.map((name) => (
                     <div key={name} className="match-fields">
@@ -381,19 +405,21 @@ export default function Match({ profile, initial }: { profile: string; initial?:
             ) : (
               <Empty
                 icon={result.changes.length ? Search : CheckCircle2}
-                title={result.changes.length || result.limited ? '没有匹配的差异' : '比对字段的数据一致'}
+                title={
+                  result.changes.length || result.limited ? tr('没有匹配的差异') : tr('比对字段的数据一致')
+                }
               />
             )}
             <div className="row match-paging">
               <span className="grow muted">
                 {locked
-                  ? '目标为只读或不支持事务。'
-                  : result.insertIssue || '仅写入手动选中的记录，写入后重新比对。'}
+                  ? tr('目标为只读或不支持事务。')
+                  : result.insertIssue || tr('仅写入手动选中的记录，写入后重新比对。')}
               </span>
               <IconButton
                 small
                 icon={ChevronLeft}
-                title="上一页差异"
+                title={tr('上一页差异')}
                 onClick={() => setPage(page - 1)}
                 disabled={!page}
               />
@@ -403,18 +429,18 @@ export default function Match({ profile, initial }: { profile: string; initial?:
               <IconButton
                 small
                 icon={ChevronRight}
-                title="下一页差异"
+                title={tr('下一页差异')}
                 onClick={() => setPage(page + 1)}
                 disabled={page + 1 >= pages}
               />
             </div>
             {result.limited && (
               <p className="muted">
-                总数基于全部记录，每类展示最多 2,000 条且不超过 4 MB。写入后会刷新列表。
+                {tr('总数基于全部记录，每类展示最多 2,000 条且不超过 4 MB。写入后会刷新列表。')}
               </p>
             )}
             {profileTo && isPg(profileTo.engine) && right?.columns.some((c) => c.auto && c.pk) && (
-              <p className="muted">新增时保留来源主键，请另行核对目标库的序列位置。</p>
+              <p className="muted">{tr('新增时保留来源主键，请另行核对目标库的序列位置。')}</p>
             )}
           </>
         )}

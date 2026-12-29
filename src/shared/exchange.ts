@@ -1,14 +1,15 @@
+import { tr } from './i18n'
 import Papa from 'papaparse'
 import { exactNumericToken } from './decimal'
 import { strToU8, zipSync } from 'fflate'
 import { MAX_BATCH, type Cell, type Engine } from './model'
 import { insertScript } from './sql'
 
-export type Format = 'csv' | 'json' | 'sql' | 'xlsx'
+export type Format = 'csv' | 'tsv' | 'json' | 'jsonl' | 'sql' | 'xlsx'
 export type Loaded = { columns: string[]; rows: Cell[][] }
 export function parseFile(text: string, format: 'csv' | 'json', emptyNull = false): Loaded {
   const input = text.replace(/^\uFEFF/, '')
-  if (input.length > 16 * 1024 * 1024) throw new Error('文件超过 16 MB，请先拆分')
+  if (input.length > 16 * 1024 * 1024) throw new Error(tr('文件超过 16 MB，请先拆分'))
   let columns: string[], rows: Cell[][]
   if (format === 'json') {
     // Keep exact scalars as text at column boundaries while preserving their
@@ -19,12 +20,12 @@ export function parseFile(text: string, format: 'csv' | 'json', emptyNull = fals
       if (typeof v !== 'number') return v
       if (ctx?.source === undefined) {
         if (!Number.isSafeInteger(v))
-          throw new Error('当前浏览器不支持高精度 JSON 数字，请使用新版浏览器或用字符串表示。')
+          throw new Error(tr('当前浏览器不支持高精度 JSON 数字，请使用新版浏览器或用字符串表示。'))
         return v
       }
       const exact = exactNumericToken(ctx.source, v)
       if (typeof exact === 'number') return exact
-      if (!raw) throw new Error('当前浏览器不支持高精度 JSON 数字，请使用新版浏览器或用字符串表示。')
+      if (!raw) throw new Error(tr('当前浏览器不支持高精度 JSON 数字，请使用新版浏览器或用字符串表示。'))
       const token = raw(exact)
       tokens.set(token, exact)
       return token
@@ -36,11 +37,11 @@ export function parseFile(text: string, format: 'csv' | 'json', emptyNull = fals
         (item) => item === null || Array.isArray(item) || typeof item !== 'object' || tokens.has(item),
       )
     )
-      throw new Error('JSON 必须是非空的对象数组')
-    if (data.length > MAX_BATCH) throw new Error('一次最多导入 ' + MAX_BATCH + ' 行')
+      throw new Error(tr('JSON 必须是非空的对象数组'))
+    if (data.length > MAX_BATCH) throw new Error(tr('一次最多导入 ') + MAX_BATCH + tr(' 行'))
     columns = [...new Set(data.flatMap((r) => Object.keys(r)))]
     if (!columns.length || columns.length > 1000 || columns.length * data.length > 1_500_000)
-      throw new Error('文件列数或单元格数超过限制')
+      throw new Error(tr('文件列数或单元格数超过限制'))
     rows = data.map((row) =>
       columns.map((c) => {
         if (!Object.hasOwn(row, c)) return null
@@ -51,23 +52,25 @@ export function parseFile(text: string, format: 'csv' | 'json', emptyNull = fals
   } else {
     const parsed = Papa.parse<string[]>(input, { skipEmptyLines: true, preview: MAX_BATCH + 2 })
     const errors = parsed.errors.filter((e) => e.code !== 'UndetectableDelimiter')
-    if (errors.length) throw new Error('CSV 解析错误：' + errors[0].message)
+    if (errors.length) throw new Error(tr('CSV 解析错误：') + errors[0].message)
     const [header, ...content] = parsed.data
-    if (!header?.length) throw new Error('缺少 CSV 表头')
+    if (!header?.length) throw new Error(tr('缺少 CSV 表头'))
     if (header.length > 1000 || header.length * content.length > 1_500_000)
-      throw new Error('文件列数或单元格数超过限制')
+      throw new Error(tr('文件列数或单元格数超过限制'))
     columns = header.map((h) => h.trim())
     rows = content.map((r) => r.map((v) => (v === '' && emptyNull ? null : v)))
     const bad = rows.findIndex((r) => r.length !== columns.length)
-    if (bad >= 0) throw new Error('CSV 第 ' + (bad + 2) + ' 行列数与表头不同')
+    if (bad >= 0) throw new Error(tr('CSV 第 ') + (bad + 2) + tr(' 行列数与表头不同'))
   }
   if (!columns.length || columns.some((c) => !c.trim()) || new Set(columns).size !== columns.length)
-    throw new Error('列名不能为空或重复')
-  if (rows.length < 1 || rows.length > MAX_BATCH) throw new Error('一次可导入 1 至 ' + MAX_BATCH + ' 行')
+    throw new Error(tr('列名不能为空或重复'))
+  if (rows.length < 1 || rows.length > MAX_BATCH)
+    throw new Error(tr('一次可导入 1 至 ') + MAX_BATCH + tr(' 行'))
   return { columns, rows }
 }
 function xml(s: string) {
-  if (/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(s)) throw new Error('包含不适用于 Excel 的控制字符，请改用 JSON')
+  if (/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(s))
+    throw new Error(tr('包含不适用于 Excel 的控制字符，请改用 JSON'))
   return s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 }
 const colName = (n: number) => {
@@ -79,7 +82,7 @@ const colName = (n: number) => {
 // free of macros, external references and automatic conversion of long IDs.
 export function workbook(columns: string[], rows: Cell[][]) {
   if (columns.length > 16384 || rows.length * columns.length > 1_500_000)
-    throw new Error('数据太大，请按列或按行分批导出')
+    throw new Error(tr('数据太大，请按列或按行分批导出'))
   const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
   const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
   const pkg = 'http://schemas.openxmlformats.org/package/2006/relationships'
@@ -117,7 +120,7 @@ export function workbook(columns: string[], rows: Cell[][]) {
           if (v === null) return ''
           if (typeof v === 'number') return `<c ${attr}><v>${v}</v></c>`
           if (typeof v === 'boolean') return `<c ${attr} t="b"><v>${+v}</v></c>`
-          if (v.length > 32767) throw new Error('单个 Excel 单元格超过 32,767 个字符，请改用 JSON')
+          if (v.length > 32767) throw new Error(tr('单个 Excel 单元格超过 32,767 个字符，请改用 JSON'))
           return `<c ${attr} t="inlineStr"${!i ? ' s="1"' : ''}><is><t xml:space="preserve">${xml(v)}</t></is></c>`
         })
         .join('')
@@ -144,8 +147,12 @@ export function workbook(columns: string[], rows: Cell[][]) {
   return zipSync(files, { level: 4 })
 }
 // Match the beginning only, so a newline later in a cell never prevents escaping.
-export function csvOptions(safe: boolean) {
-  return { escapeFormulae: safe ? /^[\p{Zs}\uFEFF]*[=+\-@\t\r\n＝＋－＠]/u : false, newline: '\r\n' }
+export function csvOptions(safe: boolean, format: 'csv' | 'tsv' = 'csv') {
+  return {
+    delimiter: format === 'tsv' ? '\t' : ',',
+    escapeFormulae: safe ? /^[\p{Zs}\uFEFF]*[=+\-@\t\r\n＝＋－＠]/u : false,
+    newline: '\r\n',
+  }
 }
 export function serialize(
   format: Format,
@@ -157,8 +164,15 @@ export function serialize(
   schema?: string,
 ) {
   switch (format) {
+    case 'tsv':
     case 'csv':
-      return '\uFEFF' + Papa.unparse({ fields: columns, data: rows }, csvOptions(safe))
+      return '\uFEFF' + Papa.unparse({ fields: columns, data: rows }, csvOptions(safe, format))
+    case 'jsonl':
+      return (
+        rows
+          .map((row) => JSON.stringify(Object.fromEntries(columns.map((key, i) => [key, row[i]]))))
+          .join('\n') + '\n'
+      )
     case 'json':
       return JSON.stringify(
         rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, r[i]]))),

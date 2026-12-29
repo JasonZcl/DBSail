@@ -1,3 +1,4 @@
+import { tr, shortcut } from '../shared/i18n'
 import {
   AlignLeft,
   ArrowRightLeft,
@@ -11,6 +12,7 @@ import {
   FileCode2,
   FilePlus2,
   FolderOpen,
+  FolderCog,
   Globe,
   GitCompareArrows,
   ListChecks,
@@ -55,7 +57,7 @@ import {
 import { formatSql, jumpToTable } from './SqlEditor'
 import { editor } from './editorBridge'
 import { backupTitle, hasNativeDump } from '../shared/backup'
-import { isFileEngine, isNonSql } from '../shared/model'
+import { isFileEngine, isNonSql, inspectorNames, canSwitchDatabase, isSearch } from '../shared/model'
 import { native } from './api'
 import { changePane } from './Navigator'
 
@@ -81,135 +83,192 @@ export function menus(): Record<string, MenuEntry[]> {
   const tabTable = t?.kind === 'table' ? t.table : undefined
   const dark = document.documentElement.dataset.theme === 'dark'
   return {
-    文件: [
-      { text: '新建连接…', key: 'Ctrl N', icon: Database, run: newConn },
+    [tr('文件')]: [
+      { text: tr('新建连接…'), key: shortcut('Ctrl N'), icon: Database, run: newConn },
       {
-        text: redis ? '打开键浏览器' : mongo ? '打开文档浏览器' : '新建查询',
-        key: 'Ctrl T',
+        text: p && isNonSql(p.engine) ? tr('打开') + inspectorNames[p.engine] : tr('新建查询'),
+        key: shortcut('Ctrl T'),
         icon: FilePlus2,
         run: () => openSql(),
       },
-      { text: '打开 SQL 文件…', key: 'Ctrl O', icon: FolderOpen, run: importScript },
+      { text: tr('打开 SQL 文件…'), key: shortcut('Ctrl O'), icon: FolderOpen, run: importScript },
       null,
-      { text: '保存脚本…', key: 'Ctrl S', icon: Save, disabled: !sql, run: () => sql && saveScript(sql) },
-      { text: '另存为…', key: 'Ctrl Shift S', disabled: !sql, run: () => sql && saveScript(sql, true) },
-      { text: '下载 SQL 文件', icon: Download, disabled: !sql, run: () => sql && downloadScript(sql) },
-      null,
-      { text: t?.pinned ? '取消固定' : '固定标签', disabled: !t, run: () => t && pinTab(t.id) },
-      { text: '关闭标签', key: 'Ctrl W', icon: X, disabled: !t, run: () => t && closeTab(t.id) },
-      { text: '恢复关闭的标签', key: 'Ctrl Shift T', disabled: !s.recent.length, run: reopenTab },
-      native
-        ? { text: '浏览器工作区', icon: Globe, run: () => native?.action('open-web') }
-        : { text: '退出登录', run: requestClose },
-    ],
-    编辑: [
       {
-        text: '撤销',
-        key: 'Ctrl Z',
+        text: tr('保存脚本…'),
+        key: shortcut('Ctrl S'),
+        icon: Save,
+        disabled: !sql,
+        run: () => sql && saveScript(sql),
+      },
+      {
+        text: tr('另存为…'),
+        key: shortcut('Ctrl Shift S'),
+        disabled: !sql,
+        run: () => sql && saveScript(sql, true),
+      },
+      { text: tr('下载 SQL 文件'), icon: Download, disabled: !sql, run: () => sql && downloadScript(sql) },
+      null,
+      { text: t?.pinned ? tr('取消固定') : tr('固定标签'), disabled: !t, run: () => t && pinTab(t.id) },
+      {
+        text: tr('关闭标签'),
+        key: shortcut('Ctrl W'),
+        icon: X,
+        disabled: !t,
+        run: () => t && closeTab(t.id),
+      },
+      {
+        text: tr('恢复关闭的标签'),
+        key: shortcut('Ctrl Shift T'),
+        disabled: !s.recent.length,
+        run: reopenTab,
+      },
+      native
+        ? { text: tr('浏览器工作区'), icon: Globe, run: () => native?.action('open-web') }
+        : { text: tr('退出登录'), run: requestClose },
+    ],
+    [tr('编辑')]: [
+      {
+        text: tr('撤销'),
+        key: shortcut('Ctrl Z'),
         icon: Undo2,
         disabled: grid ? !grid.undo?.length : !view,
         run: () => (grid ? undoGrid(grid, 'undo') : view && undo(view)),
       },
       {
-        text: '重做',
-        key: 'Ctrl Y',
+        text: tr('重做'),
+        key: shortcut('Ctrl Y'),
         icon: Redo2,
         disabled: grid ? !grid.redo?.length : !view,
         run: () => (grid ? undoGrid(grid, 'redo') : view && redo(view)),
       },
-      { text: '全选', key: 'Ctrl A', disabled: !view, run: () => view && selectAll(view) },
+      { text: tr('全选'), key: shortcut('Ctrl A'), disabled: !view, run: () => view && selectAll(view) },
       null,
       {
-        text: '查找和替换',
-        key: 'Ctrl F',
+        text: tr('查找和替换'),
+        key: shortcut('Ctrl F'),
         icon: Search,
         disabled: !view,
         run: () => view && openSearchPanel(view),
       },
       {
-        text: '切换注释',
-        key: 'Ctrl /',
+        text: tr('切换注释'),
+        key: shortcut('Ctrl /'),
         icon: Code,
         disabled: !view,
         run: () => view && toggleComment(view),
       },
-      { text: '格式化 SQL', key: 'Ctrl Alt L', icon: AlignLeft, disabled: !view, run: formatSql },
-      { text: '跳转到表结构', key: 'F12', icon: Table2, disabled: !view, run: jumpToTable },
-    ],
-    查询: [
       {
-        text: '可视化查询…',
+        text: tr('格式化 SQL'),
+        key: shortcut('Ctrl Alt L'),
+        icon: AlignLeft,
+        disabled: !view,
+        run: formatSql,
+      },
+      { text: tr('跳转到表结构'), key: 'F12', icon: Table2, disabled: !view, run: jumpToTable },
+    ],
+    [tr('查询')]: [
+      {
+        text: tr('可视化查询…'),
         icon: ListChecks,
         disabled: !s.catalogs[id]?.tables.length,
         run: () => openModal({ kind: 'builder', profile: id, table: tabTable }),
       },
-      { text: '运行当前或选中语句', key: 'Ctrl Enter', icon: Play, disabled: !sql, run: () => runQuery() },
       {
-        text: '运行全部 SQL',
-        key: 'Ctrl Shift Enter',
+        text: tr('运行当前或选中语句'),
+        key: shortcut('Ctrl Enter'),
+        icon: Play,
+        disabled: !sql,
+        run: () => runQuery(),
+      },
+      {
+        text: tr('运行全部 SQL'),
+        key: shortcut('Ctrl Shift Enter'),
         icon: FileCode2,
         disabled: !sql,
         run: () => runQuery('all'),
       },
       {
-        text: '解释执行计划',
-        key: 'Ctrl Alt E',
+        text: tr('解释执行计划'),
+        key: shortcut('Ctrl Alt E'),
         icon: ListTree,
         disabled: !sql,
         run: () => runQuery('explain'),
       },
       {
-        text: '停止执行',
+        text: tr('停止执行'),
         icon: Square,
         disabled: !t || !s.jobs[t.profile],
         run: () => t && cancel(t.profile),
       },
       null,
-      { text: '查询历史', icon: History, run: () => changePane('history') },
-      { text: '脚本库', icon: BookOpen, run: () => changePane('library') },
+      { text: tr('查询历史'), icon: History, run: () => changePane('history') },
+      { text: tr('脚本库'), icon: BookOpen, run: () => changePane('library') },
     ],
-    数据库: [
-      { text: '新建连接…', icon: Database, run: newConn },
+    [tr('数据库')]: [
+      { text: tr('新建连接…'), icon: Database, run: newConn },
+      { text: tr('管理连接…'), icon: FolderCog, run: () => openModal({ kind: 'manageConnections' }) },
       {
-        text: p?.engine === 'oracle' ? '打开其他架构…' : '打开其他数据库…',
+        text: p?.engine === 'oracle' ? tr('打开其他架构…') : tr('打开其他数据库…'),
         icon: Database,
-        disabled: !p || isFileEngine(p.engine) || !s.catalogs[id] || !!s.jobs[id],
+        disabled: !p || !canSwitchDatabase(p.engine) || !s.catalogs[id] || !!s.jobs[id],
         run: () => openModal({ kind: 'sibling', profile: id }),
       },
       {
-        text: redis ? '刷新键列表' : mongo ? '刷新集合列表' : '刷新数据库结构',
+        text: redis
+          ? tr('刷新键列表')
+          : mongo
+            ? tr('刷新集合列表')
+            : isSearch(p?.engine)
+              ? tr('刷新索引列表')
+              : p?.engine === 'prometheus'
+                ? tr('刷新指标列表')
+                : p?.engine === 'neo4j'
+                  ? tr('刷新图结构')
+                  : tr('刷新数据库结构'),
         key: 'F5',
         icon: RefreshCw,
         run: () => refresh(),
       },
       {
-        text: '新建表…',
+        text: tr('新建表…'),
         icon: Table2,
         disabled: !canEdit,
         run: () => openModal({ kind: 'designer', profile: id }),
       },
-      { text: '数据库关系图', icon: Network, disabled: nonSql, run: () => openER(id) },
+      { text: tr('数据库关系图'), icon: Network, disabled: nonSql, run: () => openER(id) },
+      {
+        text: tr('跨表查找数据…'),
+        icon: Search,
+        disabled: nonSql || !s.catalogs[id] || !!s.jobs[id] || !!s.tx[id],
+        run: () => openModal({ kind: 'catalogTools', profile: id, tool: 'search' }),
+      },
+      {
+        text: tr('导出数据字典…'),
+        icon: BookOpen,
+        disabled: nonSql || !s.catalogs[id],
+        run: () => openModal({ kind: 'catalogTools', profile: id, tool: 'dictionary' }),
+      },
       null,
       {
-        text: '从文件导入数据…',
+        text: tr('从文件导入数据…'),
         icon: Upload,
         disabled: !canEdit,
         run: () => openModal({ kind: 'import', profile: id, table: tabTable }),
       },
       {
-        text: '数据库结构比对…',
+        text: tr('数据库结构比对…'),
         disabled: nonSql,
         icon: GitCompareArrows,
         run: () => openModal({ kind: 'compare', profile: id }),
       },
       {
-        text: '表数据比对…',
+        text: tr('表数据比对…'),
         disabled: nonSql,
         icon: Table2,
         run: () => openModal({ kind: 'match', profile: id, table: tabTable }),
       },
       {
-        text: '跨库数据传输…',
+        text: tr('跨库数据传输…'),
         disabled: nonSql,
         icon: ArrowRightLeft,
         run: () =>
@@ -221,7 +280,7 @@ export function menus(): Record<string, MenuEntry[]> {
           }),
       },
       {
-        text: p ? backupTitle(p.engine) + '…' : '备份数据库…',
+        text: p ? backupTitle(p.engine) + '…' : tr('备份数据库…'),
         icon: HardDriveDownload,
         disabled:
           !p ||
@@ -230,19 +289,24 @@ export function menus(): Record<string, MenuEntry[]> {
         run: () => openModal({ kind: 'backup', profile: id }),
       },
     ],
-    视图: [
-      { text: '全局搜索', key: 'Ctrl K', icon: Command, run: palette },
-      { text: '切换侧边栏', key: 'Ctrl B', icon: PanelLeft, run: toggleSide },
-      { text: '编辑器自动换行', checked: s.prefs.wrap, run: () => prefs({ wrap: !s.prefs.wrap }) },
-      { text: dark ? '切换浅色主题' : '切换深色主题', icon: dark ? Sun : Moon, run: toggleTheme },
+    [tr('视图')]: [
+      { text: tr('全局搜索'), key: shortcut('Ctrl K'), icon: Command, run: palette },
+      { text: tr('切换侧边栏'), key: shortcut('Ctrl B'), icon: PanelLeft, run: toggleSide },
+      { text: tr('编辑器自动换行'), checked: s.prefs.wrap, run: () => prefs({ wrap: !s.prefs.wrap }) },
+      { text: dark ? tr('切换浅色主题') : tr('切换深色主题'), icon: dark ? Sun : Moon, run: toggleTheme },
       null,
-      { text: '偏好设置', key: 'Ctrl ,', icon: Settings2, run: () => openModal({ kind: 'settings' }) },
+      {
+        text: tr('偏好设置'),
+        key: shortcut('Ctrl ,'),
+        icon: Settings2,
+        run: () => openModal({ kind: 'settings' }),
+      },
     ],
-    帮助: [
-      { text: '使用帮助', key: 'F1', icon: CircleHelp, run: () => openModal({ kind: 'help' }) },
-      { text: '快捷键', icon: Keyboard, run: () => openModal({ kind: 'shortcuts' }) },
+    [tr('帮助')]: [
+      { text: tr('使用帮助'), key: 'F1', icon: CircleHelp, run: () => openModal({ kind: 'help' }) },
+      { text: tr('快捷键'), icon: Keyboard, run: () => openModal({ kind: 'shortcuts' }) },
       null,
-      { text: '关于 DBSail', run: () => openModal({ kind: 'about' }) },
+      { text: tr('关于 DBSail'), run: () => openModal({ kind: 'about' }) },
     ],
   }
 }
@@ -270,7 +334,13 @@ export function handleKeys(e: KeyboardEvent) {
   else if (m && k === 'w' && t) fn = () => closeTab(t.id)
   else if (k === 'f1') fn = () => openModal({ kind: 'help' })
   else if (k === 'f5') fn = () => (t?.kind === 'table' ? loadTable(t) : refresh())
-  else if (m && ['pause', 'cancel'].includes(k) && t) fn = () => cancel(t.profile)
+  else if (
+    m &&
+    (['pause', 'cancel'].includes(k) || (e.metaKey && e.code === 'Period')) &&
+    t &&
+    get().jobs[t.profile]
+  )
+    fn = () => cancel(t.profile)
   else if (
     t?.kind === 'table' &&
     t.section === 'rows' &&
@@ -282,8 +352,9 @@ export function handleKeys(e: KeyboardEvent) {
   } else if (t?.kind === 'sql') {
     if (m && k === 's') fn = () => saveScript(t, e.shiftKey)
     else if (m && k === 'enter') fn = () => runQuery(e.shiftKey ? 'all' : 'current')
-    else if (m && e.altKey && k === 'e') fn = () => runQuery('explain')
-    else if ((m && e.altKey && k === 'l') || (e.shiftKey && e.altKey && k === 'f')) fn = formatSql
+    else if (m && e.altKey && (k === 'e' || e.code === 'KeyE')) fn = () => runQuery('explain')
+    else if ((m && e.altKey && (k === 'l' || e.code === 'KeyL')) || (e.shiftKey && e.altKey && k === 'f'))
+      fn = formatSql
     else if (k === 'f12') fn = jumpToTable
     else if (m && k === 'f' && editor.current) fn = () => openSearchPanel(editor.current!)
   }

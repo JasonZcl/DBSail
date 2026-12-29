@@ -659,3 +659,24 @@ input[type='radio'] {
     scroll-behavior: auto !important;
   }
 }
+
+.engine {
+  color: var(--engine-color);
+}
+:root[data-theme='dark'] .engine {
+  color: color-mix(in srgb, var(--engine-color) 68%, white);
+}
+:root[data-theme='dark'] ::selection {
+  background: var(--selection);
+  color: var(--strong);
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}

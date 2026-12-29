@@ -1,3 +1,4 @@
+import { tr } from '../../shared/i18n'
 import type { Connection, Request } from 'tedious'
 import type { Socket } from 'node:net'
 import { PassThrough } from 'node:stream'
@@ -77,7 +78,7 @@ export class SqlServerDriver extends Driver {
       'SQL Server ' +
       String(await this.scalar("SELECT CONVERT(nvarchar(64),SERVERPROPERTY('ProductVersion'))"))
     if ((!testOnly || p.schema) && (await this.scalar('SELECT SCHEMA_ID(@dbsail_1)', [this.schema])) === null)
-      throw new Error('找不到架构 ' + this.schema)
+      throw new Error(tr('找不到架构 ') + this.schema)
   }
   async close() {
     this.broken = true
@@ -102,8 +103,8 @@ export class SqlServerDriver extends Driver {
   // Bound values are sent as RPC parameters. Raw SQL batches are needed for
   // session settings, temp tables and SHOWPLAN, which have batch-level scope.
   private async *read(sql: string, params: Cell[], grid: Grid) {
-    if (this.broken) throw new Error('连接已断开，请重新连接')
-    if (params.length > 2100) throw new Error('SQL Server 单次最多绑定 2,100 个参数，请减少字段或条件。')
+    if (this.broken) throw new Error(tr('连接已断开，请重新连接'))
+    if (params.length > 2100) throw new Error(tr('SQL Server 单次最多绑定 2,100 个参数，请减少字段或条件。'))
     const output = new PassThrough({ objectMode: true, highWaterMark: 16 })
     let resolve!: () => void
     const promise = new Promise<void>((done) => {
@@ -115,7 +116,8 @@ export class SqlServerDriver extends Driver {
       ended = true
       if (!grid.fields.length) grid.affected = affected ?? 0
       if (err) output.destroy(err)
-      else if (extra) output.destroy(new Error('SQL Server 返回了多个结果集，请用分号分隔查询并分别执行。'))
+      else if (extra)
+        output.destroy(new Error(tr('SQL Server 返回了多个结果集，请用分号分隔查询并分别执行。')))
       else output.end()
       resolve()
     })
@@ -138,8 +140,9 @@ export class SqlServerDriver extends Driver {
       grid.fields = Object.values(columns).map((c) => {
         const type = c.type.name
         if ((/^(DecimalN|NumericN)$/.test(type) && (c.precision ?? 0) > 15) || /^(Money|MoneyN)$/.test(type))
-          grid.notice =
-            'SQL Server 直接查询的高精度数值可能舍入。需要原始精度时请使用 CONVERT(varchar(64), 列名, 2) 或打开表格。'
+          grid.notice = tr(
+            'SQL Server 直接查询的高精度数值可能舍入。需要原始精度时请使用 CONVERT(varchar(64), 列名, 2) 或打开表格。',
+          )
         return { name: c.colName, type, binary: /^(?:var)?binary|^image$/i.test(type) }
       })
     })
@@ -219,7 +222,7 @@ export class SqlServerDriver extends Driver {
         await this.query('SET SHOWPLAN_ALL OFF')
       } catch {
         await this.close()
-        throw new Error('无法重置 SQL Server 执行计划模式，请重新连接。')
+        throw new Error(tr('无法重置 SQL Server 执行计划模式，请重新连接。'))
       }
     }
   }
@@ -336,7 +339,7 @@ export class SqlServerDriver extends Driver {
     const name = tableName('sqlserver', t.name, this.schema)
     if (t.kind === 'view') {
       const text = await this.scalar('SELECT OBJECT_DEFINITION(OBJECT_ID(@dbsail_1))', [name])
-      if (!text) throw new Error('无法读取视图定义，请检查 VIEW DEFINITION 权限。')
+      if (!text) throw new Error(tr('无法读取视图定义，请检查 VIEW DEFINITION 权限。'))
       return String(text)
     }
     return tableDefinition('sqlserver', t, this.tables, this.schema)

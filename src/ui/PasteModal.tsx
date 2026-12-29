@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { useMemo, useState } from 'react'
 import { ClipboardPaste, Check, ArrowRight } from 'lucide-react'
 import type { Cell, Table } from '../shared/model'
@@ -18,7 +19,7 @@ type Props = {
   close: (insert?: boolean) => void
 }
 const format = (v?: Cell) =>
-  v === undefined ? 'DEFAULT' : v === null ? 'NULL' : v === '' ? '空字符串' : String(v)
+  v === undefined ? 'DEFAULT' : v === null ? 'NULL' : v === '' ? tr('空字符串') : String(v)
 function Value({ value }: { value?: Cell }) {
   return (
     <span className={value == null || value === '' ? 'special' : ''} title={format(value).slice(0, 4000)}>
@@ -58,37 +59,40 @@ export function PasteModal({ tab, table, text, indices, visible, exact, selected
     if (!plan?.changed) return
     if (
       !stageMany(tab, (prev) => {
-        if (prev !== tab.edits) throw new Error('表格修改已变化，请重新粘贴。')
+        if (prev !== tab.edits) throw new Error(tr('表格修改已变化，请重新粘贴。'))
         return plan.next
       })
     )
       return
-    toast('已暂存 ' + plan.count + ' 行，共 ' + plan.changed + ' 个单元格。可按 Ctrl+Z 撤销。', 'ok')
+    toast(
+      tr('已暂存 ') + plan.count + tr(' 行，共 ') + plan.changed + tr(' 个单元格。可按 Ctrl+Z 撤销。'),
+      'ok',
+    )
     close(insert)
   }
   return (
     <Modal
       icon={ClipboardPaste}
-      title={'粘贴表格数据 · ' + table.name}
+      title={tr('粘贴表格数据 · ') + table.name}
       width={720}
       onClose={() => close()}
       footer={
         <>
           <small className="grow">
             {plan
-              ? '将暂存 ' + plan.count + ' 行 · ' + plan.changed + ' 个单元格'
-              : '暂存后可预览 SQL 并撤销'}
+              ? tr('将暂存 ') + plan.count + tr(' 行 · ') + plan.changed + tr(' 个单元格')
+              : tr('暂存后可预览 SQL 并撤销')}
           </small>
-          <Button onClick={() => close()}>取消</Button>
+          <Button onClick={() => close()}>{tr('取消')}</Button>
           <Button tone="primary" icon={Check} disabled={!plan?.changed} onClick={save}>
-            暂存粘贴
+            {tr('暂存粘贴')}
           </Button>
         </>
       }
     >
       <div className="column exchange-form paste-form">
         <div className="paste-settings">
-          <Field label="写入方式">
+          <Field label={tr('写入方式')}>
             <select
               value={insert ? 'insert' : 'update'}
               onChange={(e) => {
@@ -97,14 +101,14 @@ export function PasteModal({ tab, table, text, indices, visible, exact, selected
               }}
             >
               <option value="update" disabled={!indices.length}>
-                {exact ? '替换选中的 ' + indices.length + ' 行' : '从当前单元格向下替换'}
+                {exact ? tr('替换选中的 ') + indices.length + tr(' 行') : tr('从当前单元格向下替换')}
               </option>
-              <option value="insert">新增记录</option>
+              <option value="insert">{tr('新增记录')}</option>
             </select>
           </Field>
-          <Field label="起始字段">
+          <Field label={tr('起始字段')}>
             <select value={origin} onChange={(e) => choose(Number(e.target.value))}>
-              {origin === -1 && <option value="-1">无可用字段</option>}
+              {origin === -1 && <option value="-1">{tr('无可用字段')}</option>}
               {visible.map((i) => (
                 <option value={i} disabled={!canPaste(table.columns[i], insert)} key={i}>
                   {table.columns[i].name} · {table.columns[i].type}
@@ -112,29 +116,29 @@ export function PasteModal({ tab, table, text, indices, visible, exact, selected
               ))}
             </select>
           </Field>
-          <Field label="空单元格">
+          <Field label={tr('空单元格')}>
             <select value={empty} onChange={(e) => empties(e.target.value as PasteOptions['empty'])}>
-              <option value="text">用空字符串</option>
-              <option value="null">写入 NULL</option>
-              <option value="skip">{insert ? '保留默认值' : '跳过，不修改'}</option>
+              <option value="text">{tr('用空字符串')}</option>
+              <option value="null">{tr('写入 NULL')}</option>
+              <option value="skip">{insert ? tr('保留默认值') : tr('跳过，不修改')}</option>
             </select>
           </Field>
         </div>
-        <Field label="粘贴内容">
+        <Field label={tr('粘贴内容')}>
           <textarea
             spellCheck={false}
             rows={4}
             autoFocus={!text}
             value={raw}
             onChange={(e) => change(e.target.value)}
-            placeholder={'在此按 Ctrl + V 粘贴 Excel 或其他表格复制的内容，使用制表符分列。'}
+            placeholder={tr('在此按 Ctrl + V 粘贴 Excel 或其他表格复制的内容，使用制表符分列。')}
           />
         </Field>
         <Toggle
-          label="跳过首行表头"
+          label={tr('跳过首行表头')}
           checked={header}
           onChange={skip}
-          description="按可见字段顺序逐列匹配，隐藏列不参与。"
+          description={tr('按可见字段顺序逐列匹配，隐藏列不参与。')}
         />
         {result.error && (
           <div role="alert" className="inline-error">
@@ -144,17 +148,20 @@ export function PasteModal({ tab, table, text, indices, visible, exact, selected
         {plan && (
           <>
             <h4>
-              写入预览
+              {tr('写入预览')}
               <small>
-                共 {plan.total} 行 × {plan.fields.length} 列{plan.total > 10 ? '，展示前 10 行' : ''}
-                {!plan.changed ? '，数据没有变化' : ''}
+                {tr('共 ')}
+                {plan.total} {tr('行 × ')}
+                {plan.fields.length} {tr('列')}
+                {plan.total > 10 ? tr('，展示前 10 行') : ''}
+                {!plan.changed ? tr('，数据没有变化') : ''}
               </small>
             </h4>
             <div className="paste-preview">
               <table>
                 <thead>
                   <tr>
-                    <th>行号</th>
+                    <th>{tr('行号')}</th>
                     {plan.fields.map((f) => (
                       <th key={f.name} title={f.name}>
                         {f.name}
@@ -167,9 +174,9 @@ export function PasteModal({ tab, table, text, indices, visible, exact, selected
                     <tr key={i}>
                       <th>
                         {insert
-                          ? '新增 ' + (i + 1)
+                          ? tr('新增 ') + (i + 1)
                           : row.index < 0
-                            ? '草稿 ' + -row.index
+                            ? tr('草稿 ') + -row.index
                             : tab.browse.offset + row.index + 1}
                       </th>
                       {row.after.map((v, j) => {

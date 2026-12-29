@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -17,7 +18,7 @@ export function read<T>(path: string, defaultValue: T): T {
   try {
     return JSON.parse(readFileSync(path, 'utf8'))
   } catch {
-    throw new Error('无法读取配置文件 ' + path.split(/[\\/]/).at(-1) + '，已保留原文件')
+    throw new Error(tr('无法读取配置文件 ') + path.split(/[\\/]/).at(-1) + tr('，已保留原文件'))
   }
 }
 function write(path: string, value: unknown) {
@@ -69,10 +70,10 @@ export class Store {
   saveScript(args: Params<'saveScript'>) {
     const scripts = this.scripts(args.shared)
     const current = scripts.find((s) => s.id === args.id)
-    if (args.id && !current) throw new Error('脚本已被移除，请另存为新脚本')
-    if (current && current.owner !== this.user) throw new Error('请将其他成员的脚本另存为副本')
+    if (args.id && !current) throw new Error(tr('脚本已被移除，请另存为新脚本'))
+    if (current && current.owner !== this.user) throw new Error(tr('请将其他成员的脚本另存为副本'))
     if (current && current.updated !== args.updated)
-      throw new Error('脚本已在其他窗口更改，请重新打开或另存为副本')
+      throw new Error(tr('脚本已在其他窗口更改，请重新打开或另存为副本'))
     const script: Script = {
       ...args,
       id: args.id || randomUUID(),
@@ -82,13 +83,13 @@ export class Store {
     }
     const out = [script, ...scripts.filter((s) => s.id !== script.id)]
     if (out.reduce((n, s) => n + s.sql.length, 0) > 10_000_000)
-      throw new Error('脚本库空间已满，请先整理脚本')
+      throw new Error(tr('脚本库空间已满，请先整理脚本'))
     write(this.path(args.shared), out)
     return script
   }
   deleteScript(args: Params<'deleteScript'>) {
     const scripts = this.scripts(args.shared)
-    if (scripts.find((s) => s.id === args.id)?.owner !== this.user) throw new Error('只能删除自己的脚本')
+    if (scripts.find((s) => s.id === args.id)?.owner !== this.user) throw new Error(tr('只能删除自己的脚本'))
     write(
       this.path(args.shared),
       scripts.filter((s) => s.id !== args.id),

@@ -56,7 +56,7 @@ test('Read-only checks include executed plans, output files and engine-specific 
     // These engines use dedicated plan requests rather than EXPLAIN SELECT.
     assert.equal(
       isRead(splitSql('EXPLAIN SELECT 42', engine)[0]),
-      engine !== 'sqlserver' && engine !== 'oracle',
+      engine !== 'sqlserver' && engine !== 'oracle' && engine !== 'firebird',
     )
     assert.equal(isRead(splitSql('EXPLAIN ANALYZE DELETE FROM t', engine)[0]), false)
     assert.equal(isRead(splitSql('EXPLAIN (ANALYZE) INSERT INTO t VALUES (1)', engine)[0]), false)
@@ -120,7 +120,19 @@ test('New engine defaults, design capabilities and copy targets are explicit', (
     const p = blankProfile(engine)
     assert.ok(engineNames[engine])
     assert.equal(hasNativeDump(engine), ['mysql', 'mariadb', 'postgres'].includes(engine))
-    assert.equal(p.readOnly, engine === 'clickhouse' || engine === 'redis' || engine === 'mongodb')
+    assert.equal(
+      p.readOnly,
+      [
+        'clickhouse',
+        'redis',
+        'mongodb',
+        'questdb',
+        'elasticsearch',
+        'opensearch',
+        'neo4j',
+        'prometheus',
+      ].includes(engine),
+    )
   }
   const duck = blankProfile('duckdb')
   assert.equal(duck.port, 0)

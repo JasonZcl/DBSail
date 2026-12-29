@@ -1,11 +1,20 @@
+import { tr } from '../shared/i18n'
 import type { SyntaxNode } from '@lezer/common'
 import { MSSQL, PLSQL, MariaSQL, MySQL, PostgreSQL, SQLite, SQLDialect } from '@codemirror/lang-sql'
 import type { Diagnostic } from '@codemirror/lint'
-import { isNonSql, isPg, type Engine, type Table } from '../shared/model'
+import { isNonSql, isPg, type Engine, type InspectorEngine, type Table } from '../shared/model'
 import { quote } from '../shared/sql'
 
-export const dialects: Record<Exclude<Engine, 'redis' | 'mongodb'>, SQLDialect> = {
+export const dialects: Record<Exclude<Engine, InspectorEngine>, SQLDialect> = {
   postgres: PostgreSQL,
+  firebird: SQLDialect.define({
+    ...PostgreSQL.spec,
+    keywords:
+      PostgreSQL.spec.keywords +
+      ' first skip rows returning containing starting plan natural recreate generator computed identity',
+    types: PostgreSQL.spec.types + ' decfloat int128 blob',
+    doubleQuotedStrings: false,
+  }),
   sqlserver: MSSQL,
   oracle: SQLDialect.define({ ...PLSQL.spec, doubleQuotedStrings: false }),
   sqlite: SQLite,
@@ -15,6 +24,12 @@ export const dialects: Record<Exclude<Engine, 'redis' | 'mongodb'>, SQLDialect> 
   oceanbase: MySQL,
   seekdb: MySQL,
   cockroachdb: PostgreSQL,
+  questdb: SQLDialect.define({
+    ...PostgreSQL.spec,
+    keywords:
+      PostgreSQL.spec.keywords + ' asof splice latest sample align calendar fill partition timestamp wal',
+    types: PostgreSQL.spec.types + ' symbol long long256 geohash timestamp_ns varchar string ipv4',
+  }),
   duckdb: SQLDialect.define({
     ...PostgreSQL.spec,
     keywords: PostgreSQL.spec.keywords + ' anti asof exclude ilike pivot qualify replace sample semi unpivot',
@@ -62,11 +77,11 @@ function issue(n: SyntaxNode, message: string, word: string, names: string[], e:
     from: n.from,
     to: n.to,
     severity: 'warning',
-    message: message + (alt ? '，是否想用 ' + alt + '？' : '。请检查拼写或刷新库结构。'),
+    message: message + (alt ? tr('，是否想用 ') + alt + '？' : tr('。请检查拼写或刷新库结构。')),
     actions: fix
       ? [
           {
-            name: '替换为 ' + fix,
+            name: tr('替换为 ') + fix,
             apply: (view, from, to) => {
               view.dispatch({ changes: { from, to, insert: fix } })
               view.focus()
@@ -185,7 +200,7 @@ export function analyze(text: string, engine: Engine, tables: Table[]): Diagnost
           diagnostics.push(
             issue(
               token,
-              '当前架构中没有表或视图 ' + raw(token),
+              tr('当前架构中没有表或视图 ') + raw(token),
               name(token),
               tables.map((t) => t.name),
               engine,
@@ -213,7 +228,7 @@ export function analyze(text: string, engine: Engine, tables: Table[]): Diagnost
         diagnostics.push(
           issue(
             n,
-            `${t.name} 中没有字段 ${v}`,
+            tr('{0} 中没有字段 {1}', t.name, v),
             v,
             t.columns.map((c) => c.name),
             engine,

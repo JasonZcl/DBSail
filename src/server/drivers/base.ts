@@ -1,3 +1,4 @@
+import { tr } from '../../shared/i18n'
 import type { Tunnel } from '../ssh'
 import type { Cell, Grid, Profile, Table, Catalog, Column, TxOp } from '../../shared/model'
 import { MAX_BYTES, isMysql } from '../../shared/model'
@@ -33,7 +34,7 @@ export function collector(grid: Grid, max: number) {
     })
     bytes += rowCost(values)
     if (bytes > MAX_BYTES) {
-      if (!grid.rows.length) throw new Error('单行超过结果大小限制，请减少所选字段')
+      if (!grid.rows.length) throw new Error(tr('单行超过结果大小限制，请减少所选字段'))
       grid.more = true
       return false
     }
@@ -99,7 +100,7 @@ export abstract class Driver {
   }
   protected async rows(sql: string, params: Cell[] = []) {
     const r = await this.query(sql, params, 200000)
-    if (r.more) throw new Error('元数据量过大，请缩小所选数据库或架构')
+    if (r.more) throw new Error(tr('元数据量过大，请缩小所选数据库或架构'))
     return r.rows
   }
   protected async scalar(sql: string, params: Cell[] = []) {
@@ -109,12 +110,12 @@ export abstract class Driver {
 
 export abstract class InspectorDriver extends Driver {
   async query(): Promise<Grid> {
-    throw new Error('此连接仅支持只读浏览，不支持 SQL。')
+    throw new Error(tr('此连接仅支持只读浏览，不支持 SQL。'))
   }
   async *stream(): AsyncGenerator<never> {
-    throw new Error('此连接不支持 SQL 流式查询。')
+    throw new Error(tr('此连接不支持 SQL 流式查询。'))
   }
   async ddl(): Promise<string> {
-    throw new Error('此连接不支持 SQL 表定义。')
+    throw new Error(tr('此连接不支持 SQL 表定义。'))
   }
 }

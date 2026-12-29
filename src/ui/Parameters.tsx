@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { useState } from 'react'
 import { Braces, Play } from 'lucide-react'
 import type { Cell } from '../shared/model'
@@ -5,7 +6,18 @@ import { dismiss, type Modal as ModalState } from './state'
 import { Button, Modal } from './primitives'
 import { message } from './api'
 
-const kinds = { text: '文本', number: '数字', boolean: '布尔值', null: 'NULL' }
+const kinds = {
+  get text() {
+    return tr('文本')
+  },
+  get number() {
+    return tr('数字')
+  },
+  get boolean() {
+    return tr('布尔值')
+  },
+  null: 'NULL',
+}
 type Input = { type: keyof typeof kinds; text: string }
 function value(name: string, data: Input): Cell {
   switch (data.type) {
@@ -18,9 +30,9 @@ function value(name: string, data: Input): Cell {
     case 'number': {
       const n = Number(data.text.trim())
       if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(data.text.trim()) || !Number.isFinite(n))
-        throw new Error('请为 :' + name + ' 填写数字')
+        throw new Error(tr('请为 :') + name + tr(' 填写数字'))
       if (Number.isInteger(n) && !Number.isSafeInteger(n))
-        throw new Error(':' + name + ' 超出安全整数范围，请改用文本传入精确值')
+        throw new Error(':' + name + tr(' 超出安全整数范围，请改用文本传入精确值'))
       return n
     }
   }
@@ -47,23 +59,25 @@ export default function Parameters({ modal }: { modal: Extract<ModalState, { kin
   }
   return (
     <Modal
-      title="填写 SQL 参数"
+      title={tr('填写 SQL 参数')}
       icon={Braces}
       width={575}
       onClose={cancel}
       footer={
         <>
           <span className="grow muted truncate">
-            {modal.label} · {input.length} 个参数
+            {modal.label} · {input.length} {tr('个参数')}
           </span>
-          <Button onClick={cancel}>取消</Button>
+          <Button onClick={cancel}>{tr('取消')}</Button>
           <Button tone="primary" icon={Play} onClick={submit}>
-            继续执行
+            {tr('继续执行')}
           </Button>
         </>
       }
     >
-      <p className="muted">使用驱动绑定参数值。历史记录保留参数名。长整数和精确小数建议以文本传入。</p>
+      <p className="muted">
+        {tr('使用驱动绑定参数值。历史记录保留参数名。长整数和精确小数建议以文本传入。')}
+      </p>
       <div className="params-list">
         {input.map((item, i) => {
           const name = modal.names[i]
@@ -73,7 +87,7 @@ export default function Parameters({ modal }: { modal: Extract<ModalState, { kin
                 :{name}
               </code>
               <select
-                aria-label={'类型 ' + name}
+                aria-label={tr('类型 ') + name}
                 value={item.type}
                 onChange={(e) => update(i, { type: e.target.value as Input['type'], text: '' })}
               >
@@ -85,7 +99,7 @@ export default function Parameters({ modal }: { modal: Extract<ModalState, { kin
               </select>
               {item.type === 'boolean' ? (
                 <select
-                  aria-label={'参数 ' + name}
+                  aria-label={tr('参数 ') + name}
                   value={item.text || 'false'}
                   onChange={(e) => update(i, { text: e.target.value })}
                 >
@@ -97,9 +111,9 @@ export default function Parameters({ modal }: { modal: Extract<ModalState, { kin
                   autoComplete="off"
                   autoFocus={i === 0}
                   disabled={item.type === 'null'}
-                  aria-label={'参数 ' + name}
+                  aria-label={tr('参数 ') + name}
                   placeholder={
-                    item.type === 'null' ? 'NULL' : item.type === 'text' ? '留空表示空字符串' : '数值'
+                    item.type === 'null' ? 'NULL' : item.type === 'text' ? tr('留空表示空字符串') : tr('数值')
                   }
                   value={item.text}
                   onChange={(e) => update(i, { text: e.target.value })}

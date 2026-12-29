@@ -1,3 +1,4 @@
+import { tr, shortcut, asTheme, columnCount } from '../shared/i18n'
 import { Activity, Component, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ChevronDown,
@@ -8,6 +9,7 @@ import {
   FileCode2,
   FilePlus2,
   Globe,
+  Languages,
   Keyboard,
   KeyRound,
   Braces,
@@ -16,6 +18,7 @@ import {
   Minus,
   Moon,
   Network,
+  ChartSpline,
   PanelLeft,
   PanelLeftClose,
   Pin,
@@ -28,8 +31,9 @@ import {
   Table2,
   X,
 } from 'lucide-react'
-import { engineNames } from '../shared/model'
-import { native, setToken } from './api'
+import { engineNames, inspectorNames } from '../shared/model'
+import { changeLanguage, useAppearance, useLanguage } from './appearance'
+import { isMac, native, setToken } from './api'
 import { handleKeys, menus, newConn, palette, toggleSide, toggleTheme } from './commands'
 import { Navigator, Rail } from './Navigator'
 import { QueryPane } from './QueryPane'
@@ -42,6 +46,7 @@ import {
   popup,
   profileBy,
   set,
+  tabTitle,
   tabWithChanges,
   useApp,
   type Tab,
@@ -61,13 +66,33 @@ import {
 } from './workbench'
 import { Button, cx, Elapsed, Empty, IconButton, Logo, Overlays, Spinner } from './primitives'
 import { Dialogs } from './Dialogs'
+const MetricsPane = lazy(() => import('./MetricsPane'))
+const GraphPane = lazy(() => import('./GraphPane'))
+const SearchPane = lazy(() => import('./SearchPane'))
 const MongoPane = lazy(() => import('./MongoPane'))
 const RedisPane = lazy(() => import('./RedisPane'))
 const RelationPane = lazy(() => import('./RelationPane'))
 
-function Titlebar() {
-  const theme = useApp((s) => s.prefs.theme)
-  const dark = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
+function LanguageButton() {
+  const lang = useLanguage()
+  const english = lang === 'en'
+  return (
+    <button
+      type="button"
+      className="language-button"
+      title={english ? '切换到中文' : 'Switch to English'}
+      aria-label={english ? '切换到中文' : 'Switch to English'}
+      onClick={() => {
+        if (get().toast?.tone !== 'error') set({ toast: undefined })
+        changeLanguage(english ? 'zh-CN' : 'en')
+      }}
+    >
+      <Languages size={15} />
+      <span lang={english ? 'zh-CN' : 'en'}>{english ? '中文' : 'EN'}</span>
+    </button>
+  )
+}
+function Titlebar({ dark }: { dark: boolean }) {
   const mode = useApp((s) => s.info?.mode),
     user = useApp((s) => s.info?.user)
   return (
@@ -77,7 +102,7 @@ function Titlebar() {
         <strong>DBSail</strong>
       </div>
       <div className="menubar">
-        {['文件', '编辑', '查询', '数据库', '视图', '帮助'].map((item) => (
+        {[tr('文件'), tr('编辑'), tr('查询'), tr('数据库'), tr('视图'), tr('帮助')].map((item) => (
           <button key={item} onClick={(e) => popup(e.currentTarget, menus()[item])}>
             {item}
           </button>
@@ -86,27 +111,28 @@ function Titlebar() {
       <span className="grow" />
       <button className="global-search" onClick={palette}>
         <Search size={14} />
-        <span className="truncate">搜索表、脚本或命令</span>
-        <kbd>Ctrl K</kbd>
+        <span className="truncate">{tr('搜索表、脚本或命令')}</span>
+        <kbd>{shortcut('Ctrl K')}</kbd>
       </button>
       <span className="grow" />
       {!native && (
         <span className="web-badge">
           <Globe size={14} />
-          {mode === 'team' ? user : '本机工作区'}
+          {mode === 'team' ? user : tr('本机工作区')}
         </span>
       )}
-      <IconButton icon={Keyboard} title="快捷键" onClick={() => openModal({ kind: 'shortcuts' })} />
-      <IconButton icon={dark ? Sun : Moon} title="切换主题" onClick={toggleTheme} />
-      {native && (
+      <LanguageButton />
+      <IconButton icon={Keyboard} title={tr('快捷键')} onClick={() => openModal({ kind: 'shortcuts' })} />
+      <IconButton icon={dark ? Sun : Moon} title={tr('切换主题')} onClick={toggleTheme} />
+      {native && !isMac && (
         <div className="window-buttons">
-          <button title="最小化" onClick={() => native?.action('minimize')}>
+          <button title={tr('最小化')} onClick={() => native?.action('minimize')}>
             <Minus />
           </button>
-          <button title="最大化或还原" onClick={() => native?.action('maximize')}>
+          <button title={tr('最大化或还原')} onClick={() => native?.action('maximize')}>
             <Square />
           </button>
-          <button title="退出" onClick={() => native?.action('close')}>
+          <button title={tr('退出')} onClick={() => native?.action('close')}>
             <X />
           </button>
         </div>
@@ -130,7 +156,13 @@ function TabItem({ tab, active }: { tab: Tab; active: boolean }) {
           ? KeyRound
           : tab.kind === 'mongodb'
             ? Braces
-            : Table2
+            : tab.kind === 'table'
+              ? Table2
+              : tab.kind === 'prometheus'
+                ? ChartSpline
+                : tab.kind === 'neo4j'
+                  ? Network
+                  : Search
   return (
     <div
       role="tab"
@@ -156,7 +188,7 @@ function TabItem({ tab, active }: { tab: Tab; active: boolean }) {
         }
       }}
       className={cx('tab', tab.kind, tab.pinned && 'pinned', active && 'active')}
-      title={tab.title + ' · ' + profileBy(tab.profile)?.name}
+      title={tabTitle(tab) + ' · ' + profileBy(tab.profile)?.name}
       onMouseDown={(e) => {
         if (e.button === 1) {
           e.preventDefault()
@@ -172,39 +204,42 @@ function TabItem({ tab, active }: { tab: Tab; active: boolean }) {
       onContextMenu={(e) =>
         context(e, [
           {
-            text: tab.pinned ? '取消固定' : '固定标签',
+            text: tab.pinned ? tr('取消固定') : tr('固定标签'),
             icon: tab.pinned ? PinOff : Pin,
             run: () => pinTab(tab.id),
           },
-          { text: '关闭标签', icon: X, key: 'Ctrl W', run: () => closeTab(tab.id) },
+          { text: tr('关闭标签'), icon: X, key: shortcut('Ctrl W'), run: () => closeTab(tab.id) },
           {
-            text: '关闭其他标签',
+            text: tr('关闭其他标签'),
             run: () => closeOthers(tab.id),
           },
           {
-            text: get().tabs.some((t) => t.pinned) ? '关闭未固定标签' : '关闭全部标签',
+            text: get().tabs.some((t) => t.pinned) ? tr('关闭未固定标签') : tr('关闭全部标签'),
             run: () => closeOthers(),
           },
           {
-            text: '恢复关闭的标签',
+            text: tr('恢复关闭的标签'),
             icon: RotateCcw,
-            key: 'Ctrl Shift T',
+            key: shortcut('Ctrl Shift T'),
             disabled: !get().recent.length,
             run: reopenTab,
           },
           null,
           {
             text:
-              tab.kind === 'redis' ? '打开键浏览器' : tab.kind === 'mongodb' ? '打开文档浏览器' : '新建查询',
+              tab.kind === 'sql' || tab.kind === 'table' || tab.kind === 'erd'
+                ? tr('新建查询')
+                : tr('打开') + inspectorNames[tab.kind],
             icon: FilePlus2,
             run: () => openSql('', tab.profile),
           },
           ...(tab.kind === 'sql'
             ? [
                 {
-                  text: '复制为新查询',
+                  text: tr('复制为新查询'),
                   icon: Copy,
-                  run: () => openSql(tab.sql, tab.profile, tab.title.replace(/\.sql$/i, '') + ' 副本.sql'),
+                  run: () =>
+                    openSql(tab.sql, tab.profile, tabTitle(tab).replace(/\.sql$/i, '') + tr(' 副本.sql')),
                 },
               ]
             : []),
@@ -216,10 +251,10 @@ function TabItem({ tab, active }: { tab: Tab; active: boolean }) {
       ) : (
         <Icon size={16} className={pending ? 'spin' : 'tab-icon'} />
       )}
-      <span className="truncate">{tab.title}</span>
+      <span className="truncate">{tabTitle(tab)}</span>
       <button
         className={cx('tab-close', tabWithChanges(tab) && 'dirty')}
-        title={'关闭 ' + tab.title}
+        title={tr('关闭 ') + tabTitle(tab)}
         onClick={(e) => {
           e.stopPropagation()
           void closeTab(tab.id)
@@ -236,7 +271,7 @@ function Tabs() {
     hidden = useApp((s) => s.hideSide)
   return (
     <div className="tab-strip">
-      {hidden && <IconButton title="显示侧边栏" icon={PanelLeft} onClick={toggleSide} />}
+      {hidden && <IconButton title={tr('显示侧边栏')} icon={PanelLeft} onClick={toggleSide} />}
       <div
         className="tabs"
         role="tablist"
@@ -248,16 +283,16 @@ function Tabs() {
           <TabItem tab={t} key={t.id} active={active === t.id} />
         ))}
       </div>
-      <IconButton title="新建查询  Ctrl+T" icon={Plus} size={17} onClick={() => openSql()} />
+      <IconButton title={tr('新建查询  Ctrl+T')} icon={Plus} size={17} onClick={() => openSql()} />
       <span className="grow" />
       {tabs.length > 0 && (
         <IconButton
           icon={ChevronDown}
-          title="所有标签"
+          title={tr('所有标签')}
           onClick={(e) =>
             popup(
               e.currentTarget,
-              tabs.map((t) => ({ text: t.title, checked: t.id === active, run: () => activate(t.id) })),
+              tabs.map((t) => ({ text: tabTitle(t), checked: t.id === active, run: () => activate(t.id) })),
               'right',
             )
           }
@@ -278,12 +313,12 @@ function StatusBar() {
     side = useApp((s) => s.hideSide)
   return (
     <footer className="statusbar">
-      <button title="切换侧边栏  Ctrl+B" onClick={toggleSide}>
+      <button title={tr('切换侧边栏  Ctrl+B')} onClick={toggleSide}>
         {side ? <PanelLeft size={14} /> : <PanelLeftClose size={14} />}
       </button>
       <button onClick={() => set({ pane: 'objects', hideSide: false })}>
         <i className={cx('dot', !!cat && 'online')} />
-        {cat ? '已连接' : '未连接'}
+        {cat ? tr('已连接') : tr('未连接')}
       </button>
       {p && (
         <>
@@ -295,7 +330,7 @@ function StatusBar() {
       {p?.readOnly && (
         <span>
           <LockKeyhole size={12} />
-          只读
+          {tr('只读')}
         </span>
       )}
       {job && (
@@ -308,12 +343,13 @@ function StatusBar() {
       {t?.kind === 'sql' && (
         <>
           <span>
-            {line} 行，{col} 列{sel ? ' · 已选 ' + sel + ' 字符' : ''}
+            {tr('第 {0} 行，第 {1} 列', line, col)}
+            {sel ? tr(' · 已选 {0} 字符', sel) : ''}
           </span>
           <span className="sep" />
           <span>UTF-8</span>
           <span>LF</span>
-          <button title="编辑器设置" onClick={() => openModal({ kind: 'settings' })}>
+          <button title={tr('编辑器设置')} onClick={() => openModal({ kind: 'settings' })}>
             <Code2 size={13} />
             {p ? engineNames[p.engine] : 'SQL'}
           </button>
@@ -321,19 +357,19 @@ function StatusBar() {
       )}
       {t?.kind === 'table' && (
         <span>
-          {t.table} · {t.page?.fields.length || 0} 列
+          {t.table} · {columnCount(t.page?.fields.length || 0)}
         </span>
       )}
     </footer>
   )
 }
-function Workspace() {
+function Workspace({ dark }: { dark: boolean }) {
   const tabs = useApp((s) => s.tabs)
   const hidden = useApp((s) => s.hideSide),
     tab = useApp((s) => activeTab(s))
   return (
     <>
-      <Titlebar />
+      <Titlebar dark={dark} />
       <div className="app-main">
         <Rail />
         {!hidden && <Navigator />}
@@ -341,9 +377,19 @@ function Workspace() {
           <Tabs />
           <Suspense fallback={<Spinner />}>
             {tabs.map((t) =>
-              t.kind === 'redis' || t.kind === 'mongodb' ? (
+              t.kind !== 'sql' && t.kind !== 'table' && t.kind !== 'erd' ? (
                 <Activity key={t.id} mode={t.id === tab?.id ? 'visible' : 'hidden'}>
-                  {t.kind === 'redis' ? <RedisPane tab={t} /> : <MongoPane tab={t} />}
+                  {t.kind === 'redis' ? (
+                    <RedisPane tab={t} />
+                  ) : t.kind === 'mongodb' ? (
+                    <MongoPane tab={t} />
+                  ) : t.kind === 'neo4j' ? (
+                    <GraphPane tab={t} />
+                  ) : t.kind === 'prometheus' ? (
+                    <MetricsPane tab={t} />
+                  ) : (
+                    <SearchPane tab={t} />
+                  )}
                 </Activity>
               ) : null,
             )}
@@ -357,16 +403,16 @@ function Workspace() {
               ) : null
             ) : (
               <Empty
-                title="打开一张表或新建查询"
-                description="双击左侧的表查看数据，或按 Ctrl + K 搜索工作区。"
+                title={tr('打开一张表或新建查询')}
+                description={tr('双击左侧的表查看数据，或按 Ctrl + K 搜索工作区。')}
                 icon={FileCode2}
               >
                 <div className="row">
                   <Button icon={Plus} tone="primary" onClick={() => openSql()}>
-                    新建查询
+                    {tr('新建查询')}
                   </Button>
                   <Button icon={Database} onClick={newConn}>
-                    新建连接
+                    {tr('新建连接')}
                   </Button>
                 </div>
               </Empty>
@@ -380,6 +426,7 @@ function Workspace() {
   )
 }
 function Gate() {
+  const theme = useApp((s) => s.prefs.theme)
   const auth = useApp((s) => s.auth),
     error = useApp((s) => s.startupError)
   const [key, change] = useState('')
@@ -389,6 +436,18 @@ function Gate() {
         <Logo size={41} />
         <strong>DBSail</strong>
       </div>
+      <div className="gate-appearance">
+        <select
+          aria-label={tr('外观')}
+          value={theme}
+          onChange={(e) => set({ prefs: { ...get().prefs, theme: asTheme(e.target.value) } })}
+        >
+          <option value="system">{tr('跟随系统')}</option>
+          <option value="light">{tr('浅色')}</option>
+          <option value="dark">{tr('深色')}</option>
+        </select>
+        <LanguageButton />
+      </div>
       {auth ? (
         <form
           onSubmit={(e) => {
@@ -397,31 +456,31 @@ function Gate() {
             void boot()
           }}
         >
-          <h2>进入数据库工作区</h2>
-          <p>{error}</p>
+          <h2>{tr('进入数据库工作区')}</h2>
+          <p>{error ? tr('访问密钥不正确或已失效') : tr('请使用服务端生成的链接或输入访问密钥')}</p>
           <input
             autoFocus
             type="password"
             autoComplete="off"
             value={key}
             onChange={(e) => change(e.target.value)}
-            placeholder="个人访问密钥"
+            placeholder={tr('个人访问密钥')}
           />
           <Button type="submit" tone="primary" disabled={!key.trim()}>
-            进入工作区
+            {tr('进入工作区')}
           </Button>
         </form>
       ) : error ? (
         <>
           <p className="inline-error">{error}</p>
-          <Button onClick={boot}>重试</Button>
+          <Button onClick={boot}>{tr('重试')}</Button>
         </>
       ) : (
-        <Spinner text="正在打开工作区…" />
+        <Spinner text={tr('正在打开工作区…')} />
       )}
       {native && (
         <Button tone="ghost" onClick={() => native?.action('quit')}>
-          退出
+          {tr('退出')}
         </Button>
       )}
     </div>
@@ -431,20 +490,14 @@ export function App() {
   const info = useApp((s) => s.info),
     signingOut = useApp((s) => s.signingOut),
     prefs = useApp((s) => s.prefs)
-  useEffect(() => {
-    const os = matchMedia('(prefers-color-scheme: dark)')
-    function theme() {
-      document.documentElement.dataset.theme =
-        prefs.theme === 'system' ? (os.matches ? 'dark' : 'light') : prefs.theme
-      document.documentElement.dataset.density = prefs.density
-    }
-    theme()
-    os.addEventListener('change', theme)
-    return () => os.removeEventListener('change', theme)
-  }, [prefs.theme, prefs.density])
+  const theme = useAppearance(prefs.theme, prefs.density)
   useEffect(() => {
     void boot()
     const unsubscribe = native?.onClose(() => void requestClose())
+    const stopCommands = native?.onCommand((command) => {
+      if (!get().info || get().prompt || get().modal || get().signingOut) return
+      openModal({ kind: command })
+    })
     let save: ReturnType<typeof setTimeout>
     const off = useApp.subscribe((s, prev) => {
       if (s.tabs !== prev.tabs || s.active !== prev.active) {
@@ -464,6 +517,7 @@ export function App() {
     window.addEventListener('beforeunload', before)
     return () => {
       clearTimeout(save)
+      stopCommands?.()
       unsubscribe?.()
       off()
       window.removeEventListener('keydown', handleKeys, true)
@@ -473,12 +527,12 @@ export function App() {
   if (signingOut)
     return (
       <div className="gate">
-        <Spinner text="正在退出登录…" />
+        <Spinner text={tr('正在退出登录…')} />
       </div>
     )
   return (
-    <div className={cx('app', native ? 'desktop' : 'browser')}>
-      {info ? <Workspace /> : <Gate />}
+    <div className={cx('app', native ? 'desktop' : 'browser', isMac && 'mac')}>
+      {info ? <Workspace dark={theme === 'dark'} /> : <Gate />}
       <Overlays />
     </div>
   )
@@ -493,10 +547,10 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { err?: Er
       return (
         <div className="gate">
           <CircleAlert size={32} />
-          <h2>工作台遇到问题</h2>
+          <h2>{tr('工作台遇到问题')}</h2>
           <p className="inline-error">{this.state.err.message}</p>
-          <Button onClick={() => location.reload()}>重新加载</Button>
-          {native && <Button onClick={() => native?.action('quit')}>退出</Button>}
+          <Button onClick={() => location.reload()}>{tr('重新加载')}</Button>
+          {native && <Button onClick={() => native?.action('quit')}>{tr('退出')}</Button>}
         </div>
       )
     return this.props.children

@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { useMemo, useState } from 'react'
 import { ArrowRightLeft, Copy, FileCode2, GitCompareArrows, RefreshCw } from 'lucide-react'
 import { differences, labels, type Difference } from '../shared/compare'
@@ -57,11 +58,11 @@ export default function Compare({ profile }: { profile: string }) {
             if (v) void connect(v, false)
           }}
         >
-          <option value="">选择连接</option>
+          <option value="">{tr('选择连接')}</option>
           {profiles.map((p) => (
             <option value={p.id} key={p.id}>
               {p.name} · {engineNames[p.engine]}
-              {catalogs[p.id] ? '' : ' · 未连接'}
+              {catalogs[p.id] ? '' : tr(' · 未连接')}
             </option>
           ))}
         </select>
@@ -70,35 +71,39 @@ export default function Compare({ profile }: { profile: string }) {
   }
   function open() {
     dismiss()
-    openSql('-- 结构补齐草稿。仅含新表与可空列，请先核对字段类型与约束。\n' + sql, target, '结构比对.sql')
+    openSql(
+      tr('-- 结构补齐草稿。仅含新表与可空列，请先核对字段类型与约束。\n') + sql,
+      target,
+      tr('结构比对.sql'),
+    )
   }
   return (
     <Modal
-      title="数据库结构比对"
+      title={tr('数据库结构比对')}
       icon={GitCompareArrows}
       width={925}
       footer={
         <>
           <span className="grow muted">
             {sql && !valid
-              ? '草稿超过 300 条或长度上限，请减少选择'
-              : '已选 ' + changes.length + ' 项 · 仅生成 SQL 草稿'}
+              ? tr('草稿超过 300 条或长度上限，请减少选择')
+              : tr('已选 ') + changes.length + tr(' 项 · 仅生成 SQL 草稿')}
           </span>
           <Button icon={Copy} disabled={!valid} onClick={() => copyText(sql)}>
-            复制 SQL
+            {tr('复制 SQL')}
           </Button>
           <Button tone="primary" disabled={!valid} icon={FileCode2} onClick={open}>
-            在目标库打开 SQL
+            {tr('在目标库打开 SQL')}
           </Button>
         </>
       }
     >
       <div className="column diff">
         <div className="diff-pickers">
-          {actions('来源连接', source, from)}
+          {actions(tr('来源连接'), source, from)}
           <IconButton
             icon={ArrowRightLeft}
-            title="交换来源和目标"
+            title={tr('交换来源和目标')}
             disabled={busy || !source || !target}
             onClick={() => {
               from(target)
@@ -106,10 +111,10 @@ export default function Compare({ profile }: { profile: string }) {
               tick(new Set())
             }}
           />
-          {actions('目标连接', target, to)}
+          {actions(tr('目标连接'), target, to)}
           <IconButton
             icon={RefreshCw}
-            title="重新读取两侧结构"
+            title={tr('重新读取两侧结构')}
             disabled={!source || !target || same || busy}
             onClick={() => {
               tick(new Set())
@@ -119,21 +124,22 @@ export default function Compare({ profile }: { profile: string }) {
           />
         </div>
         {busy ? (
-          <Spinner text="读取数据库结构…" />
+          <Spinner text={tr('读取数据库结构…')} />
         ) : !left || !right || same ? (
           <Empty
             icon={GitCompareArrows}
-            title="请选择两个不同的连接"
-            description="按对象名称比对当前数据库或架构，连接后即可查看差异。"
+            title={tr('请选择两个不同的连接')}
+            description={tr('按对象名称比对当前数据库或架构，连接后即可查看差异。')}
           >
-            {!left && source && <Button onClick={() => connect(source, false)}>连接来源</Button>}
-            {!right && target && <Button onClick={() => connect(target, false)}>连接目标</Button>}
+            {!left && source && <Button onClick={() => connect(source, false)}>{tr('连接来源')}</Button>}
+            {!right && target && <Button onClick={() => connect(target, false)}>{tr('连接目标')}</Button>}
           </Empty>
         ) : (
           <>
             <div className="row diff-tools">
               <button className={cx(!filter && 'active')} onClick={() => show('')}>
-                全部 {list.length}
+                {tr('全部 ')}
+                {list.length}
               </button>
               {Object.entries(labels).map(([k, v]) => (
                 <button key={k} className={cx(filter === k && 'active')} onClick={() => show(k)}>
@@ -141,28 +147,28 @@ export default function Compare({ profile }: { profile: string }) {
                 </button>
               ))}
               <span className="grow" />
-              <input placeholder="搜索对象或字段" value={q} onChange={(e) => search(e.target.value)} />
+              <input placeholder={tr('搜索对象或字段')} value={q} onChange={(e) => search(e.target.value)} />
             </div>
             {!!rows.length ? (
               <div className="diff-list">
                 <div className="diff-line head">
                   <input
                     type="checkbox"
-                    aria-label="选择本页可补齐项"
+                    aria-label={tr('选择本页可补齐项')}
                     disabled={!enabled.length}
                     checked={all}
                     onChange={() => check(enabled, !all)}
                   />
-                  <span>对象</span>
-                  <span>差异</span>
-                  <span>来源定义</span>
-                  <span>目标定义</span>
+                  <span>{tr('对象')}</span>
+                  <span>{tr('差异')}</span>
+                  <span>{tr('来源定义')}</span>
+                  <span>{tr('目标定义')}</span>
                 </div>
                 {visible.map((d, i) => (
                   <label className="diff-line" key={i}>
                     <input
                       type="checkbox"
-                      aria-label={'选择 ' + d.table + ' ' + d.object}
+                      aria-label={tr('选择 ') + d.table + ' ' + d.object}
                       disabled={!d.sql}
                       checked={checked.has(d)}
                       onChange={(e) => check([d], e.target.checked)}
@@ -179,21 +185,26 @@ export default function Compare({ profile }: { profile: string }) {
               </div>
             ) : (
               <Empty
-                title={list.length ? '没有符合条件的差异' : '当前比对范围内没有差异'}
+                title={list.length ? tr('没有符合条件的差异') : tr('当前比对范围内没有差异')}
                 icon={GitCompareArrows}
               />
             )}
             {rows.length > visible.length && (
-              <small>仅展示前 {visible.length} 条，请使用搜索缩小范围。</small>
+              <small>
+                {tr('仅展示前 ')}
+                {visible.length} {tr('条，请使用搜索缩小范围。')}
+              </small>
             )}
             {sql && (
               <details>
-                <summary>预览补齐 SQL</summary>
+                <summary>{tr('预览补齐 SQL')}</summary>
                 <pre className="preview code">{sql}</pre>
               </details>
             )}
             <p className="muted">
-              按名称比较表、视图字段、索引列与外键。仅为目标缺少的基础表和普通列生成草稿，新列默认为可空。请另行核对自增、默认值、索引与约束。不会删除或改写现有字段。
+              {tr(
+                '按名称比较表、视图字段、索引列与外键。仅为目标缺少的基础表和普通列生成草稿，新列默认为可空。请另行核对自增、默认值、索引与约束。不会删除或改写现有字段。',
+              )}
             </p>
           </>
         )}

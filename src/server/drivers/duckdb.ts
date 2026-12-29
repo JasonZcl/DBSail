@@ -1,3 +1,4 @@
+import { tr } from '../../shared/i18n'
 import type { DuckDBConnection, DuckDBInstance, DuckDBResult, DuckDBValue } from '@duckdb/node-api'
 import { existsSync } from 'node:fs'
 import { chmod, mkdtemp, open, rm } from 'node:fs/promises'
@@ -19,7 +20,7 @@ export class DuckDriver extends Driver {
     try {
       this.api = await import('@duckdb/node-api')
     } catch {
-      throw new Error('无法加载 DuckDB 本机驱动，请使用与当前系统和架构匹配的安装包。')
+      throw new Error(tr('无法加载 DuckDB 本机驱动，请使用与当前系统和架构匹配的安装包。'))
     }
     // Disable file/network functions and extension installation before opening
     // the catalog. Lock the configuration after selecting the requested schema.
@@ -51,20 +52,20 @@ export class DuckDriver extends Driver {
         await this.close()
       }
       await chmod(tmp, 0o600)
-      if (existsSync(file + '.wal')) throw new Error('同名 DuckDB 日志已存在，请使用新文件名。')
+      if (existsSync(file + '.wal')) throw new Error(tr('同名 DuckDB 日志已存在，请使用新文件名。'))
       await publish(tmp, file)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
   }
   async open() {
-    if (!existsSync(this.profile.file)) throw new Error('找不到 DuckDB 文件，请先新建或选择已有文件。')
+    if (!existsSync(this.profile.file)) throw new Error(tr('找不到 DuckDB 文件，请先新建或选择已有文件。'))
     try {
       await this.start(this.profile.file)
     } catch (error) {
       await this.close()
       if (/lock on file|conflicting lock|being used by another process/i.test(String(error)))
-        throw new Error('DuckDB 文件正在使用中。请先断开占用该文件的写连接，或让所有连接都使用只读模式。')
+        throw new Error(tr('DuckDB 文件正在使用中。请先断开占用该文件的写连接，或让所有连接都使用只读模式。'))
       throw error
     }
   }
@@ -84,15 +85,15 @@ export class DuckDriver extends Driver {
   // writer during the copy. Closing a second descriptor can release a POSIX
   // file lock, so never do this in an interactive DuckDB session.
   async copyFile(target: string, maxBytes: number, progress: (done: number, total: number) => void) {
-    if (!this.profile.readOnly) throw new Error('请先断开 DuckDB 写连接再备份。')
+    if (!this.profile.readOnly) throw new Error(tr('请先断开 DuckDB 写连接再备份。'))
     const file = this.profile.file
     if (existsSync(file + '.wal'))
-      throw new Error('此文件还有 DuckDB 写入日志，请先用原数据库正常关闭后再备份。')
+      throw new Error(tr('此文件还有 DuckDB 写入日志，请先用原数据库正常关闭后再备份。'))
     await this.open()
     const input = await open(file, 'r')
     try {
       const { size } = await input.stat()
-      if (!size || size > maxBytes) throw new Error('DuckDB 文件为空或超过 2 GiB 上限。')
+      if (!size || size > maxBytes) throw new Error(tr('DuckDB 文件为空或超过 2 GiB 上限。'))
       const output = await open(target, 'wx', 0o600)
       try {
         const buffer = Buffer.allocUnsafe(1024 * 1024)
@@ -101,14 +102,14 @@ export class DuckDriver extends Driver {
         let offset = 0
         while (offset < size) {
           const { bytesRead } = await input.read(buffer, 0, Math.min(buffer.length, size - offset))
-          if (!bytesRead) throw new Error('DuckDB 文件读取不完整，已停止复制。')
+          if (!bytesRead) throw new Error(tr('DuckDB 文件读取不完整，已停止复制。'))
           await output.writeFile(buffer.subarray(0, bytesRead))
           offset += bytesRead
           if (offset < size) progress(offset / buffer.length, total)
         }
         await output.sync()
         if ((await input.stat()).size !== size || existsSync(file + '.wal'))
-          throw new Error('DuckDB 文件在复制时发生变化，请重试。')
+          throw new Error(tr('DuckDB 文件在复制时发生变化，请重试。'))
         progress(total, total)
       } finally {
         await output.close()
@@ -129,10 +130,11 @@ export class DuckDriver extends Driver {
     // Never let the binding implicitly execute leading statements before
     // binding the last one. Each statement passes Session's checks separately.
     const statements = await this.db.extractStatements(sql)
-    if (statements.count !== 1) throw new Error('请一次执行一条完整的 DuckDB 语句')
+    if (statements.count !== 1) throw new Error(tr('请一次执行一条完整的 DuckDB 语句'))
     const prepared = await statements.prepare(0)
     try {
-      if (prepared.parameterCount !== params.length) throw new Error('参数数量不匹配，请使用 :参数名 绑定')
+      if (prepared.parameterCount !== params.length)
+        throw new Error(tr('参数数量不匹配，请使用 :参数名 绑定'))
       if (params.length) prepared.bind(params)
       return await prepared.stream()
     } finally {
@@ -264,7 +266,7 @@ export class DuckDriver extends Driver {
       `SELECT sql FROM duckdb_${kind}s() WHERE database_name=current_database() AND schema_name=$1 AND ${kind}_name=$2`,
       [this.schema, t.name],
     )
-    if (!sql) throw new Error('找不到对象定义，请刷新数据库结构')
+    if (!sql) throw new Error(tr('找不到对象定义，请刷新数据库结构'))
     return [sql, ...t.indexes.map((i) => i.sql).filter(Boolean)].join('\n\n')
   }
 }

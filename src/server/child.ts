@@ -1,7 +1,10 @@
+import { tr } from '../shared/i18n'
+import { inLanguage } from './locale'
 import { Session, errorText } from './session'
 import type { Cell, Profile, ResponsePacket } from '../shared/model'
 
 interface Work {
+  language?: unknown
   method: string
   rows?: Cell[][]
   error?: string
@@ -13,7 +16,10 @@ let incoming: { resolve: (rows: Cell[][]) => void; reject: (err: Error) => void 
 // Keep a cancellation request scoped to one job, even if the killer
 // connection takes longer to establish than the original statement.
 let active: { cancel?: Promise<void> } | undefined
-async function handle(job: Work) {
+function handle(job: Work) {
+  return inLanguage(job.language, () => dispatch(job))
+}
+async function dispatch(job: Work) {
   const send = (packet: ResponsePacket) => {
     if (process.parentPort) process.parentPort.postMessage(packet)
     else process.send?.(packet)
@@ -26,7 +32,7 @@ async function handle(job: Work) {
     return
   }
   if (job.method === 'cancel') {
-    incoming?.reject(new Error('任务已取消'))
+    incoming?.reject(new Error(tr('任务已取消')))
     incoming = undefined
     if (active && db) active.cancel ??= db.cancel().catch(() => {})
     return
@@ -42,7 +48,7 @@ async function handle(job: Work) {
   let response: ResponsePacket
   try {
     if (job.config) db = new Session(job.config.profile, job.config.password, job.config.sshSecret)
-    if (!db) throw new Error('尚未建立连接')
+    if (!db) throw new Error(tr('尚未建立连接'))
     const pull = (written: number) =>
       new Promise<Cell[][]>((resolve, reject) => {
         incoming = { resolve, reject }

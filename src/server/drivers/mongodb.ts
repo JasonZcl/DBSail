@@ -1,3 +1,4 @@
+import { tr } from '../../shared/i18n'
 import { isIP } from 'node:net'
 import type { Db, MongoClient, Document } from 'mongodb'
 import type { MongoQuery, MongoPage, MongoCollection, MongoSelection } from '../../shared/mongo'
@@ -18,10 +19,10 @@ export class MongoDriver extends InspectorDriver {
   private active?: AbortController
 
   async open() {
-    if (this.tunnel) throw new Error('MongoDB 当前仅支持直连。')
+    if (this.tunnel) throw new Error(tr('MongoDB 当前仅支持直连。'))
     validateMongoProfile(this.profile)
     const { host, port, user, authDatabase, database, tls, ca } = this.profile
-    if (!user && this.password) throw new Error('使用 MongoDB 密码时请填写用户名。')
+    if (!user && this.password) throw new Error(tr('使用 MongoDB 密码时请填写用户名。'))
     const { MongoClient } = await import('mongodb')
     const address = isIP(host) === 6 ? '[' + host + ']' : host
     const client = (this.client = new MongoClient('mongodb://' + address + ':' + port, {
@@ -61,9 +62,9 @@ export class MongoDriver extends InspectorDriver {
     try {
       return await task(abort.signal)
     } catch (error) {
-      if (abort.signal.aborted) throw new Error('操作已取消')
+      if (abort.signal.aborted) throw new Error(tr('操作已取消'))
       if ((error as { code?: number }).code === 50)
-        throw new Error('读取超时，请缩小筛选范围或使用有索引的排序字段。')
+        throw new Error(tr('读取超时，请缩小筛选范围或使用有索引的排序字段。'))
       throw error
     } finally {
       this.active = undefined
@@ -102,7 +103,7 @@ export class MongoDriver extends InspectorDriver {
     return { database: this.profile.database, schema: '', tables: [], version: this.version, collections }
   }
   private collection(name: string) {
-    if (!this.collections.has(name)) throw new Error('集合不存在或无权限，请刷新集合列表。')
+    if (!this.collections.has(name)) throw new Error(tr('集合不存在或无权限，请刷新集合列表。'))
     return this.db.collection(name)
   }
   private async prepare(query: MongoSelection) {
@@ -113,7 +114,7 @@ export class MongoDriver extends InspectorDriver {
     try {
       filter = BSON.EJSON.deserialize(parsed.filter, { relaxed: false })
     } catch {
-      throw new Error('扩展 JSON 数值或类型无效，请检查筛选条件。')
+      throw new Error(tr('扩展 JSON 数值或类型无效，请检查筛选条件。'))
     }
     return { collection, BSON, filter, projection: parsed.projection, sort: parsed.sort }
   }
@@ -163,7 +164,8 @@ export class MongoDriver extends InspectorDriver {
           const json = BSON.EJSON.stringify(doc, { relaxed: false })
           bytes += Buffer.byteLength(json)
           if (bytes > maxBytes) {
-            if (!page.documents.length) throw new Error('单篇文档超过 4 MiB，请通过字段选择减少返回内容。')
+            if (!page.documents.length)
+              throw new Error(tr('单篇文档超过 4 MiB，请通过字段选择减少返回内容。'))
             page.next = query.offset + page.documents.length
             break
           }
@@ -177,7 +179,7 @@ export class MongoDriver extends InspectorDriver {
   }
   async indexes(name: string) {
     const collection = this.collection(name)
-    if (this.collections.get(name)?.type === 'view') throw new Error('视图没有独立索引，请查看来源集合。')
+    if (this.collections.get(name)?.type === 'view') throw new Error(tr('视图没有独立索引，请查看来源集合。'))
     const { BSON } = await import('mongodb')
     return this.run(async (signal) => {
       const options = { maxTimeMS, signal, promoteValues: false }

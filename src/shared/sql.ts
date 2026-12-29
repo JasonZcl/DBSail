@@ -1,15 +1,17 @@
+import { tr } from './i18n'
 import type { Engine, Table, Cell, Change, Browse, Column, ParamValue } from './model'
 import { isMysql, isOceanBase, isPg, operators } from './model'
 export { isMysql } from './model'
 
 export function quote(e: Engine, name: string) {
-  if (!name || name.includes('\0')) throw new Error('无效的数据库对象名称')
+  if (!name || name.includes('\0')) throw new Error(tr('无效的数据库对象名称'))
   if (e === 'sqlserver') {
-    if (name.length > 128) throw new Error('SQL Server 标识符最多 128 个字符')
+    if (name.length > 128) throw new Error(tr('SQL Server 标识符最多 128 个字符'))
     return '[' + name.replaceAll(']', ']]') + ']'
   }
+  if (e === 'firebird' && Array.from(name).length > 63) throw Error(tr('Firebird 标识符最多 63 个字符'))
   if (e === 'oracle' && (name.includes('"') || new TextEncoder().encode(name).length > 128))
-    throw new Error('Oracle 标识符不能包含双引号，最多 128 字节')
+    throw new Error(tr('Oracle 标识符不能包含双引号，最多 128 字节'))
   const q = isMysql(e) ? '`' : '"'
   if (e === 'clickhouse') name = name.replaceAll('\\', '\\\\')
   return q + name.replaceAll(q, q + q) + q
@@ -21,21 +23,21 @@ export function tableName(e: Engine, name: string, schema?: string) {
 }
 // Only for SELECTs generated here. Never rewrite user SQL.
 export function limitSelect(e: Engine, sql: string, limit: number, join = ' ') {
-  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('返回行数无效')
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error(tr('返回行数无效'))
   if (e === 'sqlserver')
     return sql.replace(/^SELECT(?: DISTINCT)?\b/, (head) => head + ' TOP (' + limit + ')')
-  if (e === 'oracle') return sql + join + 'FETCH FIRST ' + limit + ' ROWS ONLY'
+  if (e === 'oracle' || e === 'firebird') return sql + join + 'FETCH FIRST ' + limit + ' ROWS ONLY'
   return sql + join + 'LIMIT ' + limit
 }
 export function literal(e: Engine, v: Cell) {
   if (v === null) return 'NULL'
   if (typeof v === 'number') {
-    if (!Number.isFinite(v)) throw new Error('数字超出范围')
+    if (!Number.isFinite(v)) throw new Error(tr('数字超出范围'))
     return String(v)
   }
   if (typeof v === 'boolean')
     return e === 'sqlserver' || e === 'oracle' ? (v ? '1' : '0') : v ? 'TRUE' : 'FALSE'
-  if (v.includes('\0')) throw new Error('文本中包含空字符，无法导出为 SQL')
+  if (v.includes('\0')) throw new Error(tr('文本中包含空字符，无法导出为 SQL'))
   if (e === 'oracle' && v.length > 1000 && new TextEncoder().encode(v).length > 4000) {
     // Portable Oracle text literals are limited by bytes. Split on Unicode
     // code points and promote each fragment to CLOB before concatenation.
@@ -70,7 +72,7 @@ export interface Statement {
 export function splitSql(source: string, engine: Engine = 'sqlite'): Statement[] {
   const out: Statement[] = []
   const mysql = isMysql(engine)
-  const pg = isPg(engine) || engine === 'duckdb'
+  const pg = isPg(engine) || engine === 'questdb' || engine === 'duckdb'
   const clickhouse = engine === 'clickhouse'
   const ms = engine === 'sqlserver'
   let start = 0,
@@ -250,7 +252,41 @@ export function verb(s: Statement) {
 }
 export function isRead(s: Statement) {
   const command = verb(s)
-  if (s.engine === 'sqlserver' || s.engine === 'oracle') {
+  if (
+    s.engine === 'questdb' &&
+    (!['SELECT', 'SHOW', 'EXPLAIN'].includes(command) ||
+      s.words.some((w) =>
+        [
+          'INSERT',
+          'UPDATE',
+          'DELETE',
+          'TRUNCATE',
+          'ALTER',
+          'DROP',
+          'CREATE',
+          'RENAME',
+          'BACKUP',
+          'SNAPSHOT',
+          'VACUUM',
+          'RESUME',
+          'CANCEL',
+          'COPY',
+          'REINDEX',
+          'REPAIR',
+          'SET',
+          'GRANT',
+          'REVOKE',
+          'CHECKPOINT',
+        ].includes(w),
+      ))
+  )
+    return false
+  if (
+    s.engine === 'firebird' &&
+    s.words.some((w) => ['GEN_ID', 'INTO', 'LOCK', 'RDB$SET_CONTEXT', 'RECREATE'].includes(w))
+  )
+    return false
+  if (s.engine === 'sqlserver' || s.engine === 'oracle' || s.engine === 'firebird') {
     if (command !== 'SELECT') return false
     if (
       s.words.some((w) =>
@@ -298,17 +334,19 @@ export function warning(s: Statement, production: boolean): string | undefined {
   const cmd = verb(s)
   if (
     s.words.includes('EXECUTABLE_COMMENT') ||
-    ['DROP', 'TRUNCATE', 'ALTER', 'REPLACE', 'ATTACH', 'DETACH'].includes(cmd)
+    ['DROP', 'TRUNCATE', 'ALTER', 'REPLACE', 'ATTACH', 'DETACH', 'RECREATE'].includes(cmd)
   )
-    return '涉及对象或数据变更'
+    return tr('涉及对象或数据变更')
   if (['DELETE', 'UPDATE'].includes(cmd) && !s.words.includes('WHERE'))
-    return '没有 WHERE 条件，可能影响整张表'
-  if (production && (!isRead(s) || s.words[0] === 'WITH')) return '将在生产环境执行变更'
+    return tr('没有 WHERE 条件，可能影响整张表')
+  if (production && (!isRead(s) || s.words[0] === 'WITH')) return tr('将在生产环境执行变更')
 }
 export function isDDL(s: Statement) {
-  return ['CREATE', 'DROP', 'RENAME', 'ALTER', 'TRUNCATE', 'REINDEX', 'COMMENT'].includes(verb(s))
+  return ['CREATE', 'DROP', 'RENAME', 'ALTER', 'TRUNCATE', 'REINDEX', 'COMMENT', 'RECREATE'].includes(verb(s))
 }
-export function isNumeric(type: string) {
+export function isNumeric(type: string, engine?: Engine) {
+  // LONG in Oracle stores text. Only QuestDB uses it for signed 64-bit integers.
+  if (engine === 'questdb' && /^(?:byte|short|long)$/i.test(type)) return true
   type = type.replace(/^LowCardinality\((.*)\)$/i, '$1').replace(/^Nullable\((.*)\)$/i, '$1')
   return (
     !/\[\d*\]$/.test(type) &&
@@ -318,19 +356,23 @@ export function isNumeric(type: string) {
   )
 }
 export function isBinary(type: string) {
-  return /blob|binary(?!_float|_double)|bytea|^bytes$|^image$|^rowversion$|^(?:long )?raw\b|^bfile$/i.test(
+  return /blob|^array$|binary(?!_float|_double)|bytea|^bytes$|^image$|^rowversion$|^(?:long )?raw\b|^bfile$/i.test(
     type,
   )
 }
-export function asCell(col: Column, input: string): Cell {
-  if (isNumeric(col.type)) {
+export function asCell(col: Column, input: string, engine?: Engine): Cell {
+  if (isNumeric(col.type, engine)) {
     if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(input.trim()))
-      throw new Error(`${col.name} 需要填写数字`)
-    if (/int/i.test(col.type) && !/^[+-]?\d+$/.test(input.trim())) throw new Error(`${col.name} 需要整数`)
+      throw new Error(tr('{0} 需要填写数字', col.name))
+    if (
+      (/int/i.test(col.type) || (engine === 'questdb' && /^(?:byte|short|long)$/i.test(col.type))) &&
+      !/^[+-]?\d+$/.test(input.trim())
+    )
+      throw new Error(tr('{0} 需要整数', col.name))
     return input.trim()
   }
   if (/^(bool|bit\b)/i.test(col.type)) {
-    if (!/^(true|false|1|0)$/i.test(input)) throw new Error(`${col.name} 需要 true 或 false`)
+    if (!/^(true|false|1|0)$/i.test(input)) throw new Error(tr('{0} 需要 true 或 false', col.name))
     return /true|1/i.test(input)
   }
   return input
@@ -347,7 +389,7 @@ export function vectorText(key: string) {
 }
 export function checkVectorFilter(e: Engine, type: string, op: string) {
   if (isVector(e, type) && !['eq', 'ne', 'isnull', 'notnull', 'contains', 'starts'].includes(op))
-    throw new Error('向量不支持大小比较。请在 SQL 中使用 L2_DISTANCE 等距离函数。')
+    throw new Error(tr('向量不支持大小比较。请在 SQL 中使用 L2_DISTANCE 等距离函数。'))
 }
 // Only normalize values when the destination column type is known. In
 // particular, preserve ISO-like strings in identifiers and free text.
@@ -365,7 +407,7 @@ export function columnValue(e: Engine, type: string, value: Cell) {
       items.length !== dimensions ||
       !items.every((v) => typeof v === 'number' && Number.isFinite(Math.fround(v)))
     )
-      throw new Error('请为 ' + type + ' 输入包含 ' + dimensions + ' 个有限数字的 JSON 数组')
+      throw new Error(tr('请为 ') + type + tr(' 输入包含 ') + dimensions + tr(' 个有限数字的 JSON 数组'))
     return value
   }
 
@@ -399,7 +441,9 @@ export class Binder {
               : 'String'
       return '{dbsail_' + this.values.length + ':' + type + '}'
     }
-    return isPg(this.engine) || this.engine === 'duckdb' ? '$' + this.values.length : '?'
+    return isPg(this.engine) || this.engine === 'questdb' || this.engine === 'duckdb'
+      ? '$' + this.values.length
+      : '?'
   }
   q(s: string) {
     return quote(this.engine, s)
@@ -408,13 +452,13 @@ export class Binder {
 export function bindStatement(engine: Engine, s: Statement, parameters: ParamValue[] = []) {
   if (!s.params.length) return { sql: s.sql, values: [] as Cell[] }
   const values = new Map(parameters.map((p) => [p.name, p.value]))
-  if (values.size !== parameters.length) throw new Error('参数名不能重复')
+  if (values.size !== parameters.length) throw new Error(tr('参数名不能重复'))
   let sql = '',
     pos = 0
   const bind = new Binder(engine),
     numbers = new Map<string, string>()
   for (const p of s.params) {
-    if (!values.has(p.name)) throw new Error('缺少 SQL 参数 :' + p.name)
+    if (!values.has(p.name)) throw new Error(tr('缺少 SQL 参数 :') + p.name)
     let marker = numbers.get(p.name)
     if (!marker) {
       const value = values.get(p.name)!
@@ -422,6 +466,17 @@ export function bindStatement(engine: Engine, s: Statement, parameters: ParamVal
       // CockroachDB cannot infer a standalone placeholder's type (SELECT :city).
       // Type only user parameters. Generated predicates and writes can infer their
       // types from the target column, including DECIMAL and UUID.
+      if (engine === 'firebird') {
+        const type =
+          typeof value === 'boolean'
+            ? 'BOOLEAN'
+            : typeof value === 'number'
+              ? Number.isSafeInteger(value)
+                ? 'BIGINT'
+                : 'DOUBLE PRECISION'
+              : 'VARCHAR(8191)'
+        marker = 'CAST(' + marker + ' AS ' + type + ')'
+      }
       if (engine === 'cockroachdb') {
         const type =
           typeof value === 'boolean'
@@ -435,7 +490,13 @@ export function bindStatement(engine: Engine, s: Statement, parameters: ParamVal
       }
     }
     // Oracle SQL binds positionally, including repeated placeholders.
-    if (isPg(engine) || engine === 'duckdb' || engine === 'clickhouse' || engine === 'sqlserver')
+    if (
+      isPg(engine) ||
+      engine === 'questdb' ||
+      engine === 'duckdb' ||
+      engine === 'clickhouse' ||
+      engine === 'sqlserver'
+    )
       numbers.set(p.name, marker)
     sql += s.sql.slice(pos, p.from) + marker
     pos = p.to
@@ -444,7 +505,7 @@ export function bindStatement(engine: Engine, s: Statement, parameters: ParamVal
 }
 export function findColumn(table: Table, name: string) {
   const col = table.columns.find((c) => c.name === name)
-  if (!col) throw new Error(`表 ${table.name} 中找不到列 ${name}，请刷新结构`)
+  if (!col) throw new Error(tr('表 {0} 中找不到列 {1}，请刷新结构', table.name, name))
   return col
 }
 export function textMatch(
@@ -455,6 +516,13 @@ export function textMatch(
   bind: (value: string) => string,
   columnType = '',
 ) {
+  if (e === 'firebird') {
+    const text = 'CAST(' + key + ' AS VARCHAR(8191))'
+    const marker = 'CAST(' + bind(value) + ' AS VARCHAR(8191))'
+    return start ? 'UPPER(' + text + ') STARTING WITH UPPER(' + marker + ')' : text + ' CONTAINING ' + marker
+  }
+  if (e === 'questdb')
+    return `strpos(lower(cast(${key} as string)), lower(cast(${bind(value)} as string))) ${start ? '= 1' : '> 0'}`
   if (e === 'clickhouse')
     return `positionCaseInsensitiveUTF8(toString(${key}), ${bind(value)}) ${start ? '= 1' : '> 0'}`
   const type = isMysql(e) ? 'CHAR' : e === 'sqlserver' ? 'NVARCHAR(MAX)' : 'TEXT'
@@ -506,7 +574,7 @@ export function pageSql(e: Engine, t: Table, p: Browse, preview = false) {
     if (matches.length) clauses.push('(' + matches.join(' OR ') + ')')
   }
   for (const f of p.filters) {
-    if (!Object.hasOwn(operators, f.op)) throw new Error('未知筛选条件')
+    if (!Object.hasOwn(operators, f.op)) throw new Error(tr('未知筛选条件'))
     const column = findColumn(t, f.column)
     checkVectorFilter(e, column.type, f.op)
     const k = q(f.column)
@@ -514,7 +582,8 @@ export function pageSql(e: Engine, t: Table, p: Browse, preview = false) {
       clauses.push(k + (f.op === 'isnull' ? ' IS NULL' : ' IS NOT NULL'))
     else if (f.op === 'contains' || f.op === 'starts') clauses.push(like(column, f.value, f.op === 'starts'))
     else if (e === 'oracle' && /^n?clob\b/i.test(column.type)) {
-      if (f.op !== 'eq' && f.op !== 'ne') throw new Error('Oracle 大文本列支持相等、不等、包含或开头筛选。')
+      if (f.op !== 'eq' && f.op !== 'ne')
+        throw new Error(tr('Oracle 大文本列支持相等、不等、包含或开头筛选。'))
       clauses.push(lobCompare(k, column.type, b.bind(f.value)) + (f.op === 'eq' ? ' = 0' : ' <> 0'))
     } else
       clauses.push(
@@ -529,9 +598,9 @@ export function pageSql(e: Engine, t: Table, p: Browse, preview = false) {
   if (p.sort) {
     const column = findColumn(t, p.sort.column)
     if (isVector(e, column.type))
-      throw new Error('向量列不能直接排序。请在 SQL 中按 L2_DISTANCE 等距离函数排序。')
+      throw new Error(tr('向量列不能直接排序。请在 SQL 中按 L2_DISTANCE 等距离函数排序。'))
     if (e === 'oracle' && /^(?:n?clob|blob)\b/i.test(column.type))
-      throw new Error('Oracle 大字段不能直接排序，请选择其他列。')
+      throw new Error(tr('Oracle 大字段不能直接排序，请选择其他列。'))
     keys.unshift(orderKey(p.sort.column) + (p.sort.desc ? ' DESC' : ' ASC'))
   }
   const order = keys.length ? ' ORDER BY ' + keys.join(', ') : ''
@@ -542,18 +611,27 @@ export function pageSql(e: Engine, t: Table, p: Browse, preview = false) {
     p.size > 50000 ||
     p.offset < 0
   )
-    throw new Error('分页范围无效')
+    throw new Error(tr('分页范围无效'))
   const paging =
-    e === 'sqlserver' || e === 'oracle'
+    e === 'sqlserver' || e === 'oracle' || e === 'firebird'
       ? (e === 'sqlserver' && !order ? ' ORDER BY (SELECT NULL)' : '') +
         ' OFFSET ' +
         p.offset +
         ' ROWS FETCH NEXT ' +
         p.size +
         ' ROWS ONLY'
-      : ' LIMIT ' + p.size + ' OFFSET ' + p.offset
+      : e === 'questdb'
+        ? ' LIMIT ' + p.offset + ', ' + (p.offset + p.size)
+        : ' LIMIT ' + p.size + ' OFFSET ' + p.offset
   return {
     count: (e === 'sqlserver' ? 'SELECT COUNT_BIG(*)' : 'SELECT COUNT(*)') + base,
+    // A bounded sample requires neither COUNT(*) nor a sort of all matches.
+    sample: (columns: string[]) =>
+      limitSelect(
+        e,
+        'SELECT ' + columns.map((name) => projected(e, findColumn(t, name))).join(', ') + base,
+        p.size,
+      ),
     all: (columns: string[], local = false) =>
       'SELECT ' +
       columns
@@ -569,7 +647,7 @@ export function pageSql(e: Engine, t: Table, p: Browse, preview = false) {
   }
 }
 export function changeSql(e: Engine, table: Table, change: Change, preview = false) {
-  if (table.kind !== 'table') throw new Error('视图仅支持浏览')
+  if (table.kind !== 'table') throw new Error(tr('视图仅支持浏览'))
   const b = new Binder(e, preview),
     q = (s: string) => b.q(s),
     target = tableName(e, table.name, table.schema)
@@ -578,15 +656,15 @@ export function changeSql(e: Engine, table: Table, change: Change, preview = fal
   for (const name of names) {
     const col = findColumn(table, name)
     if (e === 'oracle' && change.values[name] === '')
-      throw new Error('Oracle 会把空字符串存为 NULL，请明确设置 NULL 或输入内容。')
-    if (e === 'sqlserver' && col.auto) throw new Error('SQL Server 标识列由数据库生成，不能直接修改')
-    if (col.generated || isBinary(col.type)) throw new Error(`${name} 是生成列或二进制列，不能直接编辑`)
+      throw new Error(tr('Oracle 会把空字符串存为 NULL，请明确设置 NULL 或输入内容。'))
+    if (e === 'sqlserver' && col.auto) throw new Error(tr('SQL Server 标识列由数据库生成，不能直接修改'))
+    if (col.generated || isBinary(col.type)) throw new Error(tr('{0} 是生成列或二进制列，不能直接编辑', name))
   }
   let sql: string
   if (change.action === 'insert') {
     if (e === 'oracle' && !names.length) {
       const first = table.columns.find((c) => !c.generated)
-      if (!first) throw new Error('该表没有可插入的字段')
+      if (!first) throw new Error(tr('该表没有可插入的字段'))
       return { sql: 'INSERT INTO ' + target + ' (' + q(first.name) + ') VALUES (DEFAULT)', params: b.values }
     }
     sql =
@@ -598,11 +676,11 @@ export function changeSql(e: Engine, table: Table, change: Change, preview = fal
           : 'DEFAULT VALUES')
   } else {
     if (!table.columns.some((c) => c.pk) || change.original?.length !== table.columns.length)
-      throw new Error('缺少主键或原始行，请刷新数据')
+      throw new Error(tr('缺少主键或原始行，请刷新数据'))
     if (change.action === 'delete') sql = `DELETE FROM ${target}`
     else if (change.action === 'update' && names.length) {
       sql = `UPDATE ${target} SET ` + names.map((n) => `${q(n)} = ${valueFor(n)}`).join(', ')
-    } else throw new Error('没有可更新的字段')
+    } else throw new Error(tr('没有可更新的字段'))
     // Include the old column values so someone else's edit cannot be overwritten silently.
     const where = table.columns
       .map((c, i) => {
@@ -616,7 +694,7 @@ export function changeSql(e: Engine, table: Table, change: Change, preview = fal
         )
           return q(c.name) + ' = CONVERT(binary(8), ' + b.bind(val) + ', 1)'
         if (isBinary(c.type)) {
-          if (c.pk) throw new Error('二进制主键不支持行编辑')
+          if (c.pk) throw new Error(tr('二进制主键不支持行编辑'))
           return ''
         }
         const key = e === 'postgres' && /^(json|xml)$/i.test(c.type) ? q(c.name) + '::text' : q(c.name)
@@ -650,7 +728,7 @@ export function changeSql(e: Engine, table: Table, change: Change, preview = fal
         return `${key} = ${b.bind(val)}`
       })
       .filter(Boolean)
-    if (!where.length) throw new Error('无法唯一标识行')
+    if (!where.length) throw new Error(tr('无法唯一标识行'))
     sql += ' WHERE ' + where.join(' AND ')
   }
   return { sql, params: b.values }

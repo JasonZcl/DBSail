@@ -1,4 +1,6 @@
+import { tr } from '../shared/i18n'
 import { randomBytes } from 'node:crypto'
+import { valueFields, valueScope, summarizeMatches } from '../shared/catalogTools'
 import { compareTables } from './match'
 import { copySql } from '../shared/copy'
 import {
@@ -47,6 +49,11 @@ import { DuckDriver } from './drivers/duckdb'
 import { OracleDriver } from './drivers/oracle'
 import { SqlServerDriver } from './drivers/sqlserver'
 import { ClickHouseDriver } from './drivers/clickhouse'
+import { SearchDriver } from './drivers/search'
+import { PrometheusDriver } from './drivers/prometheus'
+import { NeoDriver } from './drivers/neo4j'
+import { FirebirdDriver } from './drivers/firebird'
+import { QuestDriver } from './drivers/questdb'
 import { MongoDriver } from './drivers/mongodb'
 import { RedisDriver } from './drivers/redis'
 
@@ -63,6 +70,12 @@ const drivers = {
   clickhouse: ClickHouseDriver,
   redis: RedisDriver,
   mongodb: MongoDriver,
+  opensearch: SearchDriver,
+  elasticsearch: SearchDriver,
+  neo4j: NeoDriver,
+  prometheus: PrometheusDriver,
+  questdb: QuestDriver,
+  firebird: FirebirdDriver,
   sqlserver: SqlServerDriver,
   oracle: OracleDriver,
 } satisfies Record<Engine, typeof Driver>
@@ -82,17 +95,23 @@ const explainPrefix: Record<Engine, string> = {
   oracle: '',
   redis: '',
   mongodb: '',
+  opensearch: '',
+  elasticsearch: '',
+  neo4j: '',
+  prometheus: '',
+  questdb: 'EXPLAIN ',
+  firebird: '',
 }
 
 const elapsed = (start: number) => Math.round((performance.now() - start) * 10) / 10
 export function errorText(err: unknown) {
   const text = err instanceof Error ? err.message : String(err)
   if (text.includes('allowPublicKeyRetrieval'))
-    return 'MySQL 要求验证服务器身份。请在连接设置中启用 TLS 或提供可信的服务器公钥。'
+    return tr('MySQL 要求验证服务器身份。请在连接设置中启用 TLS 或提供可信的服务器公钥。')
   if (text.includes('ECONNREFUSED'))
-    return '连接被拒绝，请确认数据库已启动，主机和端口正确。' + text.replace(/^connect /, '')
-  if (text.includes('ENOTFOUND')) return '找不到主机，请检查主机地址。'
-  if (/self.signed certificate/i.test(text)) return '服务器证书不受信任，请在连接设置里配置 CA 证书。'
+    return tr('连接被拒绝，请确认数据库已启动，主机和端口正确。') + text.replace(/^connect /, '')
+  if (text.includes('ENOTFOUND')) return tr('找不到主机，请检查主机地址。')
+  if (/self.signed certificate/i.test(text)) return tr('服务器证书不受信任，请在连接设置里配置 CA 证书。')
   return text.slice(0, 3000)
 }
 export class Session {
@@ -112,7 +131,7 @@ export class Session {
     sshSecret?: string,
   ) {
     const DriverType = drivers[p.engine]
-    if (!DriverType) throw new Error('不支持的数据库引擎')
+    if (!DriverType) throw new Error(tr('不支持的数据库引擎'))
     if (p.ssh) this.tunnel = new Tunnel(p, sshSecret)
     this.db = new DriverType(p, password, this.tunnel)
   }
@@ -162,35 +181,41 @@ export class Session {
   }
   private table(name: string): Table {
     const t = this.schema?.tables.find((t) => t.name === name)
-    if (!t) throw new Error('对象不存在，请刷新数据库结构')
+    if (!t) throw new Error(tr('对象不存在，请刷新数据库结构'))
     return t
   }
   private assertWrite() {
-    if (this.p.readOnly || queryOnly(this.p.engine)) throw new Error('此连接为只读，不能写入数据')
-    if (this.failedTx) throw new Error('当前事务已出错，请先回滚')
+    if (this.p.readOnly || queryOnly(this.p.engine)) throw new Error(tr('此连接为只读，不能写入数据'))
+    if (this.failedTx) throw new Error(tr('当前事务已出错，请先回滚'))
   }
   private checkCanceled() {
-    if (this.canceled) throw new Error('操作已取消')
+    if (this.canceled) throw new Error(tr('操作已取消'))
   }
   async execute(args: ExecArgs) {
-    if (this.db instanceof RedisDriver) throw new Error('Redis 请使用键浏览器，不支持 SQL。')
-    if (this.db instanceof MongoDriver) throw new Error('MongoDB 请使用文档浏览器，不支持 SQL。')
+    if (
+      this.db instanceof SearchDriver ||
+      this.db instanceof NeoDriver ||
+      this.db instanceof PrometheusDriver
+    )
+      throw new Error(tr('请使用此连接的专用浏览器，不支持 SQL。'))
+    if (this.db instanceof RedisDriver) throw new Error(tr('Redis 请使用键浏览器，不支持 SQL。'))
+    if (this.db instanceof MongoDriver) throw new Error(tr('MongoDB 请使用文档浏览器，不支持 SQL。'))
     this.canceled = false
-    if (!args.sql?.trim() || args.sql.length > MAX_SQL) throw new Error('SQL 为空或超过长度上限')
+    if (!args.sql?.trim() || args.sql.length > MAX_SQL) throw new Error(tr('SQL 为空或超过长度上限'))
     if (!Number.isSafeInteger(args.maxRows) || args.maxRows < 1 || args.maxRows > MAX_QUERY)
-      throw new Error('结果行数限制无效')
+      throw new Error(tr('结果行数限制无效'))
     const statements = splitSql(args.sql, this.p.engine)
-    if (!statements.length) throw new Error('没有可执行的 SQL')
-    if (statements.length > 300) throw new Error('一次最多运行 300 条语句。批量写入请使用导入工具。')
+    if (!statements.length) throw new Error(tr('没有可执行的 SQL'))
+    if (statements.length > 300) throw new Error(tr('一次最多运行 300 条语句。批量写入请使用导入工具。'))
     if (
       args.explain &&
       (statements.length !== 1 ||
         !['SELECT', 'DELETE', 'UPDATE', 'INSERT', 'MERGE'].includes(verb(statements[0])))
     )
-      throw new Error('请选择一条可以分析执行计划的语句')
+      throw new Error(tr('请选择一条可以分析执行计划的语句'))
     const e = this.p.engine
-    if (args.explain && (e === 'oracle' || e === 'sqlserver') && !isRead(statements[0]))
-      throw new Error('请选择一条 SELECT 查询来分析执行计划')
+    if (args.explain && (e === 'oracle' || e === 'sqlserver' || e === 'firebird') && !isRead(statements[0]))
+      throw new Error(tr('请选择一条 SELECT 查询来分析执行计划'))
     for (const s of statements) {
       const cmd = verb(s)
       if (
@@ -200,8 +225,17 @@ export class Session {
         (cmd === 'SET' &&
           s.words.some((w) => ['AUTOCOMMIT', 'TRANSACTION', 'SEARCH_PATH', 'NAMES'].includes(w)))
       )
-        throw new Error('请使用工具栏中的事务或连接设置，保持会话状态一致')
-      if (cmd === 'USE') throw new Error('请在连接配置里切换数据库，保持事务和会话设置一致')
+        throw new Error(tr('请使用工具栏中的事务或连接设置，保持会话状态一致'))
+      if (cmd === 'USE') throw new Error(tr('请在连接配置里切换数据库，保持事务和会话设置一致'))
+      if (
+        e === 'firebird' &&
+        (['SET', 'EXECUTE', 'DECLARE'].includes(cmd) ||
+          (['CREATE', 'RECREATE', 'ALTER'].includes(cmd) &&
+            s.words
+              .slice(1, 4)
+              .some((w) => ['TRIGGER', 'PROCEDURE', 'FUNCTION', 'PACKAGE', 'DATABASE'].includes(w))))
+      )
+        throw Error(tr('请使用普通 Firebird SQL，事务由工具栏管理，暂不支持 PSQL 脚本。'))
       if (e === 'sqlserver') {
         // T-SQL allows statements to follow one another without a semicolon.
         // Keep transaction and result-count settings under driver control.
@@ -226,7 +260,7 @@ export class Session {
           ) ||
           cmd === 'SET'
         )
-          throw new Error('请通过工具栏管理事务和连接设置，并使用分号或 GO 分隔 SQL Server 语句。')
+          throw new Error(tr('请通过工具栏管理事务和连接设置，并使用分号或 GO 分隔 SQL Server 语句。'))
         if (
           cmd === 'SELECT' &&
           s.words.some((w) =>
@@ -245,11 +279,11 @@ export class Session {
             ].includes(w),
           )
         )
-          throw new Error('请使用分号或独占一行的 GO 分隔 SQL Server 语句。')
+          throw new Error(tr('请使用分号或独占一行的 GO 分隔 SQL Server 语句。'))
       }
       if (e === 'oracle') {
         if ((cmd === 'ALTER' && s.words[1] === 'SESSION') || (cmd === 'SET' && s.words[1] === 'ROLE'))
-          throw new Error('请在连接设置中选择 Oracle 架构，保留当前会话格式。')
+          throw new Error(tr('请在连接设置中选择 Oracle 架构，保留当前会话格式。'))
         if (
           cmd === 'DECLARE' ||
           cmd === 'CALL' ||
@@ -258,9 +292,9 @@ export class Session {
               .slice(1, 6)
               .some((w) => ['PROCEDURE', 'PACKAGE', 'FUNCTION', 'TRIGGER', 'TYPE'].includes(w)))
         )
-          throw new Error('当前仅支持 Oracle SQL，不支持 PL/SQL 脚本。')
+          throw new Error(tr('当前仅支持 Oracle SQL，不支持 PL/SQL 脚本。'))
         if (this.tx && !['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'MERGE'].includes(cmd))
-          throw new Error('此操作可能隐式提交事务，请先提交或回滚')
+          throw new Error(tr('此操作可能隐式提交事务，请先提交或回滚'))
       }
       if (this.p.engine === 'cockroachdb') {
         const sessionChange =
@@ -268,11 +302,11 @@ export class Session {
           (this.tx ||
             /\b(?:database|schema|search_path|autocommit_before_ddl|strict_ddl_atomicity)\b/i.test(s.sql))
         if (sessionChange || cmd === 'RESET' || cmd === 'DISCARD')
-          throw new Error('此设置会影响 CockroachDB 事务或当前数据库，请使用连接设置。')
+          throw new Error(tr('此设置会影响 CockroachDB 事务或当前数据库，请使用连接设置。'))
       }
       if ((this.p.readOnly || queryOnly(this.p.engine)) && !isRead(s))
-        throw new Error('此连接为只读，仅支持查询')
-      if (this.failedTx) throw new Error('当前事务已出错，请先回滚')
+        throw new Error(tr('此连接为只读，仅支持查询'))
+      if (this.failedTx) throw new Error(tr('当前事务已出错，请先回滚'))
       if (
         this.tx &&
         isMysql(this.p.engine) &&
@@ -289,9 +323,9 @@ export class Session {
           'VALUES',
         ].includes(cmd)
       )
-        throw new Error('此操作可能隐式提交事务，请先提交或回滚')
+        throw new Error(tr('此操作可能隐式提交事务，请先提交或回滚'))
       if (!args.approved && !args.explain && warning(s, this.p.env === 'prod'))
-        throw new Error('请确认高风险语句后再执行')
+        throw new Error(tr('请确认高风险语句后再执行'))
     }
     const prepared = statements.map((s) => bindStatement(this.p.engine, s, args.parameters))
     const reply: QueryReply = { results: [], transaction: this.tx, schemaChanged: false }
@@ -303,7 +337,10 @@ export class Session {
       try {
         this.checkCanceled()
         const res =
-          args.explain && (this.db instanceof SqlServerDriver || this.db instanceof OracleDriver)
+          args.explain &&
+          (this.db instanceof SqlServerDriver ||
+            this.db instanceof OracleDriver ||
+            this.db instanceof FirebirdDriver)
             ? await this.db.explain(prepared[i].sql, prepared[i].values)
             : await this.db.query(
                 prefix + prepared[i].sql,
@@ -314,7 +351,7 @@ export class Session {
         if (isDDL(s) && !args.explain) reply.schemaChanged = true
         bytes += res.rows.reduce((n, r) => n + rowCost(r), 0)
         if (bytes > MAX_BYTES && reply.results.length)
-          throw new Error('多个结果集的总大小超过 24 MB，后续语句未执行。请减少查询行数。')
+          throw new Error(tr('多个结果集的总大小超过 24 MB，后续语句未执行。请减少查询行数。'))
         reply.results.push({ ...res, sql, explained: args.explain, duration: elapsed(start) })
       } catch (err) {
         // A deadlock or ON CONFLICT ROLLBACK can end a manual transaction
@@ -335,13 +372,13 @@ export class Session {
   }
   async transaction(action: TxOp) {
     if (action === 'begin') {
-      if (this.tx) throw new Error('事务已开启')
+      if (this.tx) throw new Error(tr('事务已开启'))
       this.assertWrite()
       await this.db.transaction(action)
       this.tx = true
     } else {
-      if (!this.tx) throw new Error('没有正在进行的事务')
-      if (action === 'commit' && this.failedTx) throw new Error('事务发生过错误，请回滚后重试')
+      if (!this.tx) throw new Error(tr('没有正在进行的事务'))
+      if (action === 'commit' && this.failedTx) throw new Error(tr('事务发生过错误，请回滚后重试'))
       try {
         if (action !== 'rollback' || !(this.db instanceof SqliteDriver) || this.db.inTransaction)
           await this.db.transaction(action)
@@ -350,7 +387,7 @@ export class Session {
         // the transaction, while PostgreSQL may already be in autocommit.
         // Pin the UI to recovery until rollback succeeds or it disconnects.
         this.failedTx = true
-        throw new Error(errorText(error) + '。事务未正常结束，请先回滚并核对数据。')
+        throw new Error(errorText(error) + tr('。事务未正常结束，请先回滚并核对数据。'))
       }
       this.tx = false
       this.failedTx = false
@@ -370,7 +407,7 @@ export class Session {
         return result
       } catch (error) {
         this.failedTx = true
-        throw new Error(errorText(error) + '。请回滚当前 DuckDB 事务。')
+        throw new Error(errorText(error) + tr('。请回滚当前 DuckDB 事务。'))
       }
     }
     await this.db.transaction(nested ? 'save' : 'begin')
@@ -385,7 +422,7 @@ export class Session {
         if (nested) await this.db.transaction('release')
       } catch {
         this.failedTx = nested
-        throw new Error(errorText(err) + '。回滚失败，请断开连接并核对数据。')
+        throw new Error(errorText(err) + tr('。回滚失败，请断开连接并核对数据。'))
       }
       throw err
     }
@@ -393,13 +430,26 @@ export class Session {
   async ddl(name: string) {
     return this.db.ddl(this.table(name))
   }
+  private async findValue(args: Params<'findValue'>) {
+    if (this.tx) throw new Error(tr('请先结束当前事务再跨表查找。'))
+    const table = this.table(args.table)
+    const fields = valueFields(table, args.column)
+    if (!fields.length) throw new Error(tr('找不到可检索字段，二进制字段不参与搜索。'))
+    const names = [
+      ...new Set([...fields, ...table.columns.filter((c) => c.pk && !isBinary(c.type))].map((c) => c.name)),
+    ]
+    const scope = { table: table.name, ...valueScope(args.text, args.column), size: 11 }
+    const query = pageSql(this.p.engine, table, scope)
+    const grid = await this.db.query(query.sample(names), query.params, 11)
+    return summarizeMatches(grid, table, names, args.text)
+  }
   async browse(args: Params<'browse'>) {
     const table = this.table(args.table)
     const start = performance.now()
     const query = pageSql(this.p.engine, table, args)
     const count = Number((await this.db.query(query.count, query.params)).rows[0][0])
     const grid = await this.db.query(query.sql, query.params, args.size)
-    if (grid.more) throw new Error('本页数据过大，请减小每页行数')
+    if (grid.more) throw new Error(tr('本页数据过大，请减小每页行数'))
     grid.fields = table.columns.map((c, i) => ({
       name: c.name,
       type: c.type,
@@ -410,25 +460,26 @@ export class Session {
   async apply(args: Params<'apply'>) {
     this.assertWrite()
     const table = this.table(args.table)
-    if (table.transactional === false) throw new Error('目标表不支持事务，无法安全提交表格变更')
-    if (!args.changes.length || args.changes.length > 1000) throw new Error('每次可提交 1 至 1000 条变更')
+    if (table.transactional === false) throw new Error(tr('目标表不支持事务，无法安全提交表格变更'))
+    if (!args.changes.length || args.changes.length > 1000) throw new Error(tr('每次可提交 1 至 1000 条变更'))
     return this.atomic(async () => {
       for (const [i, change] of args.changes.entries()) {
         this.checkCanceled()
         const { sql, params } = changeSql(this.p.engine, table, change)
         const result = await this.db.query(sql, params)
-        if (result.warningCount) throw new Error('数据库报告写入警告，已停止以避免数据截断。请检查字段定义。')
+        if (result.warningCount)
+          throw new Error(tr('数据库报告写入警告，已停止以避免数据截断。请检查字段定义。'))
         if (result.affected !== 1)
-          throw new Error(`第 ${i + 1} 项没有匹配到唯一的原始记录，可能已被修改。请刷新后重试。`)
+          throw new Error(tr('第 {0} 项没有匹配到唯一的原始记录，可能已被修改。请刷新后重试。', i + 1))
       }
       return args.changes.length
     })
   }
   private readSql(tableName: string, columns: string[], view?: Browse, local = false) {
-    if (this.failedTx) throw new Error('请先回滚当前事务')
+    if (this.failedTx) throw new Error(tr('请先回滚当前事务'))
     const table = this.table(tableName)
     for (const name of columns)
-      if (isBinary(findColumn(table, name).type)) throw new Error('请排除二进制字段 ' + name)
+      if (isBinary(findColumn(table, name).type)) throw new Error(tr('请排除二进制字段 ') + name)
     const plan = pageSql(this.p.engine, table, {
       table: tableName,
       offset: 0,
@@ -440,7 +491,7 @@ export class Session {
     return { sql: plan.all(columns, local), params: plan.params }
   }
   async startRead({ table, columns, view }: { table: string; columns: string[]; view?: Browse }) {
-    if (this.reader) throw new Error('已有读取任务')
+    if (this.reader) throw new Error(tr('已有读取任务'))
     const { sql, params } = this.readSql(table, columns, view)
     this.reader = this.db.stream(sql, params)
   }
@@ -456,13 +507,13 @@ export class Session {
           break
         }
         if (r.value.some((v) => v instanceof Uint8Array))
-          throw new Error('结果含二进制值，请排除该列或将其转成文本。')
+          throw new Error(tr('结果含二进制值，请排除该列或将其转成文本。'))
         const data = r.value.map(cell)
         const size =
-          this.db instanceof MongoDriver && typeof data[0] === 'string'
+          (this.db instanceof MongoDriver || this.db instanceof SearchDriver) && typeof data[0] === 'string'
             ? Buffer.byteLength(data[0])
             : rowCost(data)
-        if (size > MAX_BYTES) throw new Error('单行超过 24 MB，请排除超大列')
+        if (size > MAX_BYTES) throw new Error(tr('单行超过 24 MB，请排除超大列'))
         rows.push(data)
         bytes += size
       }
@@ -481,7 +532,7 @@ export class Session {
   }
   async importRows(args: Params<'import'>) {
     const { rows } = args
-    if (rows.length < 1 || rows.length > MAX_BATCH) throw new Error(`一次可导入 1 至 ${MAX_BATCH} 行`)
+    if (rows.length < 1 || rows.length > MAX_BATCH) throw new Error(tr('一次可导入 1 至 {0} 行', MAX_BATCH))
     return this.writeRows(args, async (n) => (n ? [] : rows))
   }
   async receive(args: Transfer, pull: PullRows) {
@@ -500,45 +551,53 @@ export class Session {
   private async writeRows(
     args: Pick<Params<'import'>, 'table' | 'columns' | 'create'>,
     pull: PullRows,
-    transfer?: Transfer,
+    transfer?: Pick<Transfer, 'limit' | 'expected'>,
     local?: { sql: string; params: Cell[] },
   ) {
     this.assertWrite()
     const e = this.p.engine
     const { columns, create } = args
     const table = create ? undefined : this.table(args.table)
-    if (table?.transactional === false) throw new Error('目标表不支持事务，无法安全导入')
+    if (table?.transactional === false) throw new Error(tr('目标表不支持事务，无法安全导入'))
     if ((table && table.kind !== 'table') || !columns.length || new Set(columns).size !== columns.length)
-      throw new Error('请选择有效的目标表和字段')
+      throw new Error(tr('请选择有效的目标表和字段'))
     if (create) {
       if (this.schema?.tables.some((t) => t.name === args.table))
-        throw new Error('目标对象已存在，请更换表名')
+        throw new Error(tr('目标对象已存在，请更换表名'))
       if (create.length !== columns.length || create.some((c, i) => c.name !== columns[i]))
-        throw new Error('新表结构和导入列不匹配')
-      if (this.tx && implicitDdl(e)) throw new Error('新建表会隐式提交事务，请先提交或回滚')
+        throw new Error(tr('新表结构和导入列不匹配'))
+      if (this.tx && e === 'firebird') throw new Error(tr('创建新表前请先提交或回滚当前事务。'))
+      if (this.tx && implicitDdl(e)) throw new Error(tr('新建表会隐式提交事务，请先提交或回滚'))
       copySql(e, args.table, create, this.p.schema)
     }
     if (table)
       for (const name of columns) {
         const c = findColumn(table, name)
         if (c.generated || (e === 'sqlserver' && c.auto) || isBinary(c.type))
-          throw new Error(`不能导入 ${name} 列`)
+          throw new Error(tr('不能导入 {0} 列', name))
       }
     const types = create ? create.map((c) => c.type) : columns.map((n) => findColumn(table!, n).type)
     const batchSize = Math.max(1, Math.min(250, Math.floor(900 / columns.length)))
     // MySQL and Oracle implicitly commit CREATE TABLE. Load a private staging table
     // first and publish it with RENAME only after the data has committed.
     const staging = !!create && implicitDdl(e)
+    // Firebird cannot see a new table in prepared statements until DDL
+    // commits. Never drop a published table on failure. Another connection
+    // could have written to it between creation and rollback.
+    const separateCreate = !!create && e === 'firebird'
     const destination = staging
       ? 'dbsail_load_' + randomBytes(e === 'oracle' ? 9 : 12).toString('hex')
       : args.table
     const prefix = `INSERT INTO ${tableName(e, destination, this.p.schema)} (${columns.map((n) => quote(e, n)).join(', ')}) `
     const write = () =>
       this.atomic(async () => {
-        if (create && !staging) await this.db.query(copySql(e, destination, create, this.p.schema))
+        if (create && !staging && !separateCreate)
+          await this.db.query(copySql(e, destination, create, this.p.schema))
         const checkWarning = (n?: number) => {
           if (n)
-            throw new Error('数据库报告 ' + n + ' 条写入警告，已停止以避免数据丢失。请核对字段类型和长度。')
+            throw new Error(
+              tr('数据库报告 ') + n + tr(' 条写入警告，已停止以避免数据丢失。请核对字段类型和长度。'),
+            )
         }
         let tally = 0
         if (local) {
@@ -551,29 +610,39 @@ export class Session {
             this.checkCanceled()
             const rows = await pull(tally)
             if (!rows.length) break
-            if (transfer && tally + rows.length > transfer.limit) throw new Error('来源行数超过传输上限')
+            if (transfer && tally + rows.length > transfer.limit) throw new Error(tr('来源行数超过传输上限'))
             for (let start = 0; start < rows.length; start += batchSize) {
               this.checkCanceled()
               const slice = rows.slice(start, start + batchSize)
-              if (slice.some((row) => row.length !== columns.length)) throw new Error('列数与数据不匹配')
+              if (slice.some((row) => row.length !== columns.length)) throw new Error(tr('列数与数据不匹配'))
               try {
                 const r = await this.db.insertMany(prefix, slice, types)
                 checkWarning(r.warningCount)
-                if (r.affected !== slice.length) throw new Error(`实际写入 ${r.affected} 行，与预期不符`)
+                if (r.affected !== slice.length)
+                  throw new Error(tr('实际写入 {0} 行，与预期不符', r.affected))
                 tally += r.affected
               } catch (err) {
-                throw new Error(`第 ${tally + 1}–${tally + slice.length} 行：${errorText(err)}`)
+                throw new Error(tr('第 {0}–{1} 行：{2}', tally + 1, tally + slice.length, errorText(err)))
               }
             }
           }
         }
         if (transfer) {
-          if (!tally) throw new Error('来源表没有数据')
+          if (!tally) throw new Error(tr('来源表没有数据'))
           if (tally > transfer.limit || (transfer.expected !== undefined && tally !== transfer.expected))
-            throw new Error('来源行数与预览不同或超出上限，已停止传输。请刷新后重试。')
+            throw new Error(tr('来源行数与预览不同或超出上限，已停止传输。请刷新后重试。'))
         }
         return tally
       })
+    if (create && separateCreate) {
+      this.checkCanceled()
+      await this.db.query(copySql(e, destination, create, this.p.schema))
+      try {
+        return await write()
+      } catch (error) {
+        throw new Error(tr('Firebird 已创建表 {0}，请检查该表后重试。{1}', destination, errorText(error)))
+      }
+    }
     if (!create || !staging) return write()
     await this.db.query(copySql(e, destination, create, this.p.schema))
     try {
@@ -589,32 +658,48 @@ export class Session {
       try {
         await this.db.query('DROP TABLE ' + quote(e, destination) + (e === 'oracle' ? ' PURGE' : ''))
       } catch {
-        throw new Error(errorText(error) + '。请检查中间表 ' + destination)
+        throw new Error(errorText(error) + tr('。请检查中间表 ') + destination)
       }
       throw error
     }
   }
   async dispatch(method: string, args: any, pull: PullRows, report: (done: number, total: number) => void) {
+    if (method === 'metricQuery' || method === 'metricLabels') {
+      if (!(this.db instanceof PrometheusDriver)) throw Error(tr('请先连接 Prometheus'))
+      return method === 'metricQuery' ? this.db.metrics(args) : this.db.labels(args)
+    }
+    if (method === 'graphQuery') {
+      if (!(this.db instanceof NeoDriver)) throw new Error(tr('请先连接 Neo4j'))
+      return this.db.graph(args)
+    }
+    if (method === 'indexSearch' || method === 'indexSchema' || method === 'startIndexRead') {
+      if (!(this.db instanceof SearchDriver)) throw new Error(tr('请先连接 Elasticsearch 或 OpenSearch'))
+      if (method === 'indexSchema') return this.db.mapping(args.index)
+      if (method === 'indexSearch') return this.db.search(args)
+      if (this.reader) throw new Error(tr('已有读取任务'))
+      this.reader = this.db.documents(args)
+      return
+    }
     if (
       method === 'mongoFind' ||
       method === 'mongoIndexes' ||
       method === 'mongoCount' ||
       method === 'startMongoRead'
     ) {
-      if (!(this.db instanceof MongoDriver)) throw new Error('请先连接 MongoDB')
+      if (!(this.db instanceof MongoDriver)) throw new Error(tr('请先连接 MongoDB'))
       if (method === 'mongoFind') return this.db.find(args)
       if (method === 'mongoCount') return this.db.count(args)
       if (method === 'mongoIndexes') return this.db.indexes(args.collection)
-      if (this.reader) throw new Error('已有读取任务')
+      if (this.reader) throw new Error(tr('已有读取任务'))
       this.reader = this.db.documents(args)
       return
     }
     if (method === 'redisScan' || method === 'redisRead') {
-      if (!(this.db instanceof RedisDriver)) throw new Error('请先连接 Redis')
+      if (!(this.db instanceof RedisDriver)) throw new Error(tr('请先连接 Redis'))
       return method === 'redisScan' ? this.db.scan(args) : this.db.read(args)
     }
     if (this.needsRollback && !['catalog', 'transaction', 'stopRead'].includes(method))
-      throw new Error('当前事务已出错，请先回滚')
+      throw new Error(tr('当前事务已出错，请先回滚'))
     switch (method) {
       case 'connect':
         return this.connect()
@@ -623,7 +708,7 @@ export class Session {
       case 'probe':
         return this.db.probe()
       case 'createDuckFile':
-        if (!(this.db instanceof DuckDriver)) throw new Error('需要 DuckDB 文件')
+        if (!(this.db instanceof DuckDriver)) throw new Error(tr('需要 DuckDB 文件'))
         return this.db.createFile()
       case 'catalog':
         return this.refresh()
@@ -631,6 +716,8 @@ export class Session {
         return this.execute(args)
       case 'transaction':
         return this.transaction(args.action)
+      case 'findValue':
+        return this.findValue(args)
       case 'browse':
         return this.readInSession(() => this.browse(args))
       case 'ddl':
@@ -643,15 +730,15 @@ export class Session {
             this.checkCanceled()
             report(done, total)
           })
-        if (!(this.db instanceof SqliteDriver)) throw new Error('仅支持本地文件数据库')
+        if (!(this.db instanceof SqliteDriver)) throw new Error(tr('仅支持本地文件数据库'))
         await this.db.open()
         return this.db.backup(args.path, args.maxBytes, () => {})
       case 'checkDump':
-        if (this.tx) throw new Error('备份前请先提交或回滚当前事务')
+        if (this.tx) throw new Error(tr('备份前请先提交或回滚当前事务'))
         return
       case 'backup':
-        if (!(this.db instanceof SqliteDriver)) throw new Error('仅支持备份 SQLite 数据库')
-        if (this.tx) throw new Error('备份前请先提交或回滚当前事务')
+        if (!(this.db instanceof SqliteDriver)) throw new Error(tr('仅支持备份 SQLite 数据库'))
+        if (this.tx) throw new Error(tr('备份前请先提交或回滚当前事务'))
         this.canceled = false
         return this.db.backup(args.path, args.maxBytes, (done, total) => {
           this.checkCanceled()
@@ -667,12 +754,15 @@ export class Session {
         return this.readNext()
       case 'stopRead':
         return this.stopRead()
+      case 'receiveImport':
+        if (this.tx) throw new Error(tr('请先结束手动事务再使用分批导入。'))
+        return this.writeRows(args, pull, { limit: args.expected, expected: args.expected })
       case 'receive':
         return this.receive(args, pull)
       case 'import':
         return this.importRows(args)
       default:
-        throw new Error('不支持的数据库操作')
+        throw new Error(tr('不支持的数据库操作'))
     }
   }
 }

@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { useMemo, useState } from 'react'
 import { Braces, Copy, FileCode2, ListChecks, Plus, X } from 'lucide-react'
 import { operators, type Operator } from '../shared/model'
@@ -65,7 +66,7 @@ export default function Builder({ profile, name }: { profile: string; name?: str
   }
   return (
     <Modal
-      title="可视化查询"
+      title={tr('可视化查询')}
       icon={ListChecks}
       width={923}
       footer={
@@ -74,7 +75,7 @@ export default function Builder({ profile, name }: { profile: string; name?: str
             {p.name} · {catalog?.schema}
           </span>
           <Button icon={Copy} disabled={!sql} onClick={() => copyText(sql)}>
-            复制 SQL
+            {tr('复制 SQL')}
           </Button>
           <Button
             icon={FileCode2}
@@ -82,19 +83,19 @@ export default function Builder({ profile, name }: { profile: string; name?: str
             disabled={!sql}
             onClick={() => {
               dismiss()
-              openSql(sql, profile, table + ' 查询.sql')
+              openSql(sql, profile, table + tr(' 查询.sql'))
             }}
           >
-            在编辑器打开
+            {tr('在编辑器打开')}
           </Button>
         </>
       }
     >
       <div className="visual-query">
         <div className="builder-source row">
-          <strong>主表</strong>
+          <strong>{tr('主表')}</strong>
           <select
-            aria-label="主表"
+            aria-label={tr('主表')}
             value={table}
             onChange={(e) => {
               set(blankSelection(e.target.value))
@@ -106,7 +107,7 @@ export default function Builder({ profile, name }: { profile: string; name?: str
             ))}
           </select>
           <select
-            aria-label="添加外键关联"
+            aria-label={tr('添加外键关联')}
             value=""
             disabled={!choices.length}
             onChange={(e) => {
@@ -115,7 +116,7 @@ export default function Builder({ profile, name }: { profile: string; name?: str
             }}
           >
             <option value="" disabled>
-              {choices.length ? '＋ 添加外键关联' : '无其他关联表'}
+              {choices.length ? tr('＋ 添加外键关联') : tr('无其他关联表')}
             </option>
             {choices.map((j, i) => (
               <option key={i} value={i}>
@@ -130,27 +131,27 @@ export default function Builder({ profile, name }: { profile: string; name?: str
               checked={spec.distinct}
               onChange={(e) => patch({ distinct: e.target.checked })}
             />
-            去重
+            {tr('去重')}
           </label>
           <label className="row">
-            最多
+            {tr('最多')}
             <input
-              aria-label="最多行数"
+              aria-label={tr('最多行数')}
               type="number"
               min={1}
               max={50000}
               value={spec.limit || ''}
               onChange={(e) => patch({ limit: Number(e.target.value) })}
             />
-            行
+            {tr('行')}
           </label>
         </div>
         <div className="builder-grid">
           <aside>
-            <input placeholder="查找字段" value={search} onChange={(e) => find(e.target.value)} />
+            <input placeholder={tr('查找字段')} value={search} onChange={(e) => find(e.target.value)} />
             <label className="row">
               <input type="checkbox" checked={position(count) >= 0} onChange={() => toggle(count)} />
-              行数 COUNT(*)
+              {tr('行数 COUNT(*)')}
             </label>
             {selected.map(
               (t, at) =>
@@ -167,7 +168,7 @@ export default function Builder({ profile, name }: { profile: string; name?: str
                           <label className="row" key={c.name} title={c.name + ' · ' + c.type}>
                             <input
                               type="checkbox"
-                              aria-label={'选择 ' + t.name + '.' + c.name}
+                              aria-label={tr('选择 ') + t.name + '.' + c.name}
                               checked={position(field) >= 0}
                               onChange={() => toggle(field)}
                             />
@@ -183,11 +184,11 @@ export default function Builder({ profile, name }: { profile: string; name?: str
           <div className="builder-opts column">
             {!!joins.length && (
               <>
-                <h4>关联条件</h4>
+                <h4>{tr('关联条件')}</h4>
                 {joins.map((j, i) => (
                   <div key={i} className="row join-line">
                     <select
-                      aria-label={'关联方式 ' + (i + 1)}
+                      aria-label={tr('关联方式 ') + (i + 1)}
                       value={j.kind}
                       onChange={(e) =>
                         patch({
@@ -209,21 +210,21 @@ export default function Builder({ profile, name }: { profile: string; name?: str
                     </code>
                     <span className="grow" />
                     {i === joins.length - 1 && (
-                      <IconButton small title="移除最后一条关联" icon={X} onClick={dropJoin} />
+                      <IconButton small title={tr('移除最后一条关联')} icon={X} onClick={dropJoin} />
                     )}
                   </div>
                 ))}
               </>
             )}
             <h4>
-              返回字段{' '}
+              {tr('返回字段')}{' '}
               <small>
-                {selection.some((i) => i.fn) ? '未汇总字段自动分组' : '在左侧勾选，按选择顺序排列'}
+                {selection.some((i) => i.fn) ? tr('未汇总字段自动分组') : tr('在左侧勾选，按选择顺序排列')}
               </small>
             </h4>
-            {!selection.length && <p className="muted">默认返回主表全部字段</p>}
+            {!selection.length && <p className="muted">{tr('默认返回主表全部字段')}</p>}
             {selection.map((item, i) => {
-              const key = item.at === -1 ? '行数' : 't' + (item.at + 1) + '.' + item.column
+              const key = item.at === -1 ? tr('行数') : 't' + (item.at + 1) + '.' + item.column
               const type = fields.find((f) => f.at === item.at && f.column === item.column)?.type ?? ''
               return (
                 <div className="row builder-choice" key={key}>
@@ -232,7 +233,7 @@ export default function Builder({ profile, name }: { profile: string; name?: str
                   </code>
                   <select
                     disabled={item.at === -1}
-                    aria-label={'汇总 ' + key}
+                    aria-label={tr('汇总 ') + key}
                     value={item.fn}
                     onChange={(e) => update(i, { fn: e.target.value as Picked['fn'] })}
                   >
@@ -240,7 +241,10 @@ export default function Builder({ profile, name }: { profile: string; name?: str
                       <option
                         key={f}
                         value={f}
-                        disabled={!!f && (isBinary(type) || (['SUM', 'AVG'].includes(f) && !isNumeric(type)))}
+                        disabled={
+                          !!f &&
+                          (isBinary(type) || (['SUM', 'AVG'].includes(f) && !isNumeric(type, p.engine)))
+                        }
                       >
                         {label}
                         {f ? ' · ' + f : ''}
@@ -248,29 +252,29 @@ export default function Builder({ profile, name }: { profile: string; name?: str
                     ))}
                   </select>
                   <select
-                    aria-label={'排序 ' + key}
+                    aria-label={tr('排序 ') + key}
                     value={item.order}
                     onChange={(e) => update(i, { order: e.target.value as Picked['order'] })}
                   >
-                    <option value="">不排序</option>
-                    <option value="ASC">升序</option>
-                    <option value="DESC">降序</option>
+                    <option value="">{tr('不排序')}</option>
+                    <option value="ASC">{tr('升序')}</option>
+                    <option value="DESC">{tr('降序')}</option>
                   </select>
-                  <IconButton small title="移除字段" icon={X} onClick={() => toggle(item)} />
+                  <IconButton small title={tr('移除字段')} icon={X} onClick={() => toggle(item)} />
                 </div>
               )
             })}
             <div className="row">
-              <h4>筛选条件</h4>
+              <h4>{tr('筛选条件')}</h4>
               <span className="grow" />
               {filters.length > 1 && (
                 <select
                   value={spec.mode}
-                  aria-label="匹配方式"
+                  aria-label={tr('匹配方式')}
                   onChange={(e) => patch({ mode: e.target.value as SelectSpec['mode'] })}
                 >
-                  <option value="AND">满足全部</option>
-                  <option value="OR">满足任一</option>
+                  <option value="AND">{tr('满足全部')}</option>
+                  <option value="OR">{tr('满足任一')}</option>
                 </select>
               )}
               <Button
@@ -280,13 +284,13 @@ export default function Builder({ profile, name }: { profile: string; name?: str
                 disabled={!available.length || filters.length >= 25}
                 onClick={() => patch({ filters: [...filters, { ...available[0], op: 'eq', value: '' }] })}
               >
-                添加条件
+                {tr('添加条件')}
               </Button>
             </div>
             {filters.map((f, i) => (
               <div key={i} className="row builder-predicate">
                 <select
-                  aria-label={'条件字段 ' + (i + 1)}
+                  aria-label={tr('条件字段 ') + (i + 1)}
                   value={available.findIndex((v) => v.at === f.at && v.column === f.column)}
                   onChange={(e) => condition(i, { ...available[Number(e.target.value)], value: '' })}
                 >
@@ -297,7 +301,7 @@ export default function Builder({ profile, name }: { profile: string; name?: str
                   ))}
                 </select>
                 <select
-                  aria-label={'运算符 ' + (i + 1)}
+                  aria-label={tr('运算符 ') + (i + 1)}
                   value={f.op}
                   onChange={(e) => condition(i, { op: e.target.value as Operator })}
                 >
@@ -309,15 +313,15 @@ export default function Builder({ profile, name }: { profile: string; name?: str
                 </select>
                 <input
                   className="grow"
-                  aria-label={'条件值 ' + (i + 1)}
+                  aria-label={tr('条件值 ') + (i + 1)}
                   value={f.value}
                   disabled={['isnull', 'notnull'].includes(f.op)}
-                  placeholder={['contains', 'starts'].includes(f.op) ? '文本' : '值或 :name'}
+                  placeholder={['contains', 'starts'].includes(f.op) ? tr('文本') : tr('值或 :name')}
                   onChange={(e) => condition(i, { value: e.target.value })}
                 />
                 <IconButton
                   small
-                  title="移除条件"
+                  title={tr('移除条件')}
                   icon={X}
                   onClick={() => patch({ filters: filters.filter((_, k) => k !== i) })}
                 />
@@ -325,7 +329,7 @@ export default function Builder({ profile, name }: { profile: string; name?: str
             ))}
             <h4 className="row">
               <Braces size={14} />
-              SQL 预览
+              {tr('SQL 预览')}
             </h4>
             {error ? <p className="inline-error">{error}</p> : <pre className="preview code">{sql}</pre>}
           </div>

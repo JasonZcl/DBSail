@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import type { Cell, Change, Column } from '../shared/model'
 import { isBinary } from '../shared/sql'
 export type Edits = Record<number, Change>
@@ -5,7 +6,7 @@ export type History = { edits: Edits; undo?: Edits[]; redo?: Edits[] }
 const limit = 60
 export function nextEdits(current: History, edits: Edits): History | undefined {
   const keys = Object.keys(edits).map(Number)
-  if (keys.length > 1000) throw new Error('一次最多暂存 1,000 项变更，请先提交部分记录。')
+  if (keys.length > 1000) throw new Error(tr('一次最多暂存 1,000 项变更，请先提交部分记录。'))
   if (keys.length === Object.keys(current.edits).length && keys.every((k) => current.edits[k] === edits[k]))
     return
   return { edits, undo: [...(current.undo ?? []).slice(1 - limit), current.edits], redo: [] }
@@ -42,14 +43,14 @@ export function updateRows(
   value: Cell,
 ): Edits {
   const next = { ...edits }
-  if (!bulkColumn(column)) throw new Error('请选择非主键、非生成的普通字段')
-  if (!column.nullable && value === null) throw new Error('该字段不允许 NULL')
+  if (!bulkColumn(column)) throw new Error(tr('请选择非主键、非生成的普通字段'))
+  if (!column.nullable && value === null) throw new Error(tr('该字段不允许 NULL'))
   const key = column.name
   for (const index of ids) {
     const prior = edits[index],
       row = original[index]
     if (prior?.action === 'delete' || (!row && prior?.action !== 'insert'))
-      throw new Error('有记录已删除，请重新选择。')
+      throw new Error(tr('有记录已删除，请重新选择。'))
     const values = { ...prior?.values }
     const has = Object.hasOwn(values, key)
     const matches = (v: Cell) => v === value || (v !== null && value !== null && String(v) === String(value))

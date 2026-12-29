@@ -1,3 +1,4 @@
+import { tr } from '../../shared/i18n'
 import { randomUUID } from 'node:crypto'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
@@ -67,12 +68,12 @@ async function* lines(response: IncomingMessage) {
     pending += chunk
     let start = 0
     for (let end = pending.indexOf('\n', scanned); end >= 0; end = pending.indexOf('\n', start)) {
-      if (end - start > MAX_BYTES) throw new Error('ClickHouse 单行超过结果大小限制')
+      if (end - start > MAX_BYTES) throw new Error(tr('ClickHouse 单行超过结果大小限制'))
       if (end > start) yield pending.slice(start, end)
       start = end + 1
     }
     pending = pending.slice(start)
-    if (pending.length > MAX_BYTES) throw new Error('ClickHouse 单行超过结果大小限制')
+    if (pending.length > MAX_BYTES) throw new Error(tr('ClickHouse 单行超过结果大小限制'))
   }
   if (pending) yield pending
 }
@@ -151,7 +152,7 @@ export class ClickHouseDriver extends Driver {
       response = await this.request(sql, params, controller.signal)
       if (response.statusCode !== 200) {
         if (response.statusCode === 401 || response.statusCode === 403)
-          throw new Error('ClickHouse 认证失败或权限不足，请检查账号和密码')
+          throw new Error(tr('ClickHouse 认证失败或权限不足，请检查账号和密码'))
         let message = ''
         for await (const chunk of response) {
           message += chunk.toString()
@@ -160,22 +161,22 @@ export class ClickHouseDriver extends Driver {
         throw new Error(message.trim().slice(0, 3000) || 'ClickHouse HTTP ' + response.statusCode)
       }
       const actual = response.headers['x-clickhouse-format']
-      if (actual && actual !== format) throw new Error('请去掉 SQL 中的 FORMAT，由工作台读取查询结果。')
+      if (actual && actual !== format) throw new Error(tr('请去掉 SQL 中的 FORMAT，由工作台读取查询结果。'))
       let names: string[] | undefined
       let hasTypes = false
       for await (const line of lines(response)) {
         // The HTTP status may already have been sent when a query fails.
-        if (!line.startsWith('[')) throw new Error(line.slice(0, 3000) || 'ClickHouse 返回格式错误')
+        if (!line.startsWith('[')) throw new Error(line.slice(0, 3000) || tr('ClickHouse 返回格式错误'))
         const row = parseRow(line, grid)
         if (!Array.isArray(row) || (names && row.length !== names.length))
-          throw new Error('ClickHouse 结果列数与元数据不一致')
+          throw new Error(tr('ClickHouse 结果列数与元数据不一致'))
         if (!names) names = row.map(String)
         else if (!hasTypes) {
           grid.fields = names.map((name, i) => ({ name, type: String(row[i]) }))
           hasTypes = true
         } else yield row
       }
-      if (!hasTypes) throw new Error('未收到 ClickHouse 查询列信息，请确认 HTTP 端口和结果格式')
+      if (!hasTypes) throw new Error(tr('未收到 ClickHouse 查询列信息，请确认 HTTP 端口和结果格式'))
     } finally {
       response?.destroy()
       this.active = undefined

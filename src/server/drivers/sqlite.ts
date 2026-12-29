@@ -1,3 +1,4 @@
+import { tr } from '../../shared/i18n'
 import { DatabaseSync, constants, backup as sqliteBackup } from 'node:sqlite'
 import { basename } from 'node:path'
 import { existsSync } from 'node:fs'
@@ -8,7 +9,7 @@ export class SqliteDriver extends Driver {
   private db!: DatabaseSync
   async open() {
     if (!existsSync(this.profile.file))
-      throw new Error('没有找到 SQLite 文件。请选择已有文件，或先新建数据库。')
+      throw new Error(tr('没有找到 SQLite 文件。请选择已有文件，或先新建数据库。'))
     const db = (this.db = new DatabaseSync(this.profile.file, {
       readOnly: this.profile.readOnly,
       timeout: 5000,
@@ -47,16 +48,16 @@ export class SqliteDriver extends Driver {
     this.db?.close()
   }
   async backup(path: string, maxBytes: number, progress: (done: number, total: number) => void) {
-    if (this.db.isTransaction) throw new Error('备份前请先提交或回滚当前事务')
+    if (this.db.isTransaction) throw new Error(tr('备份前请先提交或回滚当前事务'))
     const pageSize = Number(this.db.prepare('PRAGMA page_size').get()?.page_size)
     const pages = Number(this.db.prepare('PRAGMA page_count').get()?.page_count)
-    if (pageSize * pages > maxBytes) throw new Error('数据库超过 2 GiB 备份上限')
-    if (!pages) throw new Error('数据库为空，请先创建表再备份')
+    if (pageSize * pages > maxBytes) throw new Error(tr('数据库超过 2 GiB 备份上限'))
+    if (!pages) throw new Error(tr('数据库为空，请先创建表再备份'))
     progress(0, pages)
     const total = await sqliteBackup(this.db, path, {
       rate: 256,
       progress: ({ remainingPages, totalPages }) => {
-        if (totalPages * pageSize > maxBytes) throw new Error('数据库超过 2 GiB 备份上限')
+        if (totalPages * pageSize > maxBytes) throw new Error(tr('数据库超过 2 GiB 备份上限'))
         progress(totalPages - remainingPages, totalPages)
       },
     })
@@ -65,7 +66,7 @@ export class SqliteDriver extends Driver {
     try {
       copy.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON')
       const status = copy.prepare('PRAGMA quick_check(1)').get()
-      if (status?.quick_check !== 'ok') throw new Error('备份文件未通过 SQLite 一致性检查')
+      if (status?.quick_check !== 'ok') throw new Error(tr('备份文件未通过 SQLite 一致性检查'))
     } finally {
       copy.close()
     }
@@ -154,7 +155,7 @@ export class SqliteDriver extends Driver {
         const cols = await this.rows('SELECT name FROM pragma_index_info(?) ORDER BY seqno', [idx])
         t.indexes.push({
           name: String(idx),
-          columns: cols.map((c) => String(c[0] ?? '(表达式)')),
+          columns: cols.map((c) => String(c[0] ?? tr('(表达式)'))),
           unique: !!unique,
           primary: origin === 'pk',
         })

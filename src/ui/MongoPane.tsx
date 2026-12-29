@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { tr } from '../shared/i18n'
+import { useEffect, useRef, useState } from 'react'
 import {
   Braces,
   ChevronDown,
@@ -23,46 +24,10 @@ import { copyText, openModal, profileBy, report, toast, useApp, type InspectorTa
 import { cancel, connect, job, refresh } from './workbench'
 import { Button, cx, Empty, IconButton, MenuButton } from './primitives'
 import { SourcePicker } from './QueryPane'
-import './mongo.css'
+import { JsonView, pretty } from './JsonView'
 
 const empty = { filter: '', projection: '', sort: '', size: 25 }
 
-function pretty(raw: string) {
-  // Indentation can turn deeply nested arrays into very large strings.
-  // Leave large documents intact and always copy/export the original data.
-  if (raw.length > 65536) return raw
-  return JSON.stringify(JSON.parse(raw), null, 2).replace(
-    /\{\n\s+("\$(?:oid|number(?:Long|Int|Double|Decimal))": "[^"]+")\n\s+\}/g,
-    '{ $1 }',
-  )
-}
-function JsonView({ raw }: { raw: string }) {
-  const text = useMemo(() => pretty(raw), [raw])
-  const content = useMemo(() => {
-    if (text.length > 32768) return text
-    return text.split(/("(?:[^"\\]|\\.)*"|\b(?:true|false|null)\b)/g).map((part, i, list) => {
-      if (!(i % 2)) return part
-      const key = list[i + 1]?.startsWith(':')
-      return (
-        <span
-          key={i}
-          className={
-            key
-              ? part.startsWith('"$')
-                ? 'mongo-type'
-                : 'mongo-field'
-              : part.startsWith('"')
-                ? 'mongo-string'
-                : 'mongo-value'
-          }
-        >
-          {part}
-        </span>
-      )
-    })
-  }, [text])
-  return <pre>{content}</pre>
-}
 function Documents({ rows, offset, indexes }: { rows: string[]; offset: number; indexes: boolean }) {
   const [active, select] = useState(0)
   return (
@@ -77,13 +42,13 @@ function Documents({ rows, offset, indexes }: { rows: string[]; offset: number; 
             >
               {active === i ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
               <small>
-                {indexes ? '索引' : '文档'} {offset + i + 1}
+                {indexes ? tr('索引') : tr('文档')} {offset + i + 1}
               </small>
               <span className="truncate">{raw.slice(0, 220)}</span>
             </button>
             <IconButton
               small
-              title={indexes ? '复制索引定义' : '复制文档'}
+              title={indexes ? tr('复制索引定义') : tr('复制文档')}
               icon={Copy}
               onClick={() => copyText(pretty(raw))}
             />
@@ -129,7 +94,7 @@ export default function MongoPane({ tab }: { tab: InspectorTab }) {
     try {
       const result = await job(
         id,
-        index ? '读取索引' : '查询文档',
+        index ? tr('读取索引') : tr('查询文档'),
         async (): Promise<MongoPage> => {
           if (index) return { documents: await call('mongoIndexes', { id, collection }) }
           return call('mongoFind', { id, collection, ...query, offset: path.at(-1)! })
@@ -164,8 +129,8 @@ export default function MongoPane({ tab }: { tab: InspectorTab }) {
     const { filter, sort, projection } = applied
     const query = { collection: name, filter, sort, projection }
     try {
-      const expected = await job(id, '统计匹配文档', () => call('mongoCount', { id, ...query }), tab.id)
-      if (!expected) return toast('没有匹配的文档')
+      const expected = await job(id, tr('统计匹配文档'), () => call('mongoCount', { id, ...query }), tab.id)
+      if (!expected) return toast(tr('没有匹配的文档'))
       openModal({ kind: 'mongoExport', profile: id, query, expected })
     } catch (error) {
       report(error)
@@ -184,28 +149,28 @@ export default function MongoPane({ tab }: { tab: InspectorTab }) {
       <div className="toolbar table-tools">
         <SourcePicker p={p} />
         <span className="sep" />
-        <strong>文档浏览器</strong>
+        <strong>{tr('文档浏览器')}</strong>
         <span className="grow" />
         {pending?.tab === tab.id ? (
           <Button small tone="ghost" icon={Square} onClick={() => cancel(id)}>
-            取消
+            {tr('取消')}
           </Button>
         ) : null}
         <Button small icon={RefreshCw} tone="ghost" disabled={!cat || busy} onClick={() => refresh(id)}>
-          刷新
+          {tr('刷新')}
         </Button>
       </div>
       {!cat ? (
-        <Empty icon={Braces} title="MongoDB 未连接">
+        <Empty icon={Braces} title={tr('MongoDB 未连接')}>
           <Button disabled={busy} onClick={() => connect(id)}>
-            连接数据库
+            {tr('连接数据库')}
           </Button>
         </Empty>
       ) : (
         <div className="mongo-body">
-          <section className="mongo-list" aria-label="集合与视图">
+          <section className="mongo-list" aria-label={tr('集合与视图')}>
             <div className="mongo-head">
-              <strong>集合与视图</strong>
+              <strong>{tr('集合与视图')}</strong>
               <span className="grow" />
               {visible.length}
             </div>
@@ -213,8 +178,8 @@ export default function MongoPane({ tab }: { tab: InspectorTab }) {
               <Search size={15} />
               <input
                 type="search"
-                aria-label="搜索集合"
-                placeholder="搜索集合"
+                aria-label={tr('搜索集合')}
+                placeholder={tr('搜索集合')}
                 value={search}
                 onChange={(e) => searchFor(e.target.value)}
               />
@@ -231,25 +196,27 @@ export default function MongoPane({ tab }: { tab: InspectorTab }) {
                 >
                   {c.type === 'view' ? <Eye size={15} /> : <Files size={15} />}
                   <span className="truncate">{c.name}</span>
-                  {c.type === 'view' && <small>视图</small>}
-                  {c.type === 'timeseries' && <small>时序</small>}
+                  {c.type === 'view' && <small>{tr('视图')}</small>}
+                  {c.type === 'timeseries' && <small>{tr('时序')}</small>}
                 </button>
               ))}
-              {!visible.length && <p className="muted">{list.length ? '无匹配对象' : '暂无可见集合'}</p>}
+              {!visible.length && (
+                <p className="muted">{list.length ? tr('无匹配对象') : tr('暂无可见集合')}</p>
+              )}
             </div>
           </section>
           {!selected ? (
             <Empty
               icon={Database}
-              title={list.length ? '选择集合或视图' : '没有可浏览的集合'}
+              title={list.length ? tr('选择集合或视图') : tr('没有可浏览的集合')}
               description={
                 list.length
-                  ? '选择左侧对象，按条件读取文档或查看索引。'
-                  : '请检查数据库名称和账号的读取权限。'
+                  ? tr('选择左侧对象，按条件读取文档或查看索引。')
+                  : tr('请检查数据库名称和账号的读取权限。')
               }
             />
           ) : (
-            <section className="mongo-content" aria-label="文档详情">
+            <section className="mongo-content" aria-label={tr('文档详情')}>
               <div className="mongo-head">
                 <strong className="truncate" title={name}>
                   {name}
@@ -263,7 +230,7 @@ export default function MongoPane({ tab }: { tab: InspectorTab }) {
                   aria-pressed={!indexes}
                   onClick={() => load()}
                 >
-                  文档
+                  {tr('文档')}
                 </Button>
                 {selected.type !== 'view' && (
                   <Button
@@ -274,7 +241,7 @@ export default function MongoPane({ tab }: { tab: InspectorTab }) {
                     aria-pressed={indexes}
                     onClick={() => load(name, draft, [0], true)}
                   >
-                    索引
+                    {tr('索引')}
                   </Button>
                 )}
                 {!indexes && (
@@ -285,11 +252,11 @@ export default function MongoPane({ tab }: { tab: InspectorTab }) {
                     tone="ghost"
                     disabled={busy || !page?.documents.length || changed}
                     items={[
-                      { text: '导出当前页', icon: Download, run: save },
-                      { text: '导出全部匹配…', icon: Files, run: exportMatches },
+                      { text: tr('导出当前页'), icon: Download, run: save },
+                      { text: tr('导出全部匹配…'), icon: Files, run: exportMatches },
                     ]}
                   >
-                    导出
+                    {tr('导出')}
                   </MenuButton>
                 )}
               </div>
@@ -314,10 +281,10 @@ export default function MongoPane({ tab }: { tab: InspectorTab }) {
                 >
                   <div className="mongo-line">
                     <label className="mongo-field-box">
-                      <span>筛选</span>
+                      <span>{tr('筛选')}</span>
                       <textarea
                         rows={1}
-                        aria-label="筛选条件"
+                        aria-label={tr('筛选条件')}
                         spellCheck={false}
                         placeholder={'{"status":"active"}'}
                         maxLength={mongoQueryLimit}
@@ -332,27 +299,27 @@ export default function MongoPane({ tab }: { tab: InspectorTab }) {
                       aria-expanded={advanced}
                       onClick={() => expand(!advanced)}
                     >
-                      字段与排序
+                      {tr('字段与排序')}
                     </Button>
                     <IconButton
                       small
                       icon={RotateCcw}
                       disabled={busy}
-                      title="重置条件"
+                      title={tr('重置条件')}
                       onClick={() => reset()}
                     />
                     <Button small icon={Play} tone="primary" type="submit" disabled={busy}>
-                      查询
+                      {tr('查询')}
                     </Button>
                   </div>
                   {advanced && (
                     <div className="mongo-line mongo-advanced">
                       <label className="mongo-field-box">
-                        <span>字段</span>
+                        <span>{tr('字段')}</span>
                         <textarea
                           rows={1}
                           spellCheck={false}
-                          aria-label="字段选择"
+                          aria-label={tr('字段选择')}
                           placeholder={'{"name":1,"_id":0}'}
                           maxLength={mongoQueryLimit}
                           value={draft.projection}
@@ -360,11 +327,11 @@ export default function MongoPane({ tab }: { tab: InspectorTab }) {
                         />
                       </label>
                       <label className="mongo-field-box">
-                        <span>排序</span>
+                        <span>{tr('排序')}</span>
                         <textarea
                           rows={1}
                           spellCheck={false}
-                          aria-label="排序"
+                          aria-label={tr('排序')}
                           placeholder={'{"_id":1}'}
                           maxLength={mongoQueryLimit}
                           value={draft.sort}
@@ -380,29 +347,31 @@ export default function MongoPane({ tab }: { tab: InspectorTab }) {
                   {error}
                 </div>
               ) : !page ? (
-                <Empty title="正在读取…" />
+                <Empty title={tr('正在读取…')} />
               ) : (
                 <>
-                  {changed && !indexes && <div className="mongo-changed">条件已更改，点击查询更新结果。</div>}
+                  {changed && !indexes && (
+                    <div className="mongo-changed">{tr('条件已更改，点击查询更新结果。')}</div>
+                  )}
                   {page.documents.length ? (
                     <Documents rows={page.documents} offset={offset} key={revision} indexes={indexes} />
                   ) : (
-                    <Empty title={indexes ? '没有索引' : '没有匹配的文档'} />
+                    <Empty title={indexes ? tr('没有索引') : tr('没有匹配的文档')} />
                   )}
                   <div className="mongo-line mongo-foot">
                     <span>
                       {indexes
-                        ? page.documents.length + ' 个索引'
+                        ? page.documents.length + tr(' 个索引')
                         : (page.documents.length
                             ? offset + 1 + ' – ' + (offset + page.documents.length)
-                            : '0') + ' 篇文档'}
+                            : '0') + tr(' 篇文档')}
                     </span>
-                    <span className="mongo-format">扩展 JSON</span>
+                    <span className="mongo-format">{tr('扩展 JSON')}</span>
                     <span className="grow" />
                     {!indexes && (
                       <>
                         <select
-                          aria-label="每页文档数"
+                          aria-label={tr('每页文档数')}
                           value={draft.size}
                           disabled={busy}
                           onChange={(e) => {
@@ -413,22 +382,22 @@ export default function MongoPane({ tab }: { tab: InspectorTab }) {
                         >
                           {[10, 25, 50, 100].map((size) => (
                             <option key={size} value={size}>
-                              {size} 篇 / 页
+                              {size} {tr('篇 / 页')}
                             </option>
                           ))}
                         </select>
                         <IconButton
                           small
                           icon={ChevronLeft}
-                          title="上一页"
+                          title={tr('上一页')}
                           disabled={changed || busy || offsets.length < 2}
                           onClick={() => load(name, applied, offsets.slice(0, -1))}
                         />
-                        <span>第 {offsets.length} 页</span>
+                        <span>{tr('第 {0} 页', offsets.length)}</span>
                         <IconButton
                           small
                           icon={ChevronRight}
-                          title="下一页"
+                          title={tr('下一页')}
                           disabled={changed || busy || page.next === undefined}
                           onClick={() => load(name, applied, [...offsets, page.next!])}
                         />

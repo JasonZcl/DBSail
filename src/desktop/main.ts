@@ -1,9 +1,11 @@
+import { tr } from '../shared/i18n'
 import {
   app,
   BrowserWindow,
   dialog,
   ipcMain,
   Menu,
+  nativeTheme,
   safeStorage,
   session,
   shell,
@@ -11,6 +13,8 @@ import {
 } from 'electron'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { inLanguage } from '../server/locale'
+import { asLanguage, asTheme, type Language } from '../shared/i18n'
 import { Service } from '../server/service'
 import type { Spawn } from '../server/bridge'
 import { startWeb } from '../server/http'
@@ -19,7 +23,8 @@ import type { Method, NativeAction } from '../shared/model'
 app.setName('DBSail')
 const dev = !app.isPackaged && process.env.DBSAIL_DEV === '1'
 if (!app.isPackaged && process.env.DBSAIL_HOME) app.setPath('userData', resolve(process.env.DBSAIL_HOME))
-app.setAppUserModelId('com.dbsail.workbench')
+const mac = process.platform === 'darwin'
+if (process.platform === 'win32') app.setAppUserModelId('com.dbsail.workbench')
 const automated = !app.isPackaged && process.env.DBSAIL_UI_TEST === '1' && !!process.env.DBSAIL_HOME
 const root = app.getPath('userData')
 const ui = dev ? 'http://127.0.0.1:5173/' : pathToFileURL(join(__dirname, 'ui', 'index.html')).href
@@ -43,23 +48,66 @@ let service: Service
 let web: Promise<Awaited<ReturnType<typeof startWeb>>> | undefined
 let win: BrowserWindow | null
 let closing = false
+let locale: Language = 'zh-CN'
+function installMenu() {
+  if (!mac) return Menu.setApplicationMenu(null)
+  const command = (name: 'settings' | 'help') => win?.webContents.send('dbsail:command', name)
+  inLanguage(locale, () =>
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([
+        {
+          label: app.name,
+          submenu: [
+            { role: 'about' },
+            { type: 'separator' },
+            { label: tr('偏好设置…'), accelerator: 'Command+,', click: () => command('settings') },
+            { type: 'separator' },
+            { role: 'services' },
+            { type: 'separator' },
+            { role: 'hide' },
+            { role: 'hideOthers' },
+            { role: 'unhide' },
+            { type: 'separator' },
+            { role: 'quit' },
+          ],
+        },
+        { role: 'editMenu' },
+        {
+          label: tr('视图'),
+          submenu: [
+            { role: 'resetZoom' },
+            { role: 'zoomIn' },
+            { role: 'zoomOut' },
+            { type: 'separator' },
+            { role: 'togglefullscreen' },
+          ],
+        },
+        {
+          label: tr('窗口'),
+          submenu: [{ role: 'minimize' }, { role: 'zoom' }, { type: 'separator' }, { role: 'front' }],
+        },
+        { role: 'help', submenu: [{ label: tr('使用帮助'), click: () => command('help') }] },
+      ]),
+    ),
+  )
+}
 async function ready() {
-  Menu.setApplicationMenu(null)
+  installMenu()
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false))
   session.defaultSession.setPermissionCheckHandler(() => false)
   const hasVault = await safeStorage.isAsyncEncryptionAvailable().catch(() => false)
   service = new Service({
     mode: 'desktop',
-    user: '本机',
+    user: tr('本机'),
     root: join(root, 'workspace'),
     shared: join(root, 'shared'),
     spawn,
     chooseDump: async (filename) => {
       if (!win) return
       const choice = await dialog.showOpenDialog(win, {
-        title: '请从可信的数据库客户端安装目录选择 ' + filename,
+        title: tr('请从可信的数据库客户端安装目录选择 ') + filename,
         properties: ['openFile'],
-        buttonLabel: '使用此工具备份',
+        buttonLabel: tr('使用此工具备份'),
         filters: process.platform === 'win32' ? [{ name: filename, extensions: ['exe'] }] : undefined,
       })
       return choice.canceled ? undefined : choice.filePaths[0]
@@ -68,10 +116,15 @@ async function ready() {
       if (!win) return
       const ext = suggested.split('.').pop()!
       const choice = await dialog.showSaveDialog(win, {
-        title: ext === 'db' ? '另存 SQLite 备份' : ext === 'duckdb' ? '另存 DuckDB 备份' : '保存到新文件',
+        title:
+          ext === 'db'
+            ? tr('另存 SQLite 备份')
+            : ext === 'duckdb'
+              ? tr('另存 DuckDB 备份')
+              : tr('保存到新文件'),
         defaultPath: suggested,
         filters: [{ name: ext === 'db' ? 'SQLite' : ext.toUpperCase(), extensions: [ext] }],
-        buttonLabel: '保存为新文件',
+        buttonLabel: tr('保存为新文件'),
       })
       return choice.canceled ? undefined : choice.filePath
     },
@@ -90,72 +143,83 @@ async function ready() {
       e.senderFrame !== win.webContents.mainFrame ||
       e.senderFrame.url.split('#')[0] !== ui
     )
-      throw new Error('非法来源')
+      throw new Error(tr('非法来源'))
   }
-  ipcMain.handle('dbsail:request', (e, m: Method, payload) => {
+  ipcMain.handle('dbsail:request', (e, m: Method, payload, language: unknown) => {
     ensure(e)
-    return service.request(m, payload)
+    return inLanguage(language, () => service.request(m, payload))
   })
-  ipcMain.handle('dbsail:window', async (e, a: NativeAction) => {
+  ipcMain.handle('dbsail:appearance', (e, language: unknown, theme: unknown) => {
     ensure(e)
-    if (!win) return
-    switch (a) {
-      case 'minimize':
-        win.minimize()
-        break
-      case 'maximize':
-        if (win.isMaximized()) win.unmaximize()
-        else win.maximize()
-        break
-      case 'close':
-        win.close()
-        break
-      case 'quit':
-        if (closing) return
-        closing = true
-        await service.close()
-        app.quit()
-        break
-      case 'open-web': {
-        web ??= startWeb({ root: join(root, 'browser'), spawn })
-        try {
-          await shell.openExternal((await web).url)
-        } catch (err) {
-          web = undefined
-          throw err
-        }
-        break
-      }
-      case 'choose-key':
-        return (await dialog.showOpenDialog(win, { title: '选择 SSH 私钥', properties: ['openFile'] }))
-          .filePaths[0]
-      case 'choose-file':
-      case 'choose-duckdb':
-      case 'create-duckdb':
-      case 'create-file': {
-        const duck = a === 'choose-duckdb' || a === 'create-duckdb'
-        const name = duck ? 'DuckDB' : 'SQLite'
-        const filters = [
-          { name, extensions: duck ? ['duckdb', 'ddb'] : ['db', 'sqlite', 'sqlite3', 'db3'] },
-          { name: '所有文件', extensions: ['*'] },
-        ]
-        if (a === 'choose-file' || a === 'choose-duckdb')
-          return (
-            await dialog.showOpenDialog(win, {
-              title: '打开 ' + name + ' 数据库',
-              filters,
-              properties: ['openFile'],
-            })
-          ).filePaths[0]
-        return (
-          await dialog.showSaveDialog(win, {
-            title: '新建 ' + name + ' 数据库',
-            defaultPath: duck ? 'project.duckdb' : 'project.db',
-            filters,
-          })
-        ).filePath
-      }
+    const source = asTheme(theme)
+    if (nativeTheme.themeSource !== source) nativeTheme.themeSource = source
+    if (locale !== asLanguage(language)) {
+      locale = asLanguage(language)
+      installMenu()
     }
+  })
+  ipcMain.handle('dbsail:window', (e, a: NativeAction) => {
+    ensure(e)
+    return inLanguage(locale, async () => {
+      if (!win) return
+      switch (a) {
+        case 'minimize':
+          win.minimize()
+          break
+        case 'maximize':
+          if (win.isMaximized()) win.unmaximize()
+          else win.maximize()
+          break
+        case 'close':
+          win.close()
+          break
+        case 'quit':
+          if (closing) return
+          closing = true
+          await service.close()
+          app.quit()
+          break
+        case 'open-web': {
+          web ??= startWeb({ root: join(root, 'browser'), spawn })
+          try {
+            await shell.openExternal((await web).url)
+          } catch (err) {
+            web = undefined
+            throw err
+          }
+          break
+        }
+        case 'choose-key':
+          return (await dialog.showOpenDialog(win, { title: tr('选择 SSH 私钥'), properties: ['openFile'] }))
+            .filePaths[0]
+        case 'choose-file':
+        case 'choose-duckdb':
+        case 'create-duckdb':
+        case 'create-file': {
+          const duck = a === 'choose-duckdb' || a === 'create-duckdb'
+          const name = duck ? 'DuckDB' : 'SQLite'
+          const filters = [
+            { name, extensions: duck ? ['duckdb', 'ddb'] : ['db', 'sqlite', 'sqlite3', 'db3'] },
+            { name: tr('所有文件'), extensions: ['*'] },
+          ]
+          if (a === 'choose-file' || a === 'choose-duckdb')
+            return (
+              await dialog.showOpenDialog(win, {
+                title: tr('打开 ') + name + tr(' 数据库'),
+                filters,
+                properties: ['openFile'],
+              })
+            ).filePaths[0]
+          return (
+            await dialog.showSaveDialog(win, {
+              title: tr('新建 ') + name + tr(' 数据库'),
+              defaultPath: duck ? 'project.duckdb' : 'project.db',
+              filters,
+            })
+          ).filePath
+        }
+      }
+    })
   })
   win = new BrowserWindow({
     width: automated ? 1440 : 1510,
@@ -164,8 +228,10 @@ async function ready() {
     minWidth: 980,
     minHeight: 650,
     show: false,
-    frame: false,
-    backgroundColor: '#f6f8fb',
+    ...(mac
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 13 } }
+      : { frame: false }),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#182130' : '#f6f8fb',
     icon: join(__dirname, process.platform === 'win32' ? 'sail.ico' : 'sail.png'),
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
@@ -199,6 +265,10 @@ async function ready() {
 }
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
+  app.on('activate', () => {
+    if (win?.isMinimized()) win.restore()
+    win?.show()
+  })
   app.on('second-instance', () => {
     if (win?.isMinimized()) win.restore()
     win?.focus()
@@ -207,7 +277,7 @@ else {
     .whenReady()
     .then(ready)
     .catch((e) => {
-      dialog.showErrorBox('DBSail 无法启动', String(e))
+      dialog.showErrorBox(tr('DBSail 无法启动'), String(e))
       closing = true
       app.quit()
     })

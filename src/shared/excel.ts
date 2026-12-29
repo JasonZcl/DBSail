@@ -1,3 +1,4 @@
+import { tr } from './i18n'
 import { exactNumericToken } from './decimal'
 import { Unzip, UnzipInflate } from 'fflate'
 import { SaxesParser } from 'saxes'
@@ -5,10 +6,10 @@ import { MAX_BATCH, type Cell } from './model'
 import type { Loaded } from './exchange'
 
 const limit = 32 * 1024 * 1024
-const large = () => new Error('Excel 数据过大，请分成较小的工作簿再导入')
+const large = () => new Error(tr('Excel 数据过大，请分成较小的工作簿再导入'))
 function unpack(bytes: Uint8Array) {
   if (bytes.length > 16 * 1024 * 1024) throw large()
-  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error('请使用未加密的 .xlsx 工作簿')
+  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error(tr('请使用未加密的 .xlsx 工作簿'))
   const parts = new Map<string, string>()
   let length = 0,
     files = 0,
@@ -31,7 +32,7 @@ function unpack(bytes: Uint8Array) {
       if (length > limit) throw large()
       value += utf8.decode(chunk, { stream: !last })
       if (last) {
-        if (parts.has(file.name)) throw new Error('Excel 文件存在重复内容')
+        if (parts.has(file.name)) throw new Error(tr('Excel 文件存在重复内容'))
         parts.set(file.name, value)
         open--
       }
@@ -43,7 +44,7 @@ function unpack(bytes: Uint8Array) {
   // missing or inconsistent size fields. No entries are written to disk.
   for (let i = 0; i < bytes.length; i += 4096)
     archive.push(bytes.subarray(i, i + 4096), i + 4096 >= bytes.length)
-  if (open || !parts.has('xl/workbook.xml')) throw new Error('工作簿内容不完整')
+  if (open || !parts.has('xl/workbook.xml')) throw new Error(tr('工作簿内容不完整'))
   return parts
 }
 
@@ -58,7 +59,7 @@ function scan(
   let depth = 0
   const tag = (s: string) => s.slice(s.indexOf(':') + 1)
   parser.on('doctype', () => {
-    throw new Error('不支持带 DTD 的工作簿')
+    throw new Error(tr('不支持带 DTD 的工作簿'))
   })
   parser.on('opentag', (node) => {
     if (++depth > 80) throw large()
@@ -110,8 +111,8 @@ function styles(xml?: string) {
   return result
 }
 function serial(n: number, style: Style, epoch1904: boolean) {
-  if (style === 'time' && (n >= 1 || n < 0)) throw new Error('Excel 时长超过一天，请先转成文本')
-  if (!epoch1904 && Math.floor(n) === 60) throw new Error('Excel 中存在无效日期 1900-02-29')
+  if (style === 'time' && (n >= 1 || n < 0)) throw new Error(tr('Excel 时长超过一天，请先转成文本'))
+  if (!epoch1904 && Math.floor(n) === 60) throw new Error(tr('Excel 中存在无效日期 1900-02-29'))
   const offset = epoch1904 ? 24107 : n < 60 ? 25568 : 25569
   const iso = new Date(Math.round((n - offset) * 86400000)).toISOString()
   const date = iso.slice(0, 10),
@@ -147,7 +148,7 @@ function strings(xml?: string) {
 
 function index(ref: string) {
   const name = /^([A-Z]{1,3})\d+$/i.exec(ref)?.[1].toUpperCase()
-  if (!name) throw new Error('Excel 单元格位置无效')
+  if (!name) throw new Error(tr('Excel 单元格位置无效'))
   let n = 0
   for (const c of name) n = n * 26 + c.charCodeAt(0) - 64
   return n - 1
@@ -175,10 +176,10 @@ export function readWorkbook(bytes: Uint8Array): ExcelBook {
       if (path && files.has(path)) sheets.push({ name: a.name, path })
     }
   })
-  if (!sheets.length) throw new Error('未找到可读取的可见工作表')
+  if (!sheets.length) throw new Error(tr('未找到可读取的可见工作表'))
   const read = (i: number): Loaded => {
     const sheet = sheets[i]
-    if (!sheet) throw new Error('请选择工作表')
+    if (!sheet) throw new Error(tr('请选择工作表'))
     let row: Cell[] | undefined, attrs: Attributes | undefined
     let col = 0,
       text = '',
@@ -190,18 +191,18 @@ export function readWorkbook(bytes: Uint8Array): ExcelBook {
     const rows: Cell[][] = []
     function value(a: Attributes): Cell {
       if (formula && (!cached || (!text && a.t !== 'str')))
-        throw new Error('公式 ' + a.r + ' 缺少缓存结果，请先在 Excel 中重新计算并保存，或粘贴为值')
-      if (a.t === 'e') throw new Error('Excel 的 ' + a.r + ' 包含错误值 ' + text)
+        throw new Error(tr('公式 ') + a.r + tr(' 缺少缓存结果，请先在 Excel 中重新计算并保存，或粘贴为值'))
+      if (a.t === 'e') throw new Error(tr('Excel 的 ') + a.r + tr(' 包含错误值 ') + text)
       if (a.t === 'inlineStr' || a.t === 'str' || a.t === 'd') return text
       if (!text.length) return null
       if (a.t === 's') {
         const s = shared[Number(text)]
-        if (s === undefined) throw new Error('无效的共享字符串编号')
+        if (s === undefined) throw new Error(tr('无效的共享字符串编号'))
         return s
       }
       if (a.t === 'b') return text === '1' || text === 'true'
       const n = Number(text)
-      if (!Number.isFinite(n)) throw new Error('无效的 Excel 数字 ' + a.r)
+      if (!Number.isFinite(n)) throw new Error(tr('无效的 Excel 数字 ') + a.r)
       const style = formats[Number(a.s ?? 0)]
       if (style) return serial(n, style, epoch1904)
       return exactNumericToken(text, n)
@@ -240,9 +241,9 @@ export function readWorkbook(bytes: Uint8Array): ExcelBook {
             if (!columns.length) {
               columns = Array.from(row, (v) => String(v ?? '').trim())
               if (columns.some((c) => !c) || new Set(columns).size !== columns.length)
-                throw new Error('Excel 首行应为非空且不重复的列名')
+                throw new Error(tr('Excel 首行应为非空且不重复的列名'))
             } else {
-              if (row.length > columns.length) throw new Error('Excel 的数据列超出表头范围')
+              if (row.length > columns.length) throw new Error(tr('Excel 的数据列超出表头范围'))
               if (rows.length >= MAX_BATCH || (rows.length + 1) * columns.length > 1_500_000) throw large()
               const current = row
               rows.push(columns.map((_, j) => current[j] ?? null))
@@ -255,7 +256,7 @@ export function readWorkbook(bytes: Uint8Array): ExcelBook {
         if (on) text += s
       },
     )
-    if (!rows.length) throw new Error('工作表需要一行表头和至少一行数据')
+    if (!rows.length) throw new Error(tr('工作表需要一行表头和至少一行数据'))
     return { columns, rows }
   }
   return { names: sheets.map((s) => s.name), read }

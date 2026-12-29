@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { call, message, native, logout, readFile, RequestError, safeParse, uid, download } from './api'
 import {
   activeTab,
@@ -14,6 +15,7 @@ import {
   set,
   sqlTab,
   storeItem,
+  tabTitle,
   tabWithChanges,
   toast,
   type ScriptTab,
@@ -24,6 +26,7 @@ import {
 import {
   DEMO_ID,
   isNonSql,
+  isSearch,
   MAX_SQL,
   type Browse,
   type Catalog,
@@ -40,6 +43,7 @@ import { currentStatement, isRead, tableName, limitSelect, splitSql, warning } f
 import { editor } from './editorBridge'
 
 type Draft = {
+  autoTitle?: ScriptTab['autoTitle']
   pinned?: boolean
   title: string
   profile: string
@@ -54,7 +58,8 @@ export function saveWorkspace() {
   const queries = tabs.filter((t): t is ScriptTab => t.kind === 'sql')
   const drafts = queries.map((t) => ({
     profile: t.profile,
-    title: t.title,
+    title: tabTitle(t),
+    autoTitle: t.autoTitle,
     sql: t.sql,
     scriptId: t.script?.id,
     pinned: t.pinned,
@@ -83,10 +88,12 @@ export async function boot() {
           d.sql,
           library.find((s) => s.id === d.scriptId),
         ),
+        autoTitle: d.autoTitle,
         saved: d.saved ?? d.sql,
         pinned: !!d.pinned,
       }))
-    const demo = sqlTab(DEMO_ID, '订单查询.sql', sampleQuery)
+    const demo = sqlTab(DEMO_ID, tr('订单查询.sql'), sampleQuery)
+    demo.autoTitle = 'demo'
     const initial = !!restored?.length
     const tabs: Tab[] = initial ? restored! : [demo, tableTab(DEMO_ID, 'orders', 'rows')]
     const active = tabs[cached?.active ?? 0] ?? tabs[0]
@@ -111,7 +118,8 @@ export async function boot() {
         await runQuery('all', true)
     }
   } catch (e) {
-    set({ auth: e instanceof RequestError && e.code === 'AUTH', startupError: message(e) })
+    const signIn = e instanceof RequestError && (e.code === 'AUTH' || e.code === 'AUTH_REQUIRED')
+    set({ auth: signIn, startupError: signIn && e.code === 'AUTH_REQUIRED' ? undefined : message(e) })
   } finally {
     booting = false
   }
@@ -119,15 +127,16 @@ export async function boot() {
 function exitWarnings(written?: boolean) {
   const s = get()
   const effects: string[] = []
-  if (written === false) effects.push('本地空间不足，草稿保存失败。请先将 SQL 另存为文件。')
+  if (written === false) effects.push(tr('本地空间不足，草稿保存失败。请先将 SQL 另存为文件。'))
   else if (
     (!s.prefs.restore || s.info?.mode === 'team') &&
     s.tabs.some((t) => t.kind === 'sql' && tabWithChanges(t))
   )
-    effects.push('未保存的 SQL 草稿会丢失。')
-  if (s.tabs.some((t) => t.kind === 'table' && tabWithChanges(t))) effects.push('表格中暂存的更改会丢失。')
-  if (Object.values(s.tx).some(Boolean)) effects.push('未提交的事务将回滚。')
-  if (Object.keys(s.jobs).length) effects.push('正在执行的操作会中断，已生效的更改请在重新连接后核对。')
+    effects.push(tr('未保存的 SQL 草稿会丢失。'))
+  if (s.tabs.some((t) => t.kind === 'table' && tabWithChanges(t)))
+    effects.push(tr('表格中暂存的更改会丢失。'))
+  if (Object.values(s.tx).some(Boolean)) effects.push(tr('未提交的事务将回滚。'))
+  if (Object.keys(s.jobs).length) effects.push(tr('正在执行的操作会中断，已生效的更改请在重新连接后核对。'))
   return effects
 }
 export async function requestClose() {
@@ -136,9 +145,9 @@ export async function requestClose() {
   if (
     effects.length &&
     !(await ask({
-      title: native ? '退出 DBSail？' : '退出登录？',
+      title: native ? tr('退出 DBSail？') : tr('退出登录？'),
       description: effects.join(''),
-      accept: native ? '退出' : '确认退出',
+      accept: native ? tr('退出') : tr('确认退出'),
       danger: true,
     }))
   )
@@ -167,7 +176,7 @@ function requireRollback(id: string) {
     set((s) => ({ catalogs: { ...s.catalogs, [id]: { ...catalog, needsRollback: true } } }))
 }
 export async function job<T>(id: string, action: string, fn: () => Promise<T>, tab?: string) {
-  if (get().jobs[id]) throw new Error('当前连接正在执行操作，请稍候')
+  if (get().jobs[id]) throw new Error(tr('当前连接正在执行操作，请稍候'))
   set((s) => ({ jobs: { ...s.jobs, [id]: { action, start: Date.now(), tab } } }))
   try {
     return await fn()
@@ -222,17 +231,19 @@ export async function connect(id: string, select = true, password?: string) {
       const asked = new Set<string>()
       while (true) {
         try {
-          result = await job(id, '连接中', () => call('connect', { id, password, sshSecret, resume }))
+          result = await job(id, tr('连接中'), () => call('connect', { id, password, sshSecret, resume }))
           break
         } catch (e) {
           if (select && !resume && e instanceof RequestError && e.code === 'TX_BUSY' && e.resume) {
             if (
               !(await ask({
-                title: '接管手动事务？',
+                title: tr('接管手动事务？'),
                 description:
-                  (profileBy(id)?.name ?? '当前连接') +
-                  ' 在同一账号的其他页面中有未提交的事务。接管会保留已有修改，原页面将无法继续操作该事务。请先核对数据，再提交或回滚。',
-                accept: '接管事务',
+                  (profileBy(id)?.name ?? tr('当前连接')) +
+                  tr(
+                    ' 在同一账号的其他页面中有未提交的事务。接管会保留已有修改，原页面将无法继续操作该事务。请先核对数据，再提交或回滚。',
+                  ),
+                accept: tr('接管事务'),
                 danger: true,
               }))
             )
@@ -250,11 +261,15 @@ export async function connect(id: string, select = true, password?: string) {
           asked.add(e.code)
           const ssh = e.code === 'SSH_PASSWORD' ? profileBy(id)?.ssh : undefined
           const credential = await ask({
-            title: ssh ? (ssh.auth === 'key' ? '输入 SSH 私钥口令' : '输入 SSH 密码') : '输入连接密码',
+            title: ssh
+              ? ssh.auth === 'key'
+                ? tr('输入 SSH 私钥口令')
+                : tr('输入 SSH 密码')
+              : tr('输入连接密码'),
             description: ssh ? ssh.user + '@' + ssh.host + ' · ' + profileBy(id)?.name : profileBy(id)?.name,
             password: true,
-            placeholder: '仅在本次会话中使用',
-            accept: '连接',
+            placeholder: tr('仅在本次会话中使用'),
+            accept: tr('连接'),
           })
           if (credential === undefined) return
           if (ssh) sshSecret = credential
@@ -262,8 +277,8 @@ export async function connect(id: string, select = true, password?: string) {
         }
       }
       setCatalog(id, result)
-      if (result.needsRollback) toast('该事务已出错，请先回滚。', 'error')
-      else if (resume) toast('已接管手动事务，请先核对未提交的修改。', 'info')
+      if (result.needsRollback) toast(tr('该事务已出错，请先回滚。'), 'error')
+      else if (resume) toast(tr('已接管手动事务，请先核对未提交的修改。'), 'info')
       return result
     } catch (e) {
       report(e)
@@ -279,15 +294,21 @@ export async function connect(id: string, select = true, password?: string) {
 export async function refresh(id = get().connection, quiet = false) {
   try {
     if (!get().catalogs[id]) return await connect(id)
-    const cat = await job(id, '读取结构', () => call('catalog', { id }))
+    const cat = await job(id, tr('读取结构'), () => call('catalog', { id }))
     setCatalog(id, cat)
     if (!quiet)
       toast(
         profileBy(id)?.engine === 'redis'
-          ? '键列表已刷新'
+          ? tr('键列表已刷新')
           : profileBy(id)?.engine === 'mongodb'
-            ? '集合列表已刷新'
-            : '数据库结构已刷新',
+            ? tr('集合列表已刷新')
+            : isSearch(profileBy(id)?.engine)
+              ? tr('索引列表已刷新')
+              : profileBy(id)?.engine === 'prometheus'
+                ? tr('指标列表已刷新')
+                : profileBy(id)?.engine === 'neo4j'
+                  ? tr('图结构已刷新')
+                  : tr('数据库结构已刷新'),
       )
     return cat
   } catch (e) {
@@ -300,7 +321,7 @@ export async function saveProfile(args: Credentials) {
     id &&
     (get().tx[id] || get().tabs.some((t) => t.profile === id && t.kind === 'table' && tabWithChanges(t)))
   )
-    throw new Error('请先处理该连接的待提交变更')
+    throw new Error(tr('请先处理该连接的待提交变更'))
   const p = await call('save', args)
   await showProfile(p, id)
 }
@@ -318,7 +339,7 @@ export async function showProfile(p: Profile, id = '') {
   dismiss()
   if (await connect(p.id)) {
     if (activeTab()?.profile !== p.id) openSql('', p.id)
-    toast('已连接到 ' + p.name)
+    toast(tr('已连接到 ') + p.name)
   } else if (!activeTab()) openSql('', p.id)
 }
 export async function disconnect(id: string, remove = false) {
@@ -329,12 +350,12 @@ export async function disconnect(id: string, remove = false) {
   if (
     (remove || risky) &&
     !(await ask({
-      title: remove ? '移除连接？' : '断开连接？',
+      title: remove ? tr('移除连接？') : tr('断开连接？'),
       danger: true,
-      accept: remove ? '移除' : '断开',
+      accept: remove ? tr('移除') : tr('断开'),
       description:
-        (remove ? '移除本地连接配置和相关标签，数据库文件将保留。' : '') +
-        (risky ? '未提交的事务将回滚，未保存的更改将丢失。' : ''),
+        (remove ? tr('移除本地连接配置和相关标签，数据库文件将保留。') : '') +
+        (risky ? tr('未提交的事务将回滚，未保存的更改将丢失。') : ''),
     }))
   )
     return
@@ -349,7 +370,7 @@ export async function disconnect(id: string, remove = false) {
       connection: remove && s.connection === id ? DEMO_ID : s.connection,
     }))
     if (!activeTab()) activate(tabs[0]?.id ?? '')
-    toast(remove ? '已移除连接' : '已断开连接')
+    toast(remove ? tr('已移除连接') : tr('已断开连接'))
   } catch (e) {
     report(e)
   }
@@ -357,24 +378,24 @@ export async function disconnect(id: string, remove = false) {
 export async function resetDemo() {
   if (
     !(await ask({
-      title: '重置示例库？',
-      description: '示例库会恢复为初始数据，原文件会在工作区留存一份备份。未提交的修改将丢失。',
+      title: tr('重置示例库？'),
+      description: tr('示例库会恢复为初始数据，原文件会在工作区留存一份备份。未提交的修改将丢失。'),
       danger: true,
-      accept: '重置',
+      accept: tr('重置'),
     }))
   )
     return
   try {
-    const cat = await job(DEMO_ID, '重置示例库', () => call('resetDemo'))
+    const cat = await job(DEMO_ID, tr('重置示例库'), () => call('resetDemo'))
     setCatalog(DEMO_ID, cat)
     set((s) => ({
       tx: { ...s.tx, [DEMO_ID]: false },
       tabs: s.tabs.filter((t) => t.profile !== DEMO_ID || t.kind === 'sql'),
     }))
     dismiss()
-    openSql(sampleQuery, DEMO_ID, '订单查询.sql')
+    openSql(sampleQuery, DEMO_ID, tr('订单查询.sql'))
     await runQuery('all', true)
-    toast('示例数据库已重置')
+    toast(tr('示例数据库已重置'))
   } catch (e) {
     report(e)
   }
@@ -444,14 +465,16 @@ async function closeTabs(targets: Tab[], force = false) {
     (changed.length || working) &&
     !(await ask({
       title:
-        targets.length > 1 ? '关闭 ' + targets.length + ' 个标签？' : '关闭「' + targets[0].title + '」？',
+        targets.length > 1
+          ? tr('关闭 ') + targets.length + tr(' 个标签？')
+          : tr('关闭「{0}」？', tabTitle(targets[0])),
       description: [
-        changed.some((t) => t.kind === 'table') ? '已暂存的表格修改将丢失。' : '',
-        changed.some((t) => t.kind === 'sql') ? '包含未保存的 SQL，关闭后仅能在本次会话中恢复。' : '',
-        working ? '关闭标签不会停止正在执行的查询。' : '',
+        changed.some((t) => t.kind === 'table') ? tr('已暂存的表格修改将丢失。') : '',
+        changed.some((t) => t.kind === 'sql') ? tr('包含未保存的 SQL，关闭后仅能在本次会话中恢复。') : '',
+        working ? tr('关闭标签不会停止正在执行的查询。') : '',
       ].join(''),
       danger: true,
-      accept: changed.length ? '放弃并关闭' : '关闭',
+      accept: changed.length ? tr('放弃并关闭') : tr('关闭'),
     }))
   )
     return
@@ -481,10 +504,10 @@ async function closeTabs(targets: Tab[], force = false) {
 }
 export async function reopenTab() {
   const tab = get().recent.find((t) => profileBy(t.profile))
-  if (!tab) return toast('本次会话没有可恢复的标签', 'info')
+  if (!tab) return toast(tr('本次会话没有可恢复的标签'), 'info')
   if (tab.kind !== 'sql' && !(await connect(tab.profile, false))) return
   if (tab.kind === 'table' && !get().catalogs[tab.profile]?.tables.some((t) => t.name === tab.table))
-    return toast('这张表已不存在，请刷新数据库结构。', 'error')
+    return toast(tr('这张表已不存在，请刷新数据库结构。'), 'error')
   if (!get().recent.includes(tab)) return
   const next = { ...tab, id: uid(), pinned: false }
   if (
@@ -509,7 +532,10 @@ export function openInspector(profile: string) {
       kind: p.engine,
       id: uid(),
       profile,
-      title: p.name + (p.engine === 'redis' ? ' · DB ' : ' · ') + p.database,
+      title:
+        p.engine === 'prometheus'
+          ? p.name + ' · PromQL'
+          : p.name + (p.engine === 'redis' ? ' · DB ' : ' · ') + p.database,
     })
 }
 export function openSql(sql = '', profile = get().connection, title?: string, script?: Script) {
@@ -523,7 +549,9 @@ export function openSql(sql = '', profile = get().connection, title?: string, sc
     return
   }
   const count = get().tabs.filter((t) => t.kind === 'sql').length + 1
-  addTab(sqlTab(profile, title || '查询 ' + count + '.sql', sql, script))
+  const query = sqlTab(profile, title || tr('查询 ') + count + '.sql', sql, script)
+  if (!title && !script) query.autoTitle = count
+  addTab(query)
 }
 export const tableTab = (profile: string, table: string, section: TableSection): TableTab => ({
   kind: 'table',
@@ -560,7 +588,7 @@ export function openER(profile = get().connection, focus?: string) {
   if (prev) {
     patchTab(prev.id, { focus })
     activate(prev.id)
-  } else addTab({ kind: 'erd', id: uid(), profile, title: '关系图', focus })
+  } else addTab({ kind: 'erd', id: uid(), profile, title: tr('关系图'), focus })
   if (!get().catalogs[profile]) void connect(profile, false)
 }
 export async function loadTable(tab: TableTab, options: Partial<Browse> = {}, discard = false) {
@@ -568,10 +596,10 @@ export async function loadTable(tab: TableTab, options: Partial<Browse> = {}, di
     !discard &&
     tabWithChanges(tab) &&
     !(await ask({
-      title: '放弃未提交的更改？',
-      description: '刷新、筛选或翻页会重新加载数据。',
+      title: tr('放弃未提交的更改？'),
+      description: tr('刷新、筛选或翻页会重新加载数据。'),
       danger: true,
-      accept: '放弃并继续',
+      accept: tr('放弃并继续'),
     }))
   )
     return
@@ -579,7 +607,7 @@ export async function loadTable(tab: TableTab, options: Partial<Browse> = {}, di
   if (!(await connect(tab.profile, false))) return
   const id = tab.profile
   try {
-    const page = await job(id, '读取数据', () => call('browse', { id, ...spec }), tab.id)
+    const page = await job(id, tr('读取数据'), () => call('browse', { id, ...spec }), tab.id)
     if (spec.offset > 0 && spec.offset >= page.count)
       return void loadTable(
         tab,
@@ -641,23 +669,23 @@ export async function runQuery(
     previous ?? (mode === 'all' ? text : selected ? text.slice(sel.from, sel.to) : (current?.sql ?? ''))
   const offset = mode === 'all' ? 0 : selected ? sel.from : (current?.from ?? 0)
   const statements = splitSql(sql, p.engine)
-  if (!statements.length) return toast('请输入或选择要执行的 SQL', 'info')
+  if (!statements.length) return toast(tr('请输入或选择要执行的 SQL'), 'info')
   const risk = statements.map((s) => warning(s, p.env === 'prod')).find(Boolean)
   if (
     mode !== 'explain' &&
     risk &&
     !(await ask({
-      title: '确认执行 SQL？',
+      title: tr('确认执行 SQL？'),
       description: p.name + ' · ' + risk,
       code: sql,
       danger: true,
-      accept: '确认执行',
+      accept: tr('确认执行'),
     }))
   )
     return
   const names = [...new Set(statements.flatMap((s) => s.params.map((p) => p.name)))]
   if (names.length > 100 || names.some((n) => n.length > 80))
-    return toast('最多绑定 100 个参数，名称不超过 80 个字符', 'error')
+    return toast(tr('最多绑定 100 个参数，名称不超过 80 个字符'), 'error')
   let parameters: ParamValue[] | undefined
   if (names.length) {
     parameters = await new Promise<ParamValue[] | undefined>((resolve) =>
@@ -671,7 +699,7 @@ export async function runQuery(
     patchTab(tab.id, { errorPos: undefined })
     const reply = await job(
       p.id,
-      '执行查询',
+      tr('执行查询'),
       () =>
         call('execute', {
           id: p.id,
@@ -733,17 +761,19 @@ export async function transaction(id: string, action: TxOp) {
   if (
     action === 'rollback' &&
     !(await ask({
-      title: '回滚当前事务？',
-      description: '将撤销当前事务内所有未提交的变更。',
-      accept: '回滚',
+      title: tr('回滚当前事务？'),
+      description: tr('将撤销当前事务内所有未提交的变更。'),
+      accept: tr('回滚'),
       danger: true,
     }))
   )
     return
   try {
-    const value = await job(id, '处理事务', () => call('transaction', { id, action }))
+    const value = await job(id, tr('处理事务'), () => call('transaction', { id, action }))
     set((s) => ({ tx: { ...s.tx, [id]: value } }))
-    toast(action === 'begin' ? '已开启手动事务' : action === 'commit' ? '事务已提交' : '事务已回滚')
+    toast(
+      action === 'begin' ? tr('已开启手动事务') : action === 'commit' ? tr('事务已提交') : tr('事务已回滚'),
+    )
     if (!value) {
       await refresh(id, true)
       invalidatePages(id)
@@ -754,13 +784,13 @@ export async function transaction(id: string, action: TxOp) {
 }
 export const cancel = (id: string) => call('cancel', { id }).catch(report)
 export async function saveScript(tab: ScriptTab, saveAs = false) {
-  if (!tab.sql.trim()) return toast('请输入 SQL 后再保存', 'info')
+  if (!tab.sql.trim()) return toast(tr('请输入 SQL 后再保存'), 'info')
   if (!saveAs && tab.script && tab.script.owner === get().info?.user) {
     try {
       const saved = await call('saveScript', { ...tab.script, sql: tab.sql, profileId: tab.profile })
       patchTab(tab.id, { script: saved, saved: tab.sql })
       set({ library: await call('library') })
-      toast('脚本已保存')
+      toast(tr('脚本已保存'))
     } catch (e) {
       report(e)
     }
@@ -770,14 +800,14 @@ export async function importScript() {
   try {
     const file = await readFile('.sql,.txt')
     if (!file) return
-    if (file.size > MAX_SQL) throw new Error('SQL 文件超过 1 MB，请拆分后再打开')
+    if (file.size > MAX_SQL) throw new Error(tr('SQL 文件超过 1 MB，请拆分后再打开'))
     openSql(await file.text(), get().connection, file.name)
   } catch (e) {
     report(e)
   }
 }
 export function downloadScript(t: ScriptTab) {
-  download(t.sql, t.title.replace(/\.sql$/i, '') + '.sql')
+  download(t.sql, tabTitle(t).replace(/\.sql$/i, '') + '.sql')
 }
 export function selectFrom(profile: string, table: string) {
   const p = profileBy(profile)!

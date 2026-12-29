@@ -1,3 +1,5 @@
+import { tr } from '../shared/i18n'
+import { language } from '../shared/i18n'
 import type { Method, Native, Output, Params, ResponsePacket, SavedFile, Profile } from '../shared/model'
 
 declare global {
@@ -26,23 +28,27 @@ export class RequestError extends Error {
 }
 async function webRequest(method: string, payload?: unknown, signal?: AbortSignal): Promise<ResponsePacket> {
   const token = sessionStorage.getItem(tokenKey)
-  if (!token) throw new RequestError('请使用服务端生成的链接或输入访问密钥', 'AUTH')
+  if (!token) throw new RequestError(tr('请使用服务端生成的链接或输入访问密钥'), 'AUTH_REQUIRED')
   let res: Response
   try {
     res = await fetch('/api', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      headers: {
+        'X-DBSail-Language': language(),
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + token,
+      },
       body: JSON.stringify({ method, payload, transactions: Object.fromEntries(transactions) }),
       cache: 'no-store',
       referrerPolicy: 'no-referrer',
       signal,
     })
   } catch {
-    throw new RequestError('无法连接到 DBSail 服务，请检查服务是否仍在运行')
+    throw new RequestError(tr('无法连接到 DBSail 服务，请检查服务是否仍在运行'))
   }
   if (res.status === 401) {
     sessionStorage.removeItem(tokenKey)
-    throw new RequestError('访问密钥不正确或已失效', 'AUTH')
+    throw new RequestError(tr('访问密钥不正确或已失效'), 'AUTH')
   }
   const packet = (await res.json()) as ResponsePacket
   if (packet.ok && packet.connection) {
@@ -55,9 +61,11 @@ export async function call<M extends Method>(
   method: M,
   ...args: undefined extends Params<M> ? [] | [undefined] : [Params<M>]
 ): Promise<Output<M>> {
-  const packet = native ? await native.request(method, args[0]) : await webRequest(method, args[0])
+  const packet = native
+    ? await native.request(method, args[0], language())
+    : await webRequest(method, args[0])
   if (!packet.ok)
-    throw new RequestError(packet.error || '操作失败', packet.code, packet.connection, packet.resume)
+    throw new RequestError(packet.error || tr('操作失败'), packet.code, packet.connection, packet.resume)
   return packet.data as Output<M>
 }
 export async function logout() {
@@ -91,8 +99,9 @@ export function uploadBackup(
   return new Promise<Profile>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     const token = sessionStorage.getItem(tokenKey)
-    if (!token) return reject(new RequestError('请重新登录', 'AUTH'))
+    if (!token) return reject(new RequestError(tr('请重新登录'), 'AUTH'))
     xhr.open('POST', '/restore')
+    xhr.setRequestHeader('X-DBSail-Language', language())
     xhr.setRequestHeader('Content-Type', 'application/octet-stream')
     xhr.setRequestHeader('Authorization', 'Bearer ' + token)
     xhr.setRequestHeader('X-DBSail-Profile', encodeURIComponent(JSON.stringify(profile)))
@@ -106,18 +115,18 @@ export function uploadBackup(
       if (result?.ok) resolve(result.data as Profile)
       else
         reject(
-          new RequestError(result?.error || '无法恢复数据库，请检查工作区连接和文件大小。', result?.code),
+          new RequestError(result?.error || tr('无法恢复数据库，请检查工作区连接和文件大小。'), result?.code),
         )
     }
-    xhr.onerror = () => reject(new RequestError('备份上传中断，请检查网络后重试。'))
-    xhr.onabort = () => reject(new RequestError('已取消上传'))
+    xhr.onerror = () => reject(new RequestError(tr('备份上传中断，请检查网络后重试。')))
+    xhr.onabort = () => reject(new RequestError(tr('已取消上传')))
     const stop = () => xhr.abort()
     signal.addEventListener('abort', stop, { once: true })
     xhr.onloadend = () => signal.removeEventListener('abort', stop)
     xhr.send(file)
   })
 }
-export function saveGenerated(file: SavedFile, unit = '行') {
+export function saveGenerated(file: SavedFile, unit = tr('行')) {
   if (file.token) {
     const anchor = document.createElement('a')
     anchor.href = '/download/' + encodeURIComponent(file.token)
@@ -132,7 +141,7 @@ export function saveGenerated(file: SavedFile, unit = '行') {
       ? (file.bytes / 1024 / 1024).toFixed(1) + ' MB'
       : Math.ceil(file.bytes / 1024) + ' KB'
   return (
-    (file.token ? '已开始下载 ' : '已保存 ') +
+    (file.token ? tr('已开始下载 ') : tr('已保存 ')) +
     file.name +
     ' · ' +
     size +

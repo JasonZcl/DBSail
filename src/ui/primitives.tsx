@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import {
   useEffect,
   useLayoutEffect,
@@ -15,6 +16,7 @@ import {
   CircleCheck,
   CircleHelp,
   Database,
+  Flame,
   Info,
   LoaderCircle,
   X,
@@ -96,12 +98,18 @@ export function EngineIcon({ engine, size = 18 }: { engine: Engine; size?: numbe
     seekdb: '#7955df',
     redis: '#ce3937',
     mongodb: '#149657',
+    opensearch: '#1681be',
+    elasticsearch: '#167b87',
+    neo4j: '#1674b0',
+    prometheus: '#e6522c',
+    questdb: '#d1386f',
+    firebird: '#d84c31',
   }[engine]
   return (
     <span
       className={'engine ' + engine}
       title={engineNames[engine]}
-      style={{ color, width: size, height: size }}
+      style={{ '--engine-color': color, width: size, height: size } as React.CSSProperties}
     >
       {engine === 'sqlite' ? (
         <svg viewBox="0 0 24 24" fill="none">
@@ -142,6 +150,52 @@ export function EngineIcon({ engine, size = 18 }: { engine: Engine; size?: numbe
           <circle cx="10.4" cy="10.4" r="7.5" />
           <path d="m16 16 5 5M7.5 10.5h6M10.5 7.5v6" />
         </svg>
+      ) : engine === 'firebird' ? (
+        <Flame size={size} strokeWidth={2.1} aria-hidden="true" />
+      ) : engine === 'prometheus' ? (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <circle cx="12" cy="12" r="11" />
+          <path
+            d="M5 13h3l2.5-6 3.2 10 2.3-6 1 2h2"
+            fill="none"
+            stroke="white"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeWidth="1.8"
+          />
+        </svg>
+      ) : engine === 'neo4j' ? (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="m6 15 5-10 8 9-13 1 7 5 6-6" fill="none" stroke="currentColor" strokeWidth="1.8" />
+          <circle cx="5" cy="15" r="4.2" />
+          <circle cx="11" cy="5" r="4" fill="#56b55e" />
+          <circle cx="19" cy="14" r="4" />
+          <circle cx="13" cy="20" r="2.8" fill="#56b55e" />
+        </svg>
+      ) : engine === 'questdb' ? (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.6"
+          strokeLinecap="round"
+          aria-hidden="true"
+        >
+          <circle cx="11" cy="11" r="8.7" />
+          <path d="m15.5 15.5 6 6M7 11h2l2-4 2 8 2-4" />
+        </svg>
+      ) : engine === 'elasticsearch' ? (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="#f2bc22" d="M3 7A11 11 0 0 1 21 6L16 9H3Z" />
+          <path fill="#28b7aa" d="M3 17a11 11 0 0 0 18 1l-5-3H3Z" />
+          <path fill="currentColor" d="M2 9h13l3 3-3 3H2Z" />
+          <path fill="#235c84" d="M2 9h8v6H2z" />
+        </svg>
+      ) : engine === 'opensearch' ? (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M4 11a9 9 0 0 1 17-4c-4-3-9-2-11 1s0 7 3 8a7 7 0 0 1-9-5" />
+          <path fill="#2dbdc0" d="M20 13a9 9 0 0 1-17 4c4 3 9 2 11-1s0-7-3-8a7 7 0 0 1 9 5" />
+        </svg>
       ) : engine === 'mongodb' ? (
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M12 0C11 3 5.5 6.3 5.5 12c0 4.2 2.5 7.3 5.6 8.5L12 5l.9 15.5c3.1-1.2 5.6-4.3 5.6-8.5C18.5 6.2 13 3 12 0Z" />
@@ -174,7 +228,7 @@ export function EngineIcon({ engine, size = 18 }: { engine: Engine; size?: numbe
     </span>
   )
 }
-export function Spinner({ text = '加载中…' }: { text?: string }) {
+export function Spinner({ text = tr('加载中…') }: { text?: string }) {
   return (
     <div className="center muted">
       <LoaderCircle size={18} className="spin" /> {text}
@@ -325,7 +379,7 @@ export function Modal({
         <header>
           {Icon && <Icon size={19} />}
           <h2>{title}</h2>
-          <IconButton title="关闭" icon={X} onClick={onClose} />
+          <IconButton title={tr('关闭')} icon={X} onClick={onClose} />
         </header>
         <div className="dialog-body">{children}</div>
         {footer && <footer>{footer}</footer>}
@@ -347,9 +401,9 @@ function Decision() {
       css={p.danger ? 'danger-dialog' : ''}
       footer={
         <>
-          <Button onClick={() => respond()}>取消</Button>
+          <Button onClick={() => respond()}>{tr('取消')}</Button>
           <Button autoFocus={!p.danger && !p.placeholder} tone={p.danger ? 'danger' : 'primary'} onClick={ok}>
-            {p.accept || '确定'}
+            {p.accept || tr('确定')}
           </Button>
         </>
       }
@@ -451,7 +505,13 @@ export function Overlays() {
             <Info size={17} />
           )}
           <span>{t.text}</span>
-          <IconButton title="关闭提示" icon={X} small size={14} onClick={() => set({ toast: undefined })} />
+          <IconButton
+            title={tr('关闭提示')}
+            icon={X}
+            small
+            size={14}
+            onClick={() => set({ toast: undefined })}
+          />
         </div>
       )}
     </>

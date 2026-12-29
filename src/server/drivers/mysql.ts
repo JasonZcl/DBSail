@@ -1,3 +1,4 @@
+import { tr } from '../../shared/i18n'
 import mysql, { type Connection, type ConnectionOptions, type FieldPacket } from 'mysql2'
 import { engineNames, isOceanBase, type Cell, type Table } from '../../shared/model'
 import { isVector } from '../../shared/sql'
@@ -92,7 +93,7 @@ export class MyDriver extends Driver {
     }
   }
   async *stream(sql: string, params: Cell[]) {
-    if (this.broken) throw new Error('连接已断开，请重新连接')
+    if (this.broken) throw new Error(tr('连接已断开，请重新连接'))
     const command = params.length ? this.db.execute(sql, params) : this.db.query(sql)
     const stream = command.stream({ highWaterMark: 24 })
     try {
@@ -105,7 +106,7 @@ export class MyDriver extends Driver {
     }
   }
   async query(sql: string, params: Cell[] = [], max = 10000) {
-    if (this.broken) throw new Error('连接已断开，请重新连接')
+    if (this.broken) throw new Error(tr('连接已断开，请重新连接'))
     const grid = EMPTY()
     const add = collector(grid, max)
     // Use prepared statements for values including dates and exact decimals.
@@ -124,7 +125,8 @@ export class MyDriver extends Driver {
               : undefined
           // The MySQL protocol reports a VECTOR as CHAR, with a rounded text value.
           const vector = origin && this.vectorColumns.get(origin.table + '\0' + origin.column)
-          if (vector) grid.notice = '直接查询的向量分量可能已被数据库舍入。请打开数据表浏览或导出完整精度。'
+          if (vector)
+            grid.notice = tr('直接查询的向量分量可能已被数据库舍入。请打开数据表浏览或导出完整精度。')
           return { name: f.name, type: vector ?? (isText ? 'TEXT' : (typeNames[id] ?? 'TEXT')), origin }
         })
       })
@@ -223,7 +225,7 @@ export class MyDriver extends Driver {
         index = { name: String(n), columns: [], unique: Number(nonUnique) === 0, primary: n === 'PRIMARY' }
         tab.indexes.push(index)
       }
-      index.columns.push(String(c ?? '(表达式)'))
+      index.columns.push(String(c ?? tr('(表达式)')))
     }
     return { version: (await this.probe()).version, database, schema: database, tables: [...defs.values()] }
   }

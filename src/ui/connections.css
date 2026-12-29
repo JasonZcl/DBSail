@@ -1,0 +1,130 @@
+.profile-filter {
+  width: 19px;
+  height: 24px;
+  color: var(--muted);
+}
+.profile-filter.active {
+  color: var(--accent);
+}
+.profile-scope {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 21px;
+  margin: 0 12px 6px;
+  padding: 0 7px;
+  background: var(--accentbg);
+  color: var(--accent);
+  border-radius: 5px;
+}
+.folder-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+  padding: 0 6px;
+  height: 30px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 5px;
+  color: var(--muted);
+}
+.folder-toggle:hover {
+  background: var(--hover);
+}
+.folder-toggle small {
+  margin-left: auto;
+  font-weight: 400;
+}
+.folder-toggle svg:nth-child(2) {
+  color: var(--orange);
+}
+.profile-folder > .tree-group {
+  margin: 1px 0 3px 9px;
+}
+.profile-folder.filtering:not(:has(.tree-group)),
+.tree-scroll:has(.tree-group) > .tree-empty,
+.tree-scroll:has(.profile-folder:not(.filtering)) > .tree-empty {
+  display: none;
+}
+.manager-dialog .dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.manager-dialog .input-icon {
+  min-height: 33px;
+}
+.organize-list {
+  min-height: 160px;
+  max-height: min(460px, 52vh);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.organize-row {
+  display: grid;
+  grid-template-columns: 22px minmax(130px, 1.35fr) 68px minmax(150px, 1fr) 34px;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--subline);
+}
+.organize-row:has(> strong) {
+  grid-template-columns: 24px minmax(100px, 1fr) minmax(130px, 1.5fr) 50px 70px;
+}
+.organize-row:last-child {
+  border-bottom: 0;
+}
+.organize-row.current {
+  background: var(--focusbg);
+}
+.organize-row .env {
+  margin: 0;
+  width: fit-content;
+}
+.organize-title {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+}
+.organize-group,
+.organize-profile {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+}
+.organize-profile {
+  gap: 9px;
+}
+.organize-profile > div {
+  min-width: 0;
+}
+.organize-profile strong,
+.organize-profile small {
+  display: block;
+  line-height: 1.6;
+}
+.organize-group input {
+  min-width: 0;
+  width: 100%;
+  height: 30px;
+  font-size: 12.5px;
+  background: var(--surface);
+}
+.organize-row > .icon-btn {
+  justify-self: center;
+}
+.organize-group .icon-btn:not(:disabled) {
+  color: var(--accent);
+}
+.organize-list > .empty {
+  padding: 24px;
+}

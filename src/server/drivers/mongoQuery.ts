@@ -1,3 +1,4 @@
+import { tr } from '../../shared/i18n'
 import type { MongoQuery } from '../../shared/mongo'
 
 const logical = new Set(['$and', '$or', '$nor'])
@@ -35,9 +36,9 @@ function object(input: string, label: string) {
   try {
     parsed = JSON.parse(input.trim() || '{}')
   } catch {
-    throw new Error(label + ' 需要有效的 JSON，请用双引号包围字段名。')
+    throw new Error(label + tr(' 需要有效的 JSON，请用双引号包围字段名。'))
   }
-  if (!document(parsed)) throw new Error(label + ' 需要一个 JSON 对象。')
+  if (!document(parsed)) throw new Error(label + tr(' 需要一个 JSON 对象。'))
   return parsed
 }
 function field(key: string) {
@@ -50,7 +51,7 @@ function field(key: string) {
         (k) => !k || k.startsWith('$') || ['__proto__', 'prototype', 'constructor', '_bsontype'].includes(k),
       )
   )
-    throw new Error('无效的 MongoDB 字段路径。')
+    throw new Error(tr('无效的 MongoDB 字段路径。'))
 }
 function literal(key: string, v: unknown) {
   if (key === '$date') {
@@ -88,10 +89,10 @@ function literal(key: string, v: unknown) {
     )
       return
   }
-  throw new Error('请检查扩展 JSON 中的 ' + key + ' 值。')
+  throw new Error(tr('请检查扩展 JSON 中的 ') + key + tr(' 值。'))
 }
 function validate(value: unknown, depth = 0) {
-  if (depth > 24) throw new Error('筛选条件嵌套超过 24 层。')
+  if (depth > 24) throw new Error(tr('筛选条件嵌套超过 24 层。'))
   if (Array.isArray(value)) {
     for (const entry of value) validate(entry, depth + 1)
   } else if (document(value)) {
@@ -99,12 +100,12 @@ function validate(value: unknown, depth = 0) {
     for (const [k, v] of entries) {
       if (k.startsWith('$')) {
         if (depth > 0 && wrappers.has(k)) {
-          if (entries.length !== 1) throw new Error('扩展 JSON 类型必须单独使用。')
+          if (entries.length !== 1) throw new Error(tr('扩展 JSON 类型必须单独使用。'))
           literal(k, v)
           return
         }
         if (!operators.has(k) || (!depth && !logical.has(k)))
-          throw new Error('不支持的筛选操作符 ' + k.slice(0, 60))
+          throw new Error(tr('不支持的筛选操作符 ') + k.slice(0, 60))
       } else field(k)
       validate(v, depth + 1)
     }
@@ -113,28 +114,29 @@ function validate(value: unknown, depth = 0) {
     (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
   )
     throw new Error(
-      '数值超出安全范围。长整数请使用 {"$numberLong":"整数"}，高精度小数请使用 $numberDecimal。',
+      tr('数值超出安全范围。长整数请使用 {"$numberLong":"整数"}，高精度小数请使用 $numberDecimal。'),
     )
 }
 export function parseMongoQuery(q: Pick<MongoQuery, 'filter' | 'projection' | 'sort'>) {
-  const filter = object(q.filter, '筛选条件')
+  const filter = object(q.filter, tr('筛选条件'))
   validate(filter)
-  const projection = object(q.projection, '字段选择')
+  const projection = object(q.projection, tr('字段选择'))
   let include: unknown
   for (const [k, v] of Object.entries(projection)) {
     field(k)
-    if (v !== 0 && v !== 1) throw new Error('字段选择只接受 1（显示）或 0（隐藏）。')
+    if (v !== 0 && v !== 1) throw new Error(tr('字段选择只接受 1（显示）或 0（隐藏）。'))
     if (k === '_id') continue
-    if (include !== undefined && include !== v) throw new Error('字段选择中不能混用显示和隐藏，_id 除外。')
+    if (include !== undefined && include !== v)
+      throw new Error(tr('字段选择中不能混用显示和隐藏，_id 除外。'))
     include = v
   }
-  const sort = object(q.sort, '排序') as Record<string, 1 | -1>
+  const sort = object(q.sort, tr('排序')) as Record<string, 1 | -1>
   for (const [k, v] of Object.entries(sort)) {
     field(k)
-    if (v !== 1 && v !== -1) throw new Error('排序只接受 1（升序）或 -1（降序）。')
+    if (v !== 1 && v !== -1) throw new Error(tr('排序只接受 1（升序）或 -1（降序）。'))
   }
   // Use a unique final key so equal values don't jump between pages.
   sort._id ??= 1
-  if (Object.keys(sort).length > 32) throw new Error('排序字段（含 _id）不能超过 32 个。')
+  if (Object.keys(sort).length > 32) throw new Error(tr('排序字段（含 _id）不能超过 32 个。'))
   return { filter, projection, sort }
 }

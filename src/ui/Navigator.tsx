@@ -1,6 +1,11 @@
+import { language, tr, rowCount, columnCount } from '../shared/i18n'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowRightLeft,
+  Pin,
+  PinOff,
+  FolderCog,
+  ListFilter,
   HardDriveDownload,
   BookOpen,
   ChevronDown,
@@ -27,6 +32,7 @@ import {
   Link2,
   LoaderCircle,
   Network,
+  ChartSpline,
   Pencil,
   PencilRuler,
   Plus,
@@ -45,10 +51,14 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react'
+import { pinProfile } from './ConnectionManager'
 import { backupTitle, hasNativeDump } from '../shared/backup'
 import {
   isFileEngine,
   isNonSql,
+  isSearch,
+  inspectorNames,
+  canSwitchDatabase,
   DEMO_ID,
   environments,
   engineNames,
@@ -93,10 +103,34 @@ import { TypeIcon } from './DataGrid'
 import { insertText } from './editorBridge'
 
 export const panes: { key: Pane; name: string; icon: LucideIcon }[] = [
-  { key: 'objects', name: '数据库', icon: Database },
-  { key: 'library', name: '脚本库', icon: FileCode2 },
-  { key: 'favorites', name: '收藏夹', icon: Star },
-  { key: 'history', name: '查询历史', icon: History },
+  {
+    key: 'objects',
+    get name() {
+      return tr('数据库')
+    },
+    icon: Database,
+  },
+  {
+    key: 'library',
+    get name() {
+      return tr('脚本库')
+    },
+    icon: FileCode2,
+  },
+  {
+    key: 'favorites',
+    get name() {
+      return tr('收藏夹')
+    },
+    icon: Star,
+  },
+  {
+    key: 'history',
+    get name() {
+      return tr('查询历史')
+    },
+    icon: History,
+  },
 ]
 export function changePane(key: Pane, toggle = false) {
   set((s) => ({ pane: key, hideSide: toggle && s.pane === key ? !s.hideSide : false }))
@@ -113,9 +147,9 @@ export function Rail() {
   const active = useApp((s) => (s.hideSide ? '' : s.pane))
   const tabKind = useApp((s) => activeTab(s)?.kind)
   const engine = useApp((s) => s.profiles.find((p) => p.id === s.connection)?.engine)
-  const title = engine === 'redis' ? '键浏览器' : engine === 'mongodb' ? '文档浏览器' : '数据库关系图'
+  const title = isNonSql(engine) ? inspectorNames[engine] : tr('数据库关系图')
   return (
-    <nav className="rail" aria-label="主导航">
+    <nav className="rail" aria-label={tr('主导航')}>
       {panes.map(({ key, name, icon: Icon }) => (
         <button
           className={cx(active === key && 'active')}
@@ -134,12 +168,20 @@ export function Rail() {
         className={cx(tabKind === (isNonSql(engine) ? engine : 'erd') && 'active')}
         onClick={() => openER()}
       >
-        {engine === 'redis' ? <KeyRound /> : engine === 'mongodb' ? <Braces /> : <Network />}
+        {engine === 'redis' ? (
+          <KeyRound />
+        ) : engine === 'mongodb' ? (
+          <Braces />
+        ) : isSearch(engine) ? (
+          <Search />
+        ) : (
+          <Network />
+        )}
       </button>
       <button
         disabled={isNonSql(engine)}
-        title="跨库传输"
-        aria-label="跨库传输"
+        title={tr('跨库传输')}
+        aria-label={tr('跨库传输')}
         onClick={() => openModal({ kind: 'transfer', profile: get().connection })}
       >
         <ArrowRightLeft />
@@ -147,17 +189,21 @@ export function Rail() {
       <span className="grow" />
       {native && (
         <button
-          title="打开独立浏览器工作区"
-          aria-label="打开浏览器工作区"
+          title={tr('打开独立浏览器工作区')}
+          aria-label={tr('打开浏览器工作区')}
           onClick={() => native?.action('open-web').catch(report)}
         >
           <Globe />
         </button>
       )}
-      <button title="使用帮助" aria-label="使用帮助" onClick={() => openModal({ kind: 'help' })}>
+      <button title={tr('使用帮助')} aria-label={tr('使用帮助')} onClick={() => openModal({ kind: 'help' })}>
         <CircleHelp />
       </button>
-      <button title="设置  Ctrl+," aria-label="设置" onClick={() => openModal({ kind: 'settings' })}>
+      <button
+        title={tr('设置  Ctrl+,')}
+        aria-label={tr('设置')}
+        onClick={() => openModal({ kind: 'settings' })}
+      >
         <Settings2 />
       </button>
     </nav>
@@ -170,19 +216,29 @@ export function profileMenu(p: Profile): MenuEntry[] {
   const sqlActions: MenuEntry[] = isNonSql(p.engine) ? [] : sqlProfileActions(p)
   return [
     {
-      text: cat ? '断开连接' : '连接数据库',
+      text: cat ? tr('断开连接') : tr('连接数据库'),
       icon: cat ? Unplug : PlugZap,
       run: () => (cat ? disconnect(p.id) : connect(p.id)),
     },
     {
-      text: redis ? '打开键浏览器' : mongo ? '打开文档浏览器' : '新建查询',
-      icon: redis ? KeyRound : mongo ? Braces : SquareTerminal,
+      text: isNonSql(p.engine) ? tr('打开') + inspectorNames[p.engine] : tr('新建查询'),
+      icon: redis
+        ? KeyRound
+        : mongo
+          ? Braces
+          : p.engine === 'prometheus'
+            ? ChartSpline
+            : p.engine === 'neo4j'
+              ? Network
+              : isSearch(p.engine)
+                ? Search
+                : SquareTerminal,
       run: () => openSql('', p.id),
     },
-    ...(!isFileEngine(p.engine)
+    ...(canSwitchDatabase(p.engine)
       ? [
           {
-            text: p.engine === 'oracle' ? '打开其他架构…' : '打开其他数据库…',
+            text: p.engine === 'oracle' ? tr('打开其他架构…') : tr('打开其他数据库…'),
             icon: PlugZap,
             disabled: !cat || !!get().jobs[p.id],
             run: () => openModal({ kind: 'sibling', profile: p.id }),
@@ -197,23 +253,47 @@ function sqlProfileActions(p: Profile): MenuEntry[] {
   const cat = get().catalogs[p.id]
   return [
     {
-      text: '新建表…',
+      text: tr('跨表查找数据…'),
+      icon: Search,
+      disabled: !cat || !!get().jobs[p.id] || !!get().tx[p.id],
+      run: () => openModal({ kind: 'catalogTools', profile: p.id, tool: 'search' }),
+    },
+    {
+      text: tr('导出数据字典…'),
+      icon: BookOpen,
+      disabled: !cat,
+      run: () => openModal({ kind: 'catalogTools', profile: p.id, tool: 'dictionary' }),
+    },
+    {
+      text: tr('新建表…'),
       icon: TableProperties,
       disabled: p.readOnly || !cat,
       run: () => openModal({ kind: 'designer', profile: p.id }),
     },
-    { text: '关系图', icon: Network, run: () => openER(p.id) },
+    { text: tr('关系图'), icon: Network, run: () => openER(p.id) },
     null,
-    { text: '刷新结构', icon: RefreshCw, run: () => refresh(p.id) },
+    { text: tr('刷新结构'), icon: RefreshCw, run: () => refresh(p.id) },
     {
-      text: '导入数据…',
+      text: tr('导入数据…'),
       icon: Upload,
       disabled: p.readOnly || !cat,
       run: () => openModal({ kind: 'import', profile: p.id }),
     },
-    { text: '结构比对…', icon: GitCompareArrows, run: () => openModal({ kind: 'compare', profile: p.id }) },
-    { text: '表数据比对…', icon: GitCompareArrows, run: () => openModal({ kind: 'match', profile: p.id }) },
-    { text: '数据传输…', icon: ArrowRightLeft, run: () => openModal({ kind: 'transfer', profile: p.id }) },
+    {
+      text: tr('结构比对…'),
+      icon: GitCompareArrows,
+      run: () => openModal({ kind: 'compare', profile: p.id }),
+    },
+    {
+      text: tr('表数据比对…'),
+      icon: GitCompareArrows,
+      run: () => openModal({ kind: 'match', profile: p.id }),
+    },
+    {
+      text: tr('数据传输…'),
+      icon: ArrowRightLeft,
+      run: () => openModal({ kind: 'transfer', profile: p.id }),
+    },
     ...(isFileEngine(p.engine) || (native && hasNativeDump(p.engine))
       ? [
           {
@@ -231,37 +311,54 @@ function profileSettings(p: Profile): MenuEntry[] {
     ...(!p.demo
       ? [
           null,
-          { text: '编辑连接…', icon: Pencil, run: () => openModal({ kind: 'connection', p }) },
           {
-            text: '复制连接…',
+            text: p.pinned ? tr('取消置顶') : tr('置顶连接'),
+            icon: p.pinned ? PinOff : Pin,
+            run: () => pinProfile(p),
+          },
+          {
+            text: tr('整理连接分组…'),
+            icon: FolderCog,
+            run: () => openModal({ kind: 'manageConnections', profile: p.id }),
+          },
+          { text: tr('编辑连接…'), icon: Pencil, run: () => openModal({ kind: 'connection', p }) },
+          {
+            text: tr('复制连接…'),
             icon: Copy,
             run: () =>
               openModal({
                 kind: 'connection',
-                p: { ...p, id: '', name: p.name + ' 副本', hasPassword: false, remembered: false },
+                p: {
+                  ...p,
+                  pinned: false,
+                  id: '',
+                  name: p.name + tr(' 副本'),
+                  hasPassword: false,
+                  remembered: false,
+                },
               }),
           },
-          { text: '移除连接', icon: Trash2, danger: true, run: () => disconnect(p.id, true) },
+          { text: tr('移除连接'), icon: Trash2, danger: true, run: () => disconnect(p.id, true) },
         ]
       : []),
   ]
 }
 export function objectMenu(p: Profile, t: Table): MenuEntry[] {
   return [
-    { text: '打开数据', icon: Table2, run: () => openTable(p.id, t.name) },
-    { text: '查看结构', icon: TableProperties, run: () => openTable(p.id, t.name, 'columns') },
+    { text: tr('打开数据'), icon: Table2, run: () => openTable(p.id, t.name) },
+    { text: tr('查看结构'), icon: TableProperties, run: () => openTable(p.id, t.name, 'columns') },
     {
-      text: '可视化查询…',
+      text: tr('可视化查询…'),
       icon: ListChecks,
       run: () => openModal({ kind: 'builder', profile: p.id, table: t.name }),
     },
-    { text: '生成 SELECT', icon: Code2, run: () => selectFrom(p.id, t.name) },
-    { text: '查看 DDL', icon: FileText, run: () => openTable(p.id, t.name, 'ddl') },
-    { text: '查看关联表', icon: Network, disabled: t.kind === 'view', run: () => openER(p.id, t.name) },
+    { text: tr('生成 SELECT'), icon: Code2, run: () => selectFrom(p.id, t.name) },
+    { text: tr('查看 DDL'), icon: FileText, run: () => openTable(p.id, t.name, 'ddl') },
+    { text: tr('查看关联表'), icon: Network, disabled: t.kind === 'view', run: () => openER(p.id, t.name) },
     null,
-    { text: '复制名称', icon: Copy, run: () => copyText(t.name) },
+    { text: tr('复制名称'), icon: Copy, run: () => copyText(t.name) },
     {
-      text: get().favorites.includes(favKey(p.id, t.name)) ? '取消收藏' : '添加到收藏夹',
+      text: get().favorites.includes(favKey(p.id, t.name)) ? tr('取消收藏') : tr('添加到收藏夹'),
       icon: Star,
       run: () => toggleFavorite(p.id, t.name),
     },
@@ -269,24 +366,24 @@ export function objectMenu(p: Profile, t: Table): MenuEntry[] {
       ? [
           null,
           {
-            text: '修改表结构…',
+            text: tr('修改表结构…'),
             icon: PencilRuler,
             disabled: p.readOnly,
             run: () => openModal({ kind: 'designer', profile: p.id, table: t.name }),
           },
           {
-            text: '导入数据…',
+            text: tr('导入数据…'),
             icon: Upload,
             disabled: p.readOnly,
             run: () => openModal({ kind: 'import', profile: p.id, table: t.name }),
           },
           {
-            text: '表数据比对…',
+            text: tr('表数据比对…'),
             icon: GitCompareArrows,
             run: () => openModal({ kind: 'match', profile: p.id, table: t.name }),
           },
           {
-            text: '跨库传输…',
+            text: tr('跨库传输…'),
             icon: ArrowRightLeft,
             run: () => openModal({ kind: 'transfer', profile: p.id, table: t.name }),
           },
@@ -315,7 +412,7 @@ function ObjectBranch({ t, p, query }: { t: Table; p: Profile; query: string }) 
         }}
       >
         <button
-          aria-label={expanded ? '折叠字段' : '展开字段'}
+          aria-label={expanded ? tr('折叠字段') : tr('展开字段')}
           className="twisty"
           onDoubleClick={(e) => e.stopPropagation()}
           onClick={() => expand(!expanded)}
@@ -335,7 +432,7 @@ function ObjectBranch({ t, p, query }: { t: Table; p: Profile; query: string }) 
         </button>
         {favorite && <Star size={12} className="gold" fill="currentColor" />}
         <button
-          title={'更多操作 · ' + t.name}
+          title={tr('更多操作 · ') + t.name}
           className="hover-more"
           onClick={(e) => {
             select()
@@ -375,7 +472,7 @@ function SchemaTree({
   openTick: number
 }) {
   const cat = useApp((s) => s.catalogs[p.id]),
-    pending = useApp((s) => s.jobs[p.id]?.action === '连接中')
+    pending = useApp((s) => s.jobs[p.id]?.action === tr('连接中'))
   const active = useApp((s) => s.connection === p.id)
   const [expanded, expand] = useState(!!cat || p.demo),
     [group, groupSet] = useState({ table: true, view: false })
@@ -396,6 +493,11 @@ function SchemaTree({
   if (
     query &&
     !matches.length &&
+    !cat?.metrics?.names.some((x) => x.toLowerCase().includes(query)) &&
+    !cat?.indices?.some((x) => x.toLowerCase().includes(query)) &&
+    !cat?.graph?.labels
+      .concat(cat.graph.types, cat.graph.properties)
+      .some((x) => x.toLowerCase().includes(query)) &&
     !cat?.collections?.some((c) => c.name.toLowerCase().includes(query)) &&
     !p.name.toLowerCase().includes(query)
   )
@@ -414,7 +516,7 @@ function SchemaTree({
       <div
         className={cx('branch connection-node', active && 'current')}
         onClick={toggle}
-        title={engineNames[p.engine] + ' · ' + (p.demo ? '内置示例' : p.database)}
+        title={engineNames[p.engine] + ' · ' + (p.demo ? tr('内置示例') : p.database)}
         onContextMenu={(e) => context(e, profileMenu(p))}
       >
         <span className="twisty">
@@ -431,10 +533,11 @@ function SchemaTree({
           <i className={cx('dot', !!cat && 'online')} />
         </span>
         <button className="tree-title">{p.name}</button>
-        <span className={cx('env', p.env)}>{p.demo ? '示例' : environments[p.env]}</span>
+        {p.pinned && <Pin size={12} className="accent" />}
+        <span className={cx('env', p.env)}>{p.demo ? tr('示例') : environments[p.env]}</span>
         <button
           className="hover-more"
-          title={'管理连接 · ' + p.name}
+          title={tr('管理连接 · ') + p.name}
           onClick={(e) => {
             e.stopPropagation()
             popup(e.currentTarget, profileMenu(p))
@@ -448,10 +551,33 @@ function SchemaTree({
           {isNonSql(p.engine) ? (
             <div className="branch group-name" onClick={() => openInspector(p.id)}>
               <span className="twisty" />
-              {p.engine === 'redis' ? <KeyRound size={15} /> : <Braces size={15} />}
-              <button className="tree-title">{p.engine === 'redis' ? '键浏览器' : '文档浏览器'}</button>
+              {p.engine === 'redis' ? (
+                <KeyRound size={15} />
+              ) : p.engine === 'neo4j' ? (
+                <Network size={15} />
+              ) : p.engine === 'prometheus' ? (
+                <ChartSpline size={15} />
+              ) : isSearch(p.engine) ? (
+                <Search size={15} />
+              ) : (
+                <Braces size={15} />
+              )}
+              <button className="tree-title">{inspectorNames[p.engine]}</button>
               <small>
-                {p.engine === 'redis' ? 'DB ' + p.database : (cat.collections?.length ?? 0) + ' 个对象'}
+                {p.engine === 'redis'
+                  ? 'DB ' + p.database
+                  : p.engine === 'prometheus'
+                    ? cat.metrics?.names.length === 1 && !cat.metrics.limited
+                      ? tr('1 个指标')
+                      : tr(
+                          '{0} 个指标',
+                          String(cat.metrics?.names.length ?? 0) + (cat.metrics?.limited ? '+' : ''),
+                        )
+                    : p.engine === 'neo4j'
+                      ? (cat.graph?.labels.length ?? 0) + tr(' 个标签')
+                      : isSearch(p.engine)
+                        ? (cat.indices?.length ?? 0) + tr(' 个索引')
+                        : (cat.collections?.length ?? 0) + tr(' 个对象')}
               </small>
             </div>
           ) : (
@@ -467,12 +593,16 @@ function SchemaTree({
                   >
                     <span className="twisty">{visible ? <ChevronDown /> : <ChevronRight />}</span>
                     {visible ? <FolderOpen size={16} /> : <Folder size={16} />}
-                    <button className="tree-title">{kind === 'table' ? '表' : '视图'}</button>
+                    <button className="tree-title">
+                      {kind === 'table'
+                        ? tr(language() === 'en' ? '表列表' : '表')
+                        : tr(language() === 'en' ? '视图列表' : '视图')}
+                    </button>
                     <small>{objects.length}</small>
                     {kind === 'table' && !p.readOnly && (
                       <button
                         className="hover-more"
-                        title="新建表"
+                        title={tr('新建表')}
                         onClick={(e) => {
                           e.stopPropagation()
                           openModal({ kind: 'designer', profile: p.id })
@@ -486,11 +616,11 @@ function SchemaTree({
                     objects.slice(0, max).map((t) => <ObjectBranch key={t.name} t={t} p={p} query={query} />)}
                   {visible && objects.length > max && (
                     <button className="link load-more" onClick={() => showMax(max + 180)}>
-                      加载更多
+                      {tr('加载更多')}
                     </button>
                   )}
                   {visible && !objects.length && (
-                    <div className="small-empty">暂无{kind === 'table' ? '表' : '视图'}</div>
+                    <div className="small-empty">{kind === 'table' ? tr('暂无表') : tr('暂无视图')}</div>
                   )}
                 </div>
               )
@@ -534,10 +664,10 @@ function Detail() {
       <div className="detail-head" onClick={() => collapse(!fold)}>
         {fold ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
         <span className="truncate">{table.name}</span>
-        <small>{table.columns.length} 列</small>
+        <small>{columnCount(table.columns.length)}</small>
         <span className="grow" />
         <IconButton
-          title="查看表结构"
+          title={tr('查看表结构')}
           small
           size={14}
           icon={TableProperties}
@@ -563,16 +693,16 @@ function Detail() {
                   c.type,
                   c.comment,
                   fk ? '→ ' + fk.table + '.' + fk.target : '',
-                  '双击插入字段，右键复制',
+                  tr('双击插入字段，右键复制'),
                 ]
                   .filter(Boolean)
                   .join(' · ')}
                 onDoubleClick={() => insertText(quote(profileBy(focus.profile)!.engine, c.name))}
                 onContextMenu={(e) =>
                   context(e, [
-                    { text: '复制字段名', icon: Copy, run: () => copyText(c.name) },
+                    { text: tr('复制字段名'), icon: Copy, run: () => copyText(c.name) },
                     {
-                      text: '插入编辑器',
+                      text: tr('插入编辑器'),
                       icon: Code2,
                       run: () => insertText(quote(profileBy(focus.profile)!.engine, c.name)),
                     },
@@ -598,8 +728,8 @@ function HistoryPanel({ q }: { q: string }) {
       {!rows.length && (
         <Empty
           icon={Clock3}
-          title={q ? '没有匹配项' : '暂无查询记录'}
-          description="手动运行的 SQL 会记录在这里。"
+          title={q ? tr('没有匹配项') : tr('暂无查询记录')}
+          description={tr('手动运行的 SQL 会记录在这里。')}
         />
       )}
       {rows.map((h) => (
@@ -607,12 +737,14 @@ function HistoryPanel({ q }: { q: string }) {
           className="log-card"
           key={h.id}
           title={h.sql}
-          onClick={() => openSql(h.sql, profileBy(h.profile) ? h.profile : get().connection, '历史查询.sql')}
+          onClick={() =>
+            openSql(h.sql, profileBy(h.profile) ? h.profile : get().connection, tr('历史查询.sql'))
+          }
           onContextMenu={(e) =>
             context(e, [
-              { text: '复制 SQL', icon: Copy, run: () => copyText(h.sql) },
+              { text: tr('复制 SQL'), icon: Copy, run: () => copyText(h.sql) },
               {
-                text: '在编辑器中打开',
+                text: tr('在编辑器中打开'),
                 icon: FileCode2,
                 run: () => openSql(h.sql, profileBy(h.profile) ? h.profile : get().connection),
               },
@@ -623,7 +755,7 @@ function HistoryPanel({ q }: { q: string }) {
             <i className={cx('dot', h.error ? 'fail' : 'online')} />
             <strong className="truncate">{h.name}</strong>
             <time>
-              {new Date(h.time).toLocaleString('zh-CN', {
+              {new Date(h.time).toLocaleString(language(), {
                 month: '2-digit',
                 day: '2-digit',
                 hour: '2-digit',
@@ -633,7 +765,7 @@ function HistoryPanel({ q }: { q: string }) {
           </span>
           <code>{h.sql}</code>
           <small>
-            {h.error ? '执行失败' : h.count + ' 行'} · {prettyMs(h.duration)}
+            {h.error ? tr('执行失败') : rowCount(h.count)} · {prettyMs(h.duration)}
           </small>
         </button>
       ))}
@@ -651,16 +783,16 @@ export function scriptClick(s: Script) {
 async function deleteScript(s: Script) {
   if (
     !(await ask({
-      title: '删除此脚本？',
-      description: s.name + (s.shared ? ' 将从团队脚本库中移除。' : ''),
-      accept: '删除',
+      title: tr('删除此脚本？'),
+      description: s.name + (s.shared ? tr(' 将从团队脚本库中移除。') : ''),
+      accept: tr('删除'),
       danger: true,
     }))
   )
     return
   await call('deleteScript', { id: s.id, shared: s.shared })
   set({ library: await call('library') })
-  toast('脚本已删除')
+  toast(tr('脚本已删除'))
 }
 function LibraryPanel({ q }: { q: string }) {
   const scripts = useApp((s) => s.library)
@@ -674,7 +806,7 @@ function LibraryPanel({ q }: { q: string }) {
           <div key={String(shared)}>
             <h4>
               {shared ? <Users size={14} /> : <Folder size={14} />}
-              {shared ? '共享脚本' : '个人脚本'} <span>{group.length}</span>
+              {shared ? tr('共享脚本') : tr('个人脚本')} <span>{group.length}</span>
             </h4>
             {group.map((s) => (
               <div key={s.id} className="branch script-item" title={s.sql} onClick={() => scriptClick(s)}>
@@ -683,14 +815,14 @@ function LibraryPanel({ q }: { q: string }) {
                 {shared && <small>{s.owner}</small>}
                 <button
                   className="hover-more"
-                  title="管理脚本"
+                  title={tr('管理脚本')}
                   onClick={(e) => {
                     e.stopPropagation()
                     popup(e.currentTarget, [
-                      { text: '打开脚本', icon: FileCode2, run: () => scriptClick(s) },
-                      { text: '复制内容', icon: Copy, run: () => copyText(s.sql) },
+                      { text: tr('打开脚本'), icon: FileCode2, run: () => scriptClick(s) },
+                      { text: tr('复制内容'), icon: Copy, run: () => copyText(s.sql) },
                       {
-                        text: '删除脚本',
+                        text: tr('删除脚本'),
                         icon: Trash2,
                         disabled: s.owner !== get().info?.user,
                         danger: true,
@@ -705,7 +837,7 @@ function LibraryPanel({ q }: { q: string }) {
             ))}
             {!group.length && (
               <p className="pane-tip">
-                {q ? '没有匹配的脚本' : shared ? '保存脚本时可选择共享' : 'Ctrl + S 保存常用 SQL'}
+                {q ? tr('没有匹配的脚本') : shared ? tr('保存脚本时可选择共享') : tr('Ctrl + S 保存常用 SQL')}
               </p>
             )}
           </div>
@@ -713,7 +845,7 @@ function LibraryPanel({ q }: { q: string }) {
       })}
       <h4>
         <BookOpen size={14} />
-        示例查询
+        {tr('示例查询')}
       </h4>
       {recipes
         .filter((r) => r.name.includes(q) || r.sql.toLowerCase().includes(q))
@@ -748,7 +880,7 @@ function FavoritesPanel({ q }: { q: string }) {
               </span>
             </button>
             <IconButton
-              title="取消收藏"
+              title={tr('取消收藏')}
               icon={Star}
               size={15}
               className="filled"
@@ -757,9 +889,60 @@ function FavoritesPanel({ q }: { q: string }) {
           </div>
         ))
       ) : (
-        <Empty icon={Star} title="暂无收藏" description="右键点击表或视图，即可添加到收藏夹。" />
+        <Empty icon={Star} title={tr('暂无收藏')} description={tr('右键点击表或视图，即可添加到收藏夹。')} />
       )}
     </div>
+  )
+}
+function ConnectionTree({ profiles, query, fold }: { profiles: Profile[]; query: string; fold: number }) {
+  const [closed, toggle] = useState<string[]>([])
+  const active = useApp((s) => s.connection)
+  const current = profiles.find((x) => x.id === active)?.group
+  useEffect(() => {
+    if (current) toggle((list) => list.filter((x) => x !== current))
+  }, [current, active])
+  const folders = new Map<string, Profile[]>()
+  for (const p of profiles) {
+    const group = p.group || ''
+    if (!folders.has(group)) folders.set(group, [])
+    folders.get(group)!.push(p)
+  }
+  const names = Array.from(folders.keys()).sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  return (
+    <>
+      {names.map((name) => {
+        const items = folders.get(name)!.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned))
+        const rows = items.map((p) => {
+          const match = [
+            p.name,
+            p.group,
+            p.host,
+            p.database,
+            engineNames[p.engine],
+            p.schema,
+            environments[p.env],
+          ].some((s) => s?.toLowerCase().includes(query))
+          return <SchemaTree p={p} key={p.id} query={match ? '' : query} fold={fold} openTick={0} />
+        })
+        if (!name) return rows
+        const open = !!query || !closed.includes(name)
+        return (
+          <div key={name} className={cx('profile-folder', !!query && 'filtering')}>
+            <button
+              className="folder-toggle"
+              aria-expanded={open}
+              onClick={() => toggle(open ? [...closed, name] : closed.filter((x) => x !== name))}
+            >
+              {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              {open ? <FolderOpen size={15} /> : <Folder size={15} />}
+              <span className="truncate">{name}</span>
+              <small>{items.length}</small>
+            </button>
+            {open && rows}
+          </div>
+        )
+      })}
+    </>
   )
 }
 export function Navigator() {
@@ -768,17 +951,38 @@ export function Navigator() {
     profiles = useApp((s) => s.profiles)
   const [search, setSearch] = useState(''),
     [fold, foldAll] = useState(0)
+  const catalogs = useApp((s) => s.catalogs)
+  const [status, filter] = useState('all')
+  const choices: Record<string, string> = {
+    all: tr('全部连接'),
+    online: tr('仅已连接'),
+    pinned: tr('仅置顶'),
+    ...environments,
+  }
+  const shown = profiles.filter(
+    (p) =>
+      status === 'all' ||
+      (status === 'online' ? !!catalogs[p.id] : status === 'pinned' ? !!p.pinned : p.env === status),
+  )
   const ref = useRef<HTMLElement>(null)
+  const prevIds = useRef(profiles.map((p) => p.id))
+  useEffect(() => {
+    if (profiles.some((p) => !prevIds.current.includes(p.id))) {
+      filter('all')
+      setSearch('')
+    }
+    prevIds.current = profiles.map((p) => p.id)
+  }, [profiles])
   useEffect(() => setSearch(''), [pane])
   const objects = pane === 'objects',
     q = search.trim().toLowerCase()
   const clear = async () => {
     if (
       await ask({
-        title: '清空查询历史？',
-        description: '将移除当前工作区的所有执行记录。已保存的脚本不会受影响。',
+        title: tr('清空查询历史？'),
+        description: tr('将移除当前工作区的所有执行记录。已保存的脚本不会受影响。'),
         danger: true,
-        accept: '清空',
+        accept: tr('清空'),
       })
     ) {
       await call('clearHistory')
@@ -792,25 +996,35 @@ export function Navigator() {
         <span className="grow" />
         {objects ? (
           <>
-            <IconButton small icon={ChevronsDownUp} title="全部折叠" onClick={() => foldAll((n) => n + 1)} />
-            <IconButton small icon={RefreshCw} title="刷新当前连接" onClick={() => refresh()} />
+            <IconButton
+              small
+              icon={ChevronsDownUp}
+              title={tr('全部折叠')}
+              onClick={() => foldAll((n) => n + 1)}
+            />
+            <IconButton small icon={RefreshCw} title={tr('刷新当前连接')} onClick={() => refresh()} />
             <Button
               small
               icon={Plus}
               tone="primary"
-              title="新建连接"
+              title={tr('新建连接')}
               size={17}
               onClick={() => openModal({ kind: 'connection' })}
             />
           </>
         ) : (
           <>
-            <IconButton small icon={RefreshCw} title="刷新" onClick={() => changePane(pane)} />
+            <IconButton small icon={RefreshCw} title={tr('刷新')} onClick={() => changePane(pane)} />
             {pane === 'library' && (
-              <IconButton small icon={FilePlus2} title="新建脚本" onClick={() => openSql()} />
+              <IconButton small icon={FilePlus2} title={tr('新建脚本')} onClick={() => openSql()} />
             )}
             {pane === 'history' && (
-              <IconButton small icon={Trash2} title="清空历史" onClick={() => void clear().catch(report)} />
+              <IconButton
+                small
+                icon={Trash2}
+                title={tr('清空历史')}
+                onClick={() => void clear().catch(report)}
+              />
             )}
           </>
         )}
@@ -818,8 +1032,8 @@ export function Navigator() {
       <div className="side-search input-icon">
         <Search size={14} />
         <input
-          placeholder={objects ? '搜索表、视图或字段…' : '搜索…'}
-          aria-label="搜索导航项"
+          placeholder={objects ? tr('搜索连接、表或字段…') : tr('搜索…')}
+          aria-label={tr('搜索导航项')}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -828,17 +1042,49 @@ export function Navigator() {
             <X size={13} />
           </button>
         )}
+        {objects && (
+          <button
+            aria-label={tr('筛选连接')}
+            title={tr('筛选连接')}
+            className={cx('profile-filter', status !== 'all' && 'active')}
+            onClick={(e) =>
+              popup(
+                e.currentTarget,
+                [
+                  ...Object.entries(choices).map(([key, text]) => ({
+                    text,
+                    checked: status === key,
+                    run: () => filter(key),
+                  })),
+                  null,
+                  {
+                    text: tr('管理连接…'),
+                    icon: FolderCog,
+                    run: () => openModal({ kind: 'manageConnections' }),
+                  },
+                ],
+                'right',
+              )
+            }
+          >
+            <ListFilter size={15} />
+          </button>
+        )}
       </div>
       {objects ? (
         <>
+          {status !== 'all' && (
+            <button className="profile-scope" title={tr('清除连接筛选')} onClick={() => filter('all')}>
+              {choices[status]} · {shown.length}
+              <X size={12} />
+            </button>
+          )}
           <div className="tree-scroll">
-            {profiles.map((p) => (
-              <SchemaTree p={p} key={p.id} query={q} fold={fold} openTick={0} />
-            ))}
-            {q && <div className="tree-empty">没有匹配的对象</div>}
+            <ConnectionTree profiles={shown} query={q} fold={fold} />
+            {(q || status !== 'all') && <div className="tree-empty">{tr('没有匹配的对象')}</div>}
             <button className="add-profile" onClick={() => openModal({ kind: 'connection' })}>
               <Plus size={15} />
-              添加连接
+              {tr('添加连接')}
             </button>
           </div>
           <Detail />

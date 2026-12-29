@@ -1,6 +1,8 @@
+import { tr } from '../shared/i18n'
 import { z } from 'zod'
 import { mongoQueryLimit, mongoPageLimit } from '../shared/mongo'
 import { redisTypes } from '../shared/redis'
+import { validLabel, metricRanges } from '../shared/metrics'
 import { engines, MAX_BATCH, MAX_TRANSFER, MAX_QUERY, MAX_SQL, operators, type Method } from '../shared/model'
 
 const str = z.string().max(512)
@@ -21,9 +23,16 @@ const tunnel = z.object({
   auth: z.enum(['password', 'key', 'agent']),
   keyFile: file.optional(),
 })
+const group = z
+  .string()
+  .trim()
+  .max(48)
+  .regex(/^[^\u0000-\u001f]*$/)
 const creds = z.object({
   sshSecret: z.string().max(8192).optional(),
   profile: z.object({
+    group: group.optional(),
+    pinned: z.boolean().optional(),
     id: z.union([id, z.literal('')]),
     name: str,
     engine: z.enum(engines),
@@ -73,10 +82,22 @@ const mongoSelection = identity
     projection: z.string().max(mongoQueryLimit),
   })
   .strict()
+const searchField = nonempty.regex(/^[^\u0000-\u001f]+$/)
+const indexSelection = identity
+  .extend({
+    index: nonempty.max(255),
+    mode: z.enum(['text', 'dsl']),
+    query: z.string().max(32768),
+    fields: z.array(searchField).max(200),
+    sort: z.object({ field: searchField, desc: z.boolean() }).strict().optional(),
+  })
+  .strict()
 const empty = z.nullish(z.never())
 export const validators: Record<Method, z.ZodType> = {
   init: empty,
   remove: identity,
+  organize: identity.extend({ group: group.optional(), pinned: z.boolean().optional() }).strict(),
+  importProfiles: z.object({ file: z.string().max(2 * 1024 * 1024) }).strict(),
   save: creds,
   test: creds,
   connect: identity.extend({
@@ -94,6 +115,34 @@ export const validators: Record<Method, z.ZodType> = {
     })
     .strict(),
   catalog: identity,
+  findValue: table.extend({ text: z.string().min(1).max(512), column: nonempty.optional() }).strict(),
+  indexSchema: identity.extend({ index: nonempty.max(255) }).strict(),
+  indexSearch: indexSelection
+    .extend({ size: z.number().int().min(1).max(200), cursor: z.uuid().optional() })
+    .strict(),
+  indexExport: indexSelection
+    .extend({ expected: z.number().int().min(1).max(MAX_TRANSFER), name: nonempty.trim().min(1) })
+    .strict(),
+  metricQuery: identity
+    .extend({
+      query: z.string().trim().min(1).max(32768),
+      seconds: z
+        .number()
+        .int()
+        .refine((n) => metricRanges.some((r) => r === n)),
+      end: z.number().int().min(0).max(253402300799).optional(),
+    })
+    .strict(),
+  metricLabels: identity
+    .extend({ metric: z.string().min(1).max(4096), label: nonempty.regex(validLabel).optional() })
+    .strict(),
+  graphQuery: identity
+    .extend({
+      cypher: z.string().trim().min(1).max(65536),
+      parameters: z.string().max(65536),
+      limit: z.number().int().min(1).max(1000),
+    })
+    .strict(),
   mongoCount: mongoSelection,
   mongoExport: mongoSelection
     .extend({ expected: z.number().int().min(1).max(MAX_TRANSFER), name: nonempty.trim().min(1) })
@@ -138,6 +187,24 @@ export const validators: Record<Method, z.ZodType> = {
   progress: identity,
   browse,
   apply: table.extend({ changes: z.array(changes).min(1).max(1000) }),
+  beginImport: table
+    .extend({
+      create,
+      columns: z.array(nonempty).min(1).max(1000),
+      expected: z.number().int().min(1).max(MAX_TRANSFER),
+    })
+    .strict(),
+  importBatch: identity
+    .extend({
+      token: z.uuid(),
+      offset: z.number().int().min(0).max(MAX_TRANSFER),
+      rows: z.array(z.array(cell).min(1).max(1000)).min(1).max(1000),
+    })
+    .strict(),
+  finishImport: identity
+    .extend({ token: z.uuid(), offset: z.number().int().min(1).max(MAX_TRANSFER) })
+    .strict(),
+  abortImport: identity.extend({ token: z.uuid() }).strict(),
   import: table.extend({
     create,
     columns: z.array(nonempty).min(1),
@@ -147,7 +214,7 @@ export const validators: Record<Method, z.ZodType> = {
     source: browse.omit({ id: true }),
     columns: z.array(nonempty).min(1).max(1000),
     expected: z.number().int().min(1).max(MAX_TRANSFER),
-    format: z.enum(['csv', 'json', 'sql']),
+    format: z.enum(['csv', 'tsv', 'json', 'jsonl', 'sql']),
     name: nonempty,
     safe: z.boolean(),
   }),
@@ -187,11 +254,11 @@ export const validators: Record<Method, z.ZodType> = {
   deleteScript: identity.extend({ shared: z.boolean() }),
 }
 export function validate(name: unknown, args: unknown) {
-  if (typeof name !== 'string' || !Object.hasOwn(validators, name)) throw new Error('不支持的操作')
+  if (typeof name !== 'string' || !Object.hasOwn(validators, name)) throw new Error(tr('不支持的操作'))
   const r = validators[name as Method].safeParse(args)
   if (!r.success)
     throw new Error(
-      '参数无效：' +
+      tr('参数无效：') +
         r.error.issues
           .map((v) => v.path.join('.') + ' ' + v.message)
           .slice(0, 3)

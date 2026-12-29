@@ -5,7 +5,7 @@ import { relations } from '../../shared/joins'
 // Structure reference assembled from the same visible metadata as the
 // designer. Avoid requiring Oracle XDB or elevated metadata privileges.
 export function tableDefinition(
-  engine: 'sqlserver' | 'oracle',
+  engine: 'sqlserver' | 'oracle' | 'firebird',
   table: Table,
   tables: Table[],
   schema: string,
@@ -14,6 +14,8 @@ export function tableDefinition(
   const name = tableName(engine, table.name, schema)
   const defs = table.columns.map((c) => {
     const key = q(c.name)
+    if (engine === 'firebird' && c.generated && !c.auto && c.default)
+      return key + ' COMPUTED BY (' + c.default + ')'
     if (c.generated && !c.auto && c.default)
       return (
         key + (engine === 'oracle' ? ' GENERATED ALWAYS AS (' + c.default + ') VIRTUAL' : ' AS ' + c.default)
@@ -21,7 +23,7 @@ export function tableDefinition(
     const base = key + ' ' + c.type
     const required = c.nullable ? '' : ' NOT NULL'
     const value = c.default ? ' DEFAULT ' + c.default : ''
-    if (engine === 'oracle')
+    if (engine === 'oracle' || engine === 'firebird')
       return (
         base +
         (c.auto ? ' GENERATED ' + (c.generated ? 'ALWAYS' : 'BY DEFAULT') + ' AS IDENTITY' : value) +

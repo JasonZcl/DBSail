@@ -1,3 +1,4 @@
+import { tr, shortcut, rowCount } from '../shared/i18n'
 import { PlanPane } from './PlanPane'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -32,7 +33,14 @@ import {
   Undo2,
 } from 'lucide-react'
 import type { Profile, QueryResult } from '../shared/model'
-import { isNonSql, engineNames, environments, isFileEngine, hasSchemas } from '../shared/model'
+import {
+  isNonSql,
+  engineNames,
+  environments,
+  isFileEngine,
+  hasSchemas,
+  canSwitchDatabase,
+} from '../shared/model'
 import { isNumeric } from '../shared/sql'
 import { Button, cx, drag, Elapsed, Empty, EngineIcon, IconButton, MenuButton } from './primitives'
 import { copyText, get, patchTab, popup, prefs, profileBy, set, type ScriptTab, useApp } from './state'
@@ -56,18 +64,25 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
       <i className={cx('dot', connected && 'online')} />
     </>
   )
+  const scope =
+    p.engine === 'prometheus'
+      ? (p.host.includes(':') ? '[' + p.host + ']' : p.host) +
+        ':' +
+        p.port +
+        (p.database === '/' ? '' : p.database)
+      : p.database
   const title =
     engineNames[p.engine] +
     ' · ' +
     environments[p.env] +
     ' / ' +
-    (p.database || '') +
-    (connected ? '' : ' · 未连接')
+    (scope || '') +
+    (connected ? '' : tr(' · 未连接'))
   return (
     <div className="source-picker">
       {tab ? (
         <MenuButton
-          title={'选择连接 · ' + title}
+          title={tr('选择连接 · ') + title}
           tone="ghost"
           items={[
             ...profiles
@@ -80,7 +95,7 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
                 run: () => switchSource(tab, x.id),
               })),
             null,
-            { text: '新建连接…', icon: Plug, run: () => set({ modal: { kind: 'connection' } }) },
+            { text: tr('新建连接…'), icon: Plug, run: () => set({ modal: { kind: 'connection' } }) },
           ]}
         >
           {btn}
@@ -90,13 +105,13 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
           {btn}
         </div>
       )}
-      {p.env === 'prod' && <b className="prod-tag">生产</b>}
+      {p.env === 'prod' && <b className="prod-tag">{tr('生产')}</b>}
       {p.readOnly && <LockKeyhole size={14} />}
-      {connected && !isFileEngine(p.engine) && (
+      {connected && canSwitchDatabase(p.engine) && (
         <button
           className="source-schema"
           title={
-            (p.engine === 'oracle' ? '打开其他架构 · ' : '打开其他数据库 · ') +
+            (p.engine === 'oracle' ? tr('打开其他架构 · ') : tr('打开其他数据库 · ')) +
             p.database +
             (hasSchemas(p.engine) ? ' / ' + p.schema : '')
           }
@@ -110,6 +125,12 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
           <ChevronDown size={12} />
         </button>
       )}
+      {connected && !canSwitchDatabase(p.engine) && !isFileEngine(p.engine) && (
+        <span className="source-schema truncate" title={scope}>
+          <span>/</span>
+          {scope}
+        </span>
+      )}
       {connected && isFileEngine(p.engine) && (
         <span className="source-schema truncate" title={cats[p.id]?.schema}>
           <span>/</span>
@@ -118,7 +139,7 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
       )}
       {!connected && (
         <Button tone="soft" small onClick={() => connect(p.id)}>
-          连接
+          {tr('连接')}
         </Button>
       )}
     </div>
@@ -129,14 +150,14 @@ export function TxButtons({ p }: { p: Profile }) {
     failed = useApp((s) => s.catalogs[p.id]?.needsRollback),
     busy = useApp((s) => !!s.jobs[p.id]),
     connected = useApp((s) => !!s.catalogs[p.id])
-  if (p.readOnly) return <span className="muted toolbar-caption">只读模式</span>
+  if (p.readOnly) return <span className="muted toolbar-caption">{tr('只读模式')}</span>
   if (!connected) return null
   if (tx)
     return (
       <div className="tx-actions">
         <span className="warning">
           <KeyRound size={13} />
-          {failed ? '需回滚' : '事务中'}
+          {failed ? tr('需回滚') : tr('事务中')}
         </span>
         <Button
           small
@@ -145,10 +166,10 @@ export function TxButtons({ p }: { p: Profile }) {
           icon={Check}
           onClick={() => transaction(p.id, 'commit')}
         >
-          提交事务
+          {tr('提交事务')}
         </Button>
         <Button small tone="ghost" disabled={busy} icon={Undo2} onClick={() => transaction(p.id, 'rollback')}>
-          回滚
+          {tr('回滚')}
         </Button>
       </div>
     )
@@ -158,14 +179,14 @@ export function TxButtons({ p }: { p: Profile }) {
       tone="ghost"
       className="tx-menu"
       align="right"
-      title="事务模式"
+      title={tr('事务模式')}
       disabled={busy}
       items={[
-        { text: '自动提交', checked: true },
-        { text: '开启手动事务', icon: KeyRound, run: () => transaction(p.id, 'begin') },
+        { text: tr('自动提交'), checked: true },
+        { text: tr('开启手动事务'), icon: KeyRound, run: () => transaction(p.id, 'begin') },
       ]}
     >
-      自动提交
+      {tr('自动提交')}
     </MenuButton>
   )
 }
@@ -179,22 +200,37 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
           icon={Play}
           tone="primary"
           disabled={!!job}
-          title="执行当前语句或选中片段  Ctrl+Enter"
+          title={tr('执行当前语句或选中片段  Ctrl+Enter')}
           onClick={() => runQuery()}
         >
-          运行
+          {tr('运行')}
         </Button>
         <Button
           tone="primary"
           disabled={!!job}
           icon={ChevronDown}
           size={13}
-          title="执行选项"
+          title={tr('执行选项')}
           onClick={(e) =>
             popup(e.currentTarget, [
-              { text: '运行当前或选中 SQL', key: 'Ctrl Enter', icon: Play, run: () => runQuery() },
-              { text: '运行全部语句', key: 'Ctrl Shift Enter', icon: FileCode2, run: () => runQuery('all') },
-              { text: '查看执行计划', key: 'Ctrl Alt E', icon: ListTree, run: () => runQuery('explain') },
+              {
+                text: tr('运行当前或选中 SQL'),
+                key: shortcut('Ctrl Enter'),
+                icon: Play,
+                run: () => runQuery(),
+              },
+              {
+                text: tr('运行全部语句'),
+                key: shortcut('Ctrl Shift Enter'),
+                icon: FileCode2,
+                run: () => runQuery('all'),
+              },
+              {
+                text: tr('查看执行计划'),
+                key: shortcut('Ctrl Alt E'),
+                icon: ListTree,
+                run: () => runQuery('explain'),
+              },
             ])
           }
         />
@@ -202,7 +238,7 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
       <IconButton
         icon={Square}
         disabled={!job}
-        title="停止执行  Ctrl+Break"
+        title={tr('停止执行  Ctrl+Break')}
         className="stop-btn"
         onClick={() => cancel(p.id)}
       />
@@ -211,53 +247,53 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
         icon={ListTree}
         className="adaptive"
         tone="ghost"
-        aria-label="解释"
-        title="查看执行计划  Ctrl+Alt+E"
+        aria-label={tr('解释')}
+        title={tr('查看执行计划  Ctrl+Alt+E')}
         disabled={!!job}
         onClick={() => runQuery('explain')}
       >
-        <span>解释</span>
+        <span>{tr('解释')}</span>
       </Button>
       <Button
         icon={AlignLeft}
         className="adaptive"
         tone="ghost"
-        aria-label="格式化"
-        title="格式化 SQL  Ctrl+Alt+L"
+        aria-label={tr('格式化')}
+        title={tr('格式化 SQL  Ctrl+Alt+L')}
         onClick={formatSql}
       >
-        <span>格式化</span>
+        <span>{tr('格式化')}</span>
       </Button>
-      <IconButton icon={Save} title="保存到脚本库  Ctrl+S" onClick={() => saveScript(tab)} />
+      <IconButton icon={Save} title={tr('保存到脚本库  Ctrl+S')} onClick={() => saveScript(tab)} />
       <span className="sep" />
       <SourcePicker p={p} tab={tab} />
       <span className="grow" />
       <TxButtons p={p} />
       <IconButton
         icon={mode === 'editor' ? Minimize2 : Maximize2}
-        title={mode === 'editor' ? '恢复分栏' : '最大化编辑区'}
+        title={mode === 'editor' ? tr('恢复分栏') : tr('最大化编辑区')}
         onClick={() => set({ mode: mode === 'editor' ? 'split' : 'editor' })}
       />
       <MenuButton
         tone="ghost"
         icon={Ellipsis}
-        title="更多编辑器操作"
+        title={tr('更多编辑器操作')}
         align="right"
         items={[
-          { text: '运行所有语句', icon: Play, run: () => runQuery('all') },
+          { text: tr('运行所有语句'), icon: Play, run: () => runQuery('all') },
           {
-            text: '查找与替换',
+            text: tr('查找与替换'),
             icon: Search,
-            key: 'Ctrl F',
+            key: shortcut('Ctrl F'),
             run: () => editor.current && openSearchPanel(editor.current),
           },
-          { text: '自动换行', checked: get().prefs.wrap, run: () => prefs({ wrap: !get().prefs.wrap }) },
+          { text: tr('自动换行'), checked: get().prefs.wrap, run: () => prefs({ wrap: !get().prefs.wrap }) },
           null,
-          { text: '另存为脚本…', icon: Save, run: () => saveScript(tab, true) },
-          { text: '下载 .sql 文件', icon: FileOutput, run: () => downloadScript(tab) },
+          { text: tr('另存为脚本…'), icon: Save, run: () => saveScript(tab, true) },
+          { text: tr('下载 .sql 文件'), icon: FileOutput, run: () => downloadScript(tab) },
           null,
-          { text: '查询历史', icon: History, run: () => set({ pane: 'history', hideSide: false }) },
-          { text: '执行偏好…', icon: Timer, run: () => set({ modal: { kind: 'settings' } }) },
+          { text: tr('查询历史'), icon: History, run: () => set({ pane: 'history', hideSide: false }) },
+          { text: tr('执行偏好…'), icon: Timer, run: () => set({ modal: { kind: 'settings' } }) },
         ]}
       />
     </div>
@@ -282,10 +318,10 @@ function Logs({ tab }: { tab: ScriptTab }) {
             <strong>
               {i + 1}.{' '}
               {r.error
-                ? '执行失败'
+                ? tr('执行失败')
                 : r.fields.length
-                  ? '返回 ' + r.rows.length + ' 行'
-                  : '执行成功，影响 ' + r.affected + ' 行'}
+                  ? tr('返回 ') + rowCount(r.rows.length)
+                  : tr('执行成功，影响 ') + rowCount(r.affected)}
             </strong>
             <span>{prettyMs(r.duration)}</span>
             <span className="grow" />
@@ -296,17 +332,18 @@ function Logs({ tab }: { tab: ScriptTab }) {
                 icon={Table2}
                 onClick={() => patchTab(tab.id, { show: 'data', resultIndex: i })}
               >
-                查看结果
+                {tr('查看结果')}
               </Button>
             )}
-            <IconButton small title="复制 SQL" icon={Copy} onClick={() => copyText(r.sql)} />
+            <IconButton small title={tr('复制 SQL')} icon={Copy} onClick={() => copyText(r.sql)} />
           </div>
           {r.error && <p>{r.error}</p>}
           {r.notice && <p className="warning">{r.notice}</p>}
           {!!r.warningCount && (
             <p className="warning">
-              数据库返回 {r.warningCount} 条警告或提示。请核对写入结果。
-              {i === tab.result!.length - 1 && '可在当前连接立即执行 SHOW WARNINGS 查看详情。'}
+              {tr('数据库返回 ')}
+              {r.warningCount} {tr('条警告或提示。请核对写入结果。')}
+              {i === tab.result!.length - 1 && tr('可在当前连接立即执行 SHOW WARNINGS 查看详情。')}
             </p>
           )}
           <pre>{r.sql}</pre>
@@ -348,8 +385,8 @@ function Chart({ grid }: { grid: QueryResult }) {
     <div className="chart-pane">
       <div className="chart-options">
         <label>
-          分类
-          <select aria-label="分类" value={x} onChange={(e) => setX(+e.target.value)}>
+          {tr('分类')}
+          <select aria-label={tr('分类')} value={x} onChange={(e) => setX(+e.target.value)}>
             {grid.fields.map((f, i) => (
               <option value={i} key={i}>
                 {f.name}
@@ -358,9 +395,9 @@ function Chart({ grid }: { grid: QueryResult }) {
           </select>
         </label>
         <label>
-          数值
+          {tr('数值')}
           <select
-            aria-label="数值"
+            aria-label={tr('数值')}
             value={y}
             disabled={group === 'count'}
             onChange={(e) => setY(+e.target.value)}
@@ -373,14 +410,18 @@ function Chart({ grid }: { grid: QueryResult }) {
           </select>
         </label>
         <label>
-          汇总
-          <select aria-label="汇总" value={group} onChange={(e) => groupBy(e.target.value as typeof group)}>
-            <option value="none">原始值</option>
-            <option value="sum">按分类求和</option>
-            <option value="count">按分类计数</option>
+          {tr('汇总')}
+          <select
+            aria-label={tr('汇总')}
+            value={group}
+            onChange={(e) => groupBy(e.target.value as typeof group)}
+          >
+            <option value="none">{tr('原始值')}</option>
+            <option value="sum">{tr('按分类求和')}</option>
+            <option value="count">{tr('按分类计数')}</option>
           </select>
         </label>
-        <span className="muted">最多显示 60 项</span>
+        <span className="muted">{tr('最多显示 60 项')}</span>
       </div>
       {data.length ? (
         <div className="bars">
@@ -402,7 +443,11 @@ function Chart({ grid }: { grid: QueryResult }) {
           ))}
         </div>
       ) : (
-        <Empty icon={ChartColumn} title="没有数值列" description="选择按分类计数，或运行含数值列的查询。" />
+        <Empty
+          icon={ChartColumn}
+          title={tr('没有数值列')}
+          description={tr('选择按分类计数，或运行含数值列的查询。')}
+        />
       )}
     </div>
   )
@@ -428,7 +473,7 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
               onClick={() => patchTab(tab.id, { show: 'plan' })}
             >
               <ListTree size={15} />
-              执行计划
+              {tr('执行计划')}
             </button>
           )}
           {(grids.length ? tab.result! : [undefined]).map((r, i) => {
@@ -440,7 +485,7 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
                 onClick={() => patchTab(tab.id, { show: 'data', resultIndex: i })}
               >
                 <Table2 size={15} />
-                {grids.length > 1 ? '结果 ' + (i + 1) : '结果集'}
+                {grids.length > 1 ? tr('结果 ') + (i + 1) : tr('结果集')}
                 {r && (
                   <b>
                     {r.rows.length}
@@ -463,16 +508,17 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
             }
           >
             <ChartColumn size={15} />
-            图表
+            {tr('图表')}
           </button>
           <button
             className={cx(tab.show === 'log' && 'active')}
             onClick={() => patchTab(tab.id, { show: 'log' })}
           >
             <SquareTerminal size={15} />
-            执行日志{tab.result?.some((r) => r.error) && <i className="dot fail" />}
+            {tr('执行日志')}
+            {tab.result?.some((r) => r.error) && <i className="dot fail" />}
             {warnings > 0 && (
-              <span className="warning" title="数据库警告或提示">
+              <span className="warning" title={tr('数据库警告或提示')}>
                 <CircleAlert size={13} /> {warnings}
               </span>
             )}
@@ -495,12 +541,12 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
                 <CheckCircle2 size={14} className="green" />
               )}
               {data.error
-                ? '执行失败'
+                ? tr('执行失败')
                 : data.notice
-                  ? '精度提示'
+                  ? tr('精度提示')
                   : data.warningCount
-                    ? '执行有警告'
-                    : '执行成功'}
+                    ? tr('执行有警告')
+                    : tr('执行成功')}
               <i /> <Clock3 size={13} />
               {prettyMs(data.duration)}
             </span>
@@ -509,7 +555,7 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
         <IconButton
           small
           icon={mode === 'result' ? Minimize2 : Maximize2}
-          title={mode === 'result' ? '恢复分栏' : '最大化结果集'}
+          title={mode === 'result' ? tr('恢复分栏') : tr('最大化结果集')}
           onClick={() => set({ mode: mode === 'result' ? 'split' : 'result' })}
         />
       </div>
@@ -520,9 +566,9 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
       )}
       {!data ? (
         <Empty
-          title={running ? '正在执行查询…' : '运行 SQL 查看结果'}
+          title={running ? tr('正在执行查询…') : tr('运行 SQL 查看结果')}
           icon={TableProperties}
-          description={running ? '' : 'Ctrl + Enter 执行当前语句，Ctrl + Shift + Enter 执行全部'}
+          description={running ? '' : tr('Ctrl + Enter 执行当前语句，Ctrl + Shift + Enter 执行全部')}
         />
       ) : tab.show === 'log' || !data.fields.length ? (
         <Logs tab={tab} />
@@ -563,7 +609,7 @@ export function QueryPane({ tab }: { tab: ScriptTab }) {
         {mode === 'split' && (
           <div
             className="horizontal-splitter"
-            title="拖动调整区域高度，双击还原"
+            title={tr('拖动调整区域高度，双击还原')}
             onDoubleClick={() => prefs({ split: 42 })}
             onPointerDown={(e) => {
               const h = area.current?.clientHeight || 650

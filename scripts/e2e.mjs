@@ -4,12 +4,17 @@ import { spawn } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import { createRequire } from 'node:module'
 import { statSync, readFileSync, readdirSync } from 'node:fs'
+import { appearance } from './e2e-appearance.mjs'
+import { testCatalog } from './e2e-catalog.mjs'
+import { testExplore } from './e2e-explore.mjs'
 import { fixture, logout, stopChild } from './e2e-lifecycle.mjs'
 import { resolve, join } from 'node:path'
 import { chromium, _electron, expect } from '@playwright/test'
 import { unzipSync, strFromU8 } from 'fflate'
 
 const desktop = process.argv.includes('--desktop')
+const mimicMac = !desktop && process.argv.includes('--mac-web')
+const mac = mimicMac || process.platform === 'darwin'
 const compact = !desktop && process.argv.includes('--compact')
 const installed = process.env.DBSAIL_EXE
 const out = resolve('work', desktop ? 'e2e-desktop' : 'e2e-web')
@@ -30,7 +35,7 @@ async function snap(name) {
 }
 const role = (type, name) => page.getByRole(type, { name, exact: true })
 const btn = (name) => role('button', name)
-const title = (name) => page.getByTitle(name, { exact: true })
+const title = (name) => page.getByTitle(mac ? name.replaceAll('Ctrl+', '⌘+') : name, { exact: true })
 const menu = (name) => page.locator('.pop-menu button').filter({ hasText: name }).first()
 const active = () => page.locator('.tab.active')
 const editor = () => page.locator('.cm-content')
@@ -42,9 +47,23 @@ function stage(name) {
   step = name
   console.log('•', name)
 }
-async function receiveGenerated(label, name) {
+async function receiveGenerated(label, name, blob = false) {
   const dest = join(dir, name)
-  if (app) {
+  if (app && blob) {
+    await app.evaluate(({ session }, filePath) => {
+      session.defaultSession.once('will-download', (_event, item) => item.setSavePath(filePath))
+    }, dest)
+    await dialog().getByRole('button', { name: label, exact: true }).click()
+    await expect
+      .poll(() => {
+        try {
+          return statSync(dest).size
+        } catch {
+          return 0
+        }
+      })
+      .toBeGreaterThan(50)
+  } else if (app) {
     await app.evaluate(({ dialog }, filePath) => {
       const old = dialog.showSaveDialog
       dialog.showSaveDialog = async () => {
@@ -105,11 +124,11 @@ async function testBackup() {
   await btn('恢复并连接').click()
   await has(page.locator('.source-picker'), '已还原快照')
   await typeSql('SELECT COUNT(*) AS total FROM orders;')
-  await key('Control+Enter')
+  await key('ControlOrMeta+Enter')
   await has(cell(0), String(expected))
   stage('逐行比对、审核差异写入并复核')
   await typeSql("UPDATE orders SET status='待比对' WHERE id=1;")
-  await key('Control+Enter')
+  await key('ControlOrMeta+Enter')
   await has(page.locator('.logs'), '执行成功')
   await page.locator('.menubar').getByText('数据库').click()
   await menu('表数据比对').click()
@@ -148,7 +167,7 @@ async function testPaste() {
   await btn('提交 2').click()
   await has(dialog(), 'UPDATE')
   await key('Escape')
-  await key('Control+z')
+  await key('ControlOrMeta+z')
   await has(cell(4), original)
   await title('粘贴表格数据  Ctrl+V').click()
   await dialog().getByLabel('写入方式').selectOption('insert')
@@ -159,7 +178,7 @@ async function testPaste() {
   await dialog().getByLabel('粘贴内容').fill('SO-PASTE\t1\t78.91\t测试\t渠道')
   await btn('暂存粘贴').click()
   await has(cell(1), 'SO-PASTE')
-  await key('Control+z')
+  await key('ControlOrMeta+z')
   await expect(cell(1)).not.toHaveText('SO-PASTE')
   const pk = await cell(2).innerText()
   await cell(2).click({ button: 'right' })
@@ -198,18 +217,18 @@ async function testSelection() {
   await btn('提交 3').click()
   await has(dialog(), 'UPDATE')
   await key('Escape')
-  await key('Control+z')
+  await key('ControlOrMeta+z')
   await expect(cell(4)).not.toHaveText('批量暂存')
-  await key('Control+y')
+  await key(mac ? 'Meta+Shift+z' : 'ControlOrMeta+y')
   await has(cell(4), '批量暂存')
   await title('暂存删除所选行').click()
   await expect(page.locator('.grid-row.delete')).toHaveCount(3)
-  await key('Control+z')
+  await key('ControlOrMeta+z')
   await has(cell(4, 1), '批量暂存')
   await title('撤销全部未提交修改').click()
   await expect(cell(4)).not.toHaveText('批量暂存')
   await cell(0).click()
-  await key('Control+a')
+  await key('ControlOrMeta+a')
   await has(page.locator('.marked-tools'), '已选 100 行')
   await key('Escape')
   await expect(selected()).toHaveCount(0)
@@ -252,11 +271,11 @@ async function testExport(demoRoot) {
 }
 async function typeSql(sql) {
   await editor().click()
-  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.press(mimicMac ? 'Meta+a' : 'ControlOrMeta+a')
   await page.keyboard.insertText(sql)
   await expect(editor()).toContainText(sql.split('\n')[0])
 }
-const key = (key) => page.keyboard.press(key)
+const key = (key) => page.keyboard.press(mimicMac ? key.replace('ControlOrMeta+', 'Meta+') : key)
 function watch(p) {
   p.on('pageerror', (e) => {
     failures.push(String(e))
@@ -324,6 +343,8 @@ async function launch() {
       acceptDownloads: true,
     })
     watch(page)
+    if (mimicMac)
+      await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
     await page.goto(address)
   }
   page.setDefaultTimeout(6500)
@@ -332,10 +353,22 @@ async function testDuckDB() {
   stage('DuckDB 新建文件、参数查询、执行计划与断开重连')
   await title('新建连接').click()
   const d = dialog()
-  await expect(d.locator('.engine-list button')).toHaveCount(14)
+  await expect(d.locator('.engine-list button')).toHaveCount(20)
   const selectEngine = (name) => d.getByRole('button', { name, exact: true }).click()
+  const filter = d.getByLabel('搜索数据库类型')
+  await snap('39-connection-picker')
+  await filter.fill('pg')
+  await selectEngine('PostgreSQL')
+  await filter.fill('图数据库')
+  await selectEngine('Neo4j')
+  await filter.clear()
   const port = d.getByLabel('端口', { exact: true })
   const tls = d.getByRole('switch', { name: /使用 TLS/ })
+  await selectEngine('Firebird')
+  await expect(port).toHaveValue('3050')
+  await expect(tls).toHaveCount(0)
+  await expect(d.getByRole('switch', { name: /通过 SSH/ })).toHaveCount(0)
+  await expect(d.getByText(/原生加密直连/)).toBeVisible()
   await selectEngine('Redis')
   await expect(port).toHaveValue('6379')
   await expect(d.locator('input[list="databases"]')).toHaveValue('0')
@@ -388,7 +421,7 @@ async function testDuckDB() {
   await btn('创建并连接').click()
   await has(page.locator('.source-picker'), '分析库')
   await typeSql("CREATE TABLE duck_orders AS SELECT 42 AS id, '库帆' AS name;")
-  await key('Control+Enter')
+  await key('ControlOrMeta+Enter')
   await has(page.locator('.tree-scroll'), 'duck_orders')
   await page.locator('.tree-scroll').getByText('分析库', { exact: true }).click({ button: 'right' })
   await expect(page.locator('.pop-menu button').filter({ hasText: /打开其他数据库/ })).toHaveCount(0)
@@ -396,7 +429,7 @@ async function testDuckDB() {
   await btn('连接').click()
   await page.locator('.source-schema').waitFor()
   await typeSql('SELECT name FROM duck_orders WHERE id = :id;')
-  await key('Control+Enter')
+  await key('ControlOrMeta+Enter')
   await dialog().getByLabel('参数 id').fill('42')
   await btn('继续执行').click()
   await has(row(), '库帆')
@@ -419,7 +452,7 @@ async function testDuckDB() {
   await btn('恢复并连接').click()
   await has(page.locator('.source-picker'), '分析库副本')
   await typeSql('SELECT name FROM duck_orders WHERE id = 42;')
-  await key('Control+Enter')
+  await key('ControlOrMeta+Enter')
   await has(row(), '库帆')
 }
 async function testMongo(name, p) {
@@ -507,7 +540,7 @@ async function testMongo(name, p) {
     await btn('字段与排序').click()
     await pane.getByLabel('字段选择', { exact: true }).fill('{"orderNo":1,"_id":0}')
     await pane.getByLabel('排序', { exact: true }).fill('{"quantity":-1}')
-    await form.press('Control+Enter')
+    await form.press('ControlOrMeta+Enter')
     await has(current, 'SO-00007')
     await expect(current).not.toContainText('customer')
     await expect(pane.locator('.mongo-rows article')).toHaveCount(3)
@@ -599,9 +632,25 @@ async function testRedis(name, p) {
   await clear(name)
 }
 async function testServerConnections() {
-  if (!process.env.DBSAIL_E2E_CONFIG) return
-  const configs = JSON.parse(readFileSync(process.env.DBSAIL_E2E_CONFIG, 'utf8'))
-  const inspector = (p) => ['redis', 'mongodb'].includes(p.engine)
+  if (!process.env.DBSAIL_E2E_CONFIG) {
+    if (process.argv.includes('--explore')) throw new Error('请指定 DBSAIL_E2E_CONFIG。')
+    return
+  }
+  const configs = JSON.parse(
+    readFileSync(process.env.DBSAIL_E2E_CONFIG === '-' ? 0 : process.env.DBSAIL_E2E_CONFIG, 'utf8'),
+  )
+  const inspector = (p) =>
+    ['redis', 'mongodb', 'elasticsearch', 'opensearch', 'neo4j', 'prometheus'].includes(p.engine)
+  if (process.argv.includes('--explore')) {
+    for (let i = configs.length - 1; i >= 0; i--)
+      if (
+        !['elasticsearch', 'opensearch', 'neo4j', 'questdb', 'firebird', 'prometheus'].includes(
+          configs[i].profile.engine,
+        )
+      )
+        configs.splice(i, 1)
+    if (!configs.length) throw new Error('DBSAIL_E2E_CONFIG 中未提供扩展引擎。')
+  }
   configs.sort((a, b) => Number(inspector(b.profile)) - Number(inspector(a.profile)))
   const viaJump =
     configs.find(({ profile }) => profile.host === '127.0.0.1' && profile.engine === 'postgres') ??
@@ -634,6 +683,12 @@ async function testServerConnections() {
       seekdb: 'seekdb',
       redis: 'Redis',
       mongodb: 'MongoDB',
+      elasticsearch: 'Elasticsearch',
+      opensearch: 'OpenSearch',
+      neo4j: 'Neo4j',
+      firebird: 'Firebird',
+      prometheus: 'Prometheus',
+      questdb: 'QuestDB',
       sqlserver: 'SQL Server',
     }[p.engine]
     if (!label) continue
@@ -642,7 +697,9 @@ async function testServerConnections() {
         ? 'Redis 键浏览器、重连与凭据检查'
         : p.engine === 'mongodb'
           ? 'MongoDB 文档浏览、筛选、索引与分页导出'
-          : label + ' 表单测试、保存、参数查询、重连与凭据检查',
+          : ['elasticsearch', 'opensearch', 'neo4j', 'questdb', 'firebird', 'prometheus'].includes(p.engine)
+            ? label + ' 表单测试、保存并连接、凭据与断开检查'
+            : label + ' 表单测试、保存、参数查询、重连与凭据检查',
     )
     const name = (ssh ? 'SSH ' : 'UI ') + label
     await title('新建连接').click()
@@ -652,7 +709,10 @@ async function testServerConnections() {
     await d.getByLabel('主机', { exact: true }).fill(p.host)
     await d.getByLabel('端口', { exact: true }).fill(String(p.port))
     await d.getByLabel('用户名', { exact: true }).fill(p.user)
-    await d.getByPlaceholder('输入密码', { exact: true }).fill(password ?? '')
+    await d
+      .locator('.password-wrap input')
+      .first()
+      .fill(password ?? '')
     await d.locator('input[list="databases"]').fill(p.database)
     if (p.engine === 'mongodb') await d.getByLabel('认证库', { exact: true }).fill(p.authDatabase || 'admin')
     const pg = p.engine === 'postgres' || p.engine === 'cockroachdb'
@@ -663,7 +723,8 @@ async function testServerConnections() {
         .locator('input[list="schemas"]')
         .fill(p.schema || (oracle ? p.user.toUpperCase() : mssql ? 'dbo' : 'public'))
     const tls = d.getByRole('switch', { name: /使用 TLS/ })
-    if ((await tls.isChecked()) !== !!p.tls) await tls.click()
+    if (p.engine === 'firebird') await expect(tls).toHaveCount(0)
+    else if ((await tls.isChecked()) !== !!p.tls) await tls.click()
     if ((p.ca || p.serverKey) && !(await d.locator('textarea').count()))
       await d.locator('.advanced-link').click()
     if (p.ca) await d.getByPlaceholder('-----BEGIN CERTIFICATE-----').fill(p.ca)
@@ -683,7 +744,7 @@ async function testServerConnections() {
       await d.getByLabel('SSH 主机指纹').fill(ssh.fingerprint)
       await snap('18-ssh')
     } else if (!desktop) await expect(d.getByRole('switch', { name: /通过 SSH 隧道连接/ })).toHaveCount(0)
-    const remember = d.getByRole('switch', { name: /记住密码/ })
+    const remember = d.getByRole('switch', { name: /记住密码|记住令牌/ })
     const vault = desktop && (await remember.isEnabled())
     if (vault) await remember.click()
     if (!desktop) await expect(remember).toBeDisabled()
@@ -709,6 +770,24 @@ async function testServerConnections() {
       assert.equal(!!saved.secret, vault)
       if (password.length >= 10) assert.equal(raw.includes(password), false)
     }
+    if (['neo4j', 'elasticsearch', 'opensearch', 'questdb', 'prometheus'].includes(p.engine)) {
+      await testExplore({
+        p,
+        page,
+        snap,
+        desktop,
+        nativeDialog: desktop && !app,
+        receiveGenerated,
+        typeSql,
+        stage,
+        dialog,
+        row,
+        key,
+        btn,
+      })
+      await disconnectTest(name)
+      continue
+    }
     if (p.engine === 'mongodb') {
       await testMongo(name, p)
       continue
@@ -717,8 +796,15 @@ async function testServerConnections() {
       await testRedis(name, p)
       continue
     }
-    await typeSql(oracle ? 'SELECT :city AS city FROM dual;' : 'SELECT :city AS city;')
-    await key('Control+Enter')
+    const fb = p.engine === 'firebird'
+    await typeSql(
+      fb
+        ? 'SELECT :city AS city FROM RDB$DATABASE;'
+        : oracle
+          ? 'SELECT :city AS city FROM dual;'
+          : 'SELECT :city AS city;',
+    )
+    await key('ControlOrMeta+Enter')
     await dialog().getByLabel('参数 city').fill('DBSail · 上海')
     await btn('继续执行').click()
     await has(row(), 'DBSail · 上海')
@@ -726,18 +812,27 @@ async function testServerConnections() {
     await menu('断开连接').click()
     await btn('连接').click()
     await page.locator('.source-schema').waitFor()
-    await typeSql(oracle ? 'SELECT 2026 AS version_ok FROM dual;' : 'SELECT 2026 AS version_ok;')
-    await key('Control+Enter')
+    await typeSql(
+      fb
+        ? 'SELECT 2026 AS version_ok FROM RDB$DATABASE;'
+        : oracle
+          ? 'SELECT 2026 AS version_ok FROM dual;'
+          : 'SELECT 2026 AS version_ok;',
+    )
+    await key('ControlOrMeta+Enter')
     await has(row(), '2026')
     await typeSql(
-      oracle
-        ? 'SELECT x.n FROM (SELECT 1 AS n FROM dual UNION ALL SELECT 7 FROM dual) x ORDER BY x.n DESC FETCH FIRST 1 ROW ONLY;'
-        : mssql
-          ? 'SELECT TOP (1) x.n FROM (SELECT 1 AS n UNION ALL SELECT 7) AS x ORDER BY x.n DESC;'
-          : 'SELECT x.n FROM (SELECT 1 AS n UNION ALL SELECT 7) AS x ORDER BY x.n DESC LIMIT 1;',
+      fb
+        ? 'SELECT x.n\nFROM (\n  SELECT 1 AS n FROM RDB$DATABASE\n  UNION ALL\n  SELECT 7 FROM RDB$DATABASE\n) x\nORDER BY x.n DESC\nFETCH FIRST 1 ROW ONLY;'
+        : oracle
+          ? 'SELECT x.n FROM (SELECT 1 AS n FROM dual UNION ALL SELECT 7 FROM dual) x ORDER BY x.n DESC FETCH FIRST 1 ROW ONLY;'
+          : mssql
+            ? 'SELECT TOP (1) x.n FROM (SELECT 1 AS n UNION ALL SELECT 7) AS x ORDER BY x.n DESC;'
+            : 'SELECT x.n FROM (SELECT 1 AS n UNION ALL SELECT 7) AS x ORDER BY x.n DESC LIMIT 1;',
     )
     await btn('解释').click()
     await page.locator('.plan-node').first().waitFor()
+    if (fb) await expect(page.locator('.toast')).toHaveCount(0)
     await snap('17-plan-' + p.engine)
     if ((p.engine === 'seekdb' || p.engine === 'oceanbase') && !p.readOnly) {
       stage(label + ' 向量建表预览与维度检查')
@@ -757,7 +852,7 @@ async function testServerConnections() {
     }
     if (p.engine === 'mysql' || p.engine === 'mariadb') {
       await typeSql("DO CAST('dbsail' AS UNSIGNED);")
-      await key('Control+Enter')
+      await key('ControlOrMeta+Enter')
       await has(page.locator('.log-entry.has-warning'), '数据库返回 1 条警告或提示')
       await has(page.locator('.run-stat'), '执行有警告')
     }
@@ -785,7 +880,7 @@ async function testServerConnections() {
         assert.ok(statSync(backup).size > 100)
       } else await dialog().getByText('取消', { exact: true }).click()
     }
-    if (!ssh && process.env.DBSAIL_SCOPE_TEST === '1' && p.host === '127.0.0.1') {
+    if (!fb && !ssh && process.env.DBSAIL_SCOPE_TEST === '1' && p.host === '127.0.0.1') {
       stage(label + ' 同实例打开新库并核对当前数据库')
       const next = oracle
         ? process.env.DBSAIL_ORACLE_SCHEMA || 'DSALT'
@@ -821,7 +916,7 @@ async function testServerConnections() {
                 ? 'SELECT currentDatabase();'
                 : 'SELECT DATABASE();',
       )
-      await key('Control+Enter')
+      await key('ControlOrMeta+Enter')
       await expect(cell(0)).toHaveText(next)
       await disconnectTest(caption)
     }
@@ -877,11 +972,11 @@ async function run() {
   await has(page.locator('.grid-head'), 'detail')
   await title('新建查询  Ctrl+T').click()
   await typeSql("SELECT 17 AS n;\nSELECT '中文' AS n;")
-  await key('Control+Shift+Enter')
+  await key('ControlOrMeta+Shift+Enter')
   await page.locator('.result-nav button').filter({ hasText: '结果 2' }).click()
   await has(row(), '中文')
   await typeSql('SELECT name, city FROM customers WHERE city = :city LIMIT :n;')
-  await key('Control+Enter')
+  await key('ControlOrMeta+Enter')
   await dialog().getByLabel('参数 city').fill('上海')
   await dialog().getByLabel('类型 n').selectOption('number')
   await dialog().getByLabel('参数 n').fill('1')
@@ -890,7 +985,7 @@ async function run() {
   await expect(page.locator('.grid-row')).toHaveCount(1)
   stage('根据查询结果来源定位原表记录')
   await typeSql('SELECT c.id AS customer_no, c.name AS customer, c.id+1 AS id FROM customers c WHERE c.id=2;')
-  await key('Control+Enter')
+  await key('ControlOrMeta+Enter')
   await has(page.locator('.grid-head'), 'customer_no')
   await expect(cell(2)).toHaveText('3')
   await cell(2).click({ button: 'right' })
@@ -908,19 +1003,19 @@ async function run() {
   await active().locator('.tab-close').click()
   await has(page.locator('.grid-head'), 'customer_no')
   await typeSql('DELETE FROM orders;')
-  await key('Control+Enter')
+  await key('ControlOrMeta+Enter')
   await has(dialog(), 'WHERE')
   await dialog().getByText('取消').click()
   await typeSql('SELECT * FROM does_not_exist;')
-  await key('Control+Enter')
+  await key('ControlOrMeta+Enter')
   await has(page.locator('.logs'), 'does_not_exist')
   await typeSql('select customer_id, sum(amount) from orders group by customer_id;')
-  await key('Control+Alt+l')
+  await key('ControlOrMeta+Alt+l')
   await has(editor(), 'SELECT')
-  await key('Control+Enter')
+  await key('ControlOrMeta+Enter')
   await has(page.locator('.grid-head'), 'customer_id')
   stage('脚本库与全局搜索')
-  await key('Control+s')
+  await key('ControlOrMeta+s')
   await dialog().locator('input').first().fill('DBSail UI Test')
   await dialog().getByText('保存', { exact: true }).click()
   await expect(page.locator('.dialog')).toHaveCount(0)
@@ -933,7 +1028,7 @@ async function run() {
   await typeSql('SELECT 3888 AS recovered;')
   await active().locator('.tab-close').click()
   await dialog().getByText('放弃并关闭', { exact: true }).click()
-  if (desktop) await key('Control+Shift+t')
+  if (desktop) await key('ControlOrMeta+Shift+t')
   else {
     await page.locator('.menubar').getByText('文件').click()
     await menu('恢复关闭的标签').click()
@@ -943,7 +1038,7 @@ async function run() {
   await active().locator('.tab-close').click()
   await dialog().getByText('放弃并关闭', { exact: true }).click()
   await page.locator('.tab.pinned').click()
-  await key('Control+k')
+  await key('ControlOrMeta+k')
   await dialog().getByPlaceholder('搜索表、SQL 脚本或工作台操作…').fill('DBSail UI Test')
   await has(dialog(), '脚本')
   await key('Escape')
@@ -969,7 +1064,7 @@ async function run() {
   await has(dialog().locator('pre'), 'ORDER BY 2 DESC')
   await snap('10-builder')
   await btn('在编辑器打开').click()
-  await key('Control+Enter')
+  await key('ControlOrMeta+Enter')
   await has(page.locator('.grid-head'), 'sum_amount')
   const demoRoot = desktop ? join(dir, 'workspace') : join(dir, 'users', readdirSync(join(dir, 'users'))[0])
   const db = new DatabaseSync(join(demoRoot, 'sail-demo.db'), { readOnly: true })
@@ -1019,6 +1114,15 @@ async function run() {
   await expect(page.locator('.entity')).toHaveCount(8)
   await page.waitForTimeout(500)
   await snap('05-diagram')
+  const saveSvg = title('导出关系图 SVG')
+  await expect(saveSvg).toBeEnabled()
+  if (!desktop) {
+    const [saved] = await Promise.all([page.waitForEvent('download'), saveSvg.click()])
+    const svg = readFileSync(await saved.path(), 'utf8')
+    assert.ok(saved.suggestedFilename().endsWith('.svg'))
+    assert.match(svg, /orders.customer_id = customers.id/)
+    assert.ok(svg.includes('PK') && svg.includes('FK') && !svg.includes('林知夏'))
+  }
   const line = page.locator(
     '.react-flow__edge[aria-label="orders.customer_id = customers.id"] .react-flow__edge-path',
   )
@@ -1035,7 +1139,7 @@ async function run() {
   )
   await btn('生成 JOIN').click()
   await has(editor(), 'JOIN "customers"')
-  await key('Control+Enter')
+  await key('ControlOrMeta+Enter')
   await has(row(), 'SO-')
   stage('可视化建表和 CSV 预览导入')
   await page.locator('.menubar').getByText('数据库').click()
@@ -1076,10 +1180,12 @@ async function run() {
   await dialog().getByText('确认提交').click()
   await expect(page.locator('.grid-row')).toHaveCount(3)
   if (!desktop) {
-    stage('下载并校验 CSV、JSON、SQL 和 Excel')
+    stage('下载并校验 CSV、TSV、JSON、JSONL、SQL 和 Excel')
     for (const [fmt, ext] of [
       ['CSV', 'csv'],
+      ['TSV', 'tsv'],
       ['JSON', 'json'],
+      ['JSONL', 'jsonl'],
       ['SQL', 'sql'],
       ['Excel', 'xlsx'],
     ]) {
@@ -1094,6 +1200,8 @@ async function run() {
       assert.ok(statSync(path).size > 0)
       const file = readFileSync(path)
       if (ext === 'json') assert.equal(JSON.parse(file)[0].name, '小海')
+      if (ext === 'jsonl') assert.equal(JSON.parse(file.toString().split('\n')[0]).name, '小海')
+      if (ext === 'tsv') assert.ok(file.toString().includes('id\tname'))
       if (ext === 'sql') assert.ok(file.toString().includes('INSERT INTO "sail_import"'))
       if (ext === 'csv') assert.ok(file.toString().includes("'=2+2"))
       if (ext === 'xlsx') assert.ok(strFromU8(unzipSync(file)['xl/worksheets/sheet1.xml']).includes('小海'))
@@ -1119,7 +1227,7 @@ async function run() {
     await dialog().getByText('创建并连接').click()
     await has(page.locator('.source-picker'), 'new.db')
     await typeSql('CREATE TABLE copied(id INTEGER PRIMARY KEY,name TEXT);')
-    await key('Control+Enter')
+    await key('ControlOrMeta+Enter')
     await has(page.locator('.tree-scroll'), 'copied')
     await role('button', '跨库传输').click()
     await dialog().getByLabel('来源连接').selectOption({ label: 'Sail Demo' })
@@ -1163,7 +1271,7 @@ async function run() {
     await dialog().getByText('在目标库打开 SQL').click()
     await has(editor(), 'CREATE TABLE')
     await has(page.locator('.source-picker'), 'new.db')
-    await key('Control+Enter')
+    await key('ControlOrMeta+Enter')
     await has(page.locator('.logs'), '执行成功')
     await has(page.locator('.tree-scroll'), 'customers')
   }
@@ -1182,10 +1290,18 @@ async function run() {
 }
 try {
   await launch()
-  if (process.argv.includes('--engines')) {
+  if (process.argv.includes('--appearance')) {
+    await appearance({ page, app, desktop, stage, snap, row, cell, typeSql, key, dialog, mac })
+    assert.deepEqual(failures, [])
+  } else if (process.argv.includes('--tools')) {
     await has(row(), '林知夏')
     if (compact) await title('切换主题').click()
-    await testDuckDB()
+    await testCatalog({ page, dialog, menu, stage, snap, desktop, row, title })
+    assert.deepEqual(failures, [])
+  } else if (process.argv.includes('--engines') || process.argv.includes('--explore')) {
+    await has(row(), '林知夏')
+    if (compact) await title('切换主题').click()
+    if (!process.argv.includes('--explore')) await testDuckDB()
     await testServerConnections()
     assert.deepEqual(failures, [])
   } else await run()
@@ -1206,10 +1322,12 @@ try {
   process.exitCode = 1
 } finally {
   if (packaged || app) {
-    await page
-      ?.getByTitle('退出', { exact: true })
-      .click({ timeout: 1200 })
-      .catch(() => {})
+    if (mac) await page?.evaluate(() => window.dbsail.action('close')).catch(() => {})
+    else
+      await page
+        ?.getByTitle('退出', { exact: true })
+        .click({ timeout: 1200 })
+        .catch(() => {})
     await stopChild(packaged || app.process(), 4000)
   }
   if (browser) await browser.close().catch(() => {})

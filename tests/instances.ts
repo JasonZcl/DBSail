@@ -16,3 +16,10 @@ export const enterprise = instances.filter(
 export const clickhouse = instances.filter(({ profile: p }) => p.engine === 'clickhouse')
 export const mongo = instances.filter(({ profile: p }) => p.engine === 'mongodb')
 export const redis = instances.filter(({ profile: p }) => p.engine === 'redis')
+
+export const explorers = instances.filter(({ profile: p }) =>
+  ['elasticsearch', 'opensearch', 'neo4j', 'questdb'].includes(p.engine),
+)
+
+export const firebirds = instances.filter(({ profile: p }) => p.engine === 'firebird')
+export const prometheus = instances.filter(({ profile: p }) => p.engine === 'prometheus')

@@ -9,7 +9,7 @@ import { unzipSync, strFromU8 } from 'fflate'
 import { parseFile, serialize, workbook } from '../src/shared/exchange'
 import { copySql, fileColumns } from '../src/shared/copy'
 import { newColumn, createSql, alterSql } from '../src/shared/design'
-import { DEMO_ID, engines, type Method, type Output, type Params } from '../src/shared/model'
+import { DEMO_ID, engines, queryOnly, type Method, type Output, type Params } from '../src/shared/model'
 import { quote } from '../src/shared/sql'
 import { Service } from '../src/server/service'
 import { spawnNode } from '../src/server/bridge'
@@ -36,7 +36,7 @@ test('Designers generate dialect-specific identifiers, constraints and indexes',
   for (const e of engines) {
     const pk = newColumn(e, true)
     const text = { ...newColumn(e), name: 'name', value: "O'Reilly" }
-    if (e === 'clickhouse' || e === 'redis' || e === 'mongodb') {
+    if (queryOnly(e)) {
       assert.throws(() => createSql(e, 'order', [pk, text]), /只读/)
       continue
     }
@@ -48,7 +48,7 @@ test('Designers generate dialect-specific identifiers, constraints and indexes',
     else
       assert.match(
         ddl,
-        e === 'postgres' || e === 'cockroachdb' || e === 'oracle'
+        e === 'postgres' || e === 'cockroachdb' || e === 'oracle' || e === 'firebird'
           ? /AS IDENTITY/
           : e === 'sqlite'
             ? /AUTOINCREMENT/

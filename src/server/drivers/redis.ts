@@ -1,3 +1,4 @@
+import { tr } from '../../shared/i18n'
 import { isUtf8 } from 'node:buffer'
 import { isIP } from 'node:net'
 import type { RedisClientType } from '@redis/client'
@@ -48,7 +49,7 @@ export class RedisDriver extends InspectorDriver {
   private version = 'Redis'
   private showTotal = true
   async open() {
-    if (this.tunnel) throw new Error('Redis 当前仅支持直连。')
+    if (this.tunnel) throw new Error(tr('Redis 当前仅支持直连。'))
     const { createClient, RESP_TYPES } = await import('@redis/client')
     this.blob = RESP_TYPES.BLOB_STRING
     const { host, port, user, ca, database, tls } = this.profile
@@ -80,7 +81,7 @@ export class RedisDriver extends InspectorDriver {
       if (index >= 0 && /^[0-9.-]+$/.test(String(hello[index + 1]))) this.version += ' ' + hello[index + 1]
       const mode = hello.findIndex((v) => String(v) === 'mode')
       if (mode >= 0 && String(hello[mode + 1]) !== 'standalone')
-        throw new Error('请选择 Redis 单机实例或提供单机协议的代理。')
+        throw new Error(tr('请选择 Redis 单机实例或提供单机协议的代理。'))
     } catch (err) {
       if (!denied(err) && !(err instanceof Error && /unknown command.*HELLO/i.test(err.message))) throw err
     }
@@ -100,12 +101,12 @@ export class RedisDriver extends InspectorDriver {
   // The API has no route for a raw command. All command names and options
   // below are constants, and binary key bytes are always individual arguments.
   private async command<T>(args: (string | Buffer)[]) {
-    if (!this.client?.isReady) throw new Error('Redis 连接已断开，请重新连接。')
+    if (!this.client?.isReady) throw new Error(tr('Redis 连接已断开，请重新连接。'))
     try {
       return await this.client.sendCommand<T>(args, { typeMapping: { [this.blob]: Buffer } })
     } catch (e) {
       if (e instanceof Error && /^WRONGTYPE\b/.test(e.message))
-        throw new Error('键的类型已变化，请刷新后重试。')
+        throw new Error(tr('键的类型已变化，请刷新后重试。'))
       throw e
     }
   }
@@ -134,7 +135,7 @@ export class RedisDriver extends InspectorDriver {
       const [next, keys] = await this.command<[Buffer, Buffer[]]>(args)
       cursor = String(next)
       if (keys.length > 512 || keys.reduce((sum, k) => sum + k.length, 0) > 2 * 1024 * 1024)
-        throw new Error('单次返回的键名过多或过大，请缩小匹配范围。')
+        throw new Error(tr('单次返回的键名过多或过大，请缩小匹配范围。'))
       const rows = await Promise.all(keys.map((raw) => this.inspect(raw)))
       for (const key of rows) {
         if (key.ttl === -2 || key.type === 'none' || (type && key.type !== type)) continue
@@ -151,25 +152,25 @@ export class RedisDriver extends InspectorDriver {
   }
   async read({ token, cursor }: Params<'redisRead'>): Promise<RedisDetail> {
     const raw = Buffer.from(token, 'base64url')
-    if (raw.length > keyLimit || raw.toString('base64url') !== token) throw new Error('无效的 Redis 键')
+    if (raw.length > keyLimit || raw.toString('base64url') !== token) throw new Error(tr('无效的 Redis 键'))
     const key = await this.inspect(raw)
     const result: RedisDetail = { key, labels: [], rows: [] }
     if (key.ttl === -2 || key.type === 'none')
-      return { ...result, notice: '该键已过期或被删除，请刷新列表。' }
+      return { ...result, notice: tr('该键已过期或被删除，请刷新列表。') }
     const stream = key.type === 'stream'
-    if (cursor !== '0' && stream !== cursor.includes('-')) throw new Error('键的类型已变化，请重新打开。')
+    if (cursor !== '0' && stream !== cursor.includes('-')) throw new Error(tr('键的类型已变化，请重新打开。'))
     const offset = Number(cursor)
     if (
       ['string', 'list', 'zset'].includes(key.type) &&
       (!Number.isSafeInteger(offset) || offset > Number.MAX_SAFE_INTEGER - stringChunk)
     )
-      throw new Error('无效的读取位置')
+      throw new Error(tr('无效的读取位置'))
     let used = 0
     const row = (...items: (Buffer | string)[]) => {
       const parts = items.map((item) => part(item))
       used += parts.reduce((n, p) => n + p.text.length + 32, 0)
       if (used > 2 * 1024 * 1024 || result.rows.length >= 5000)
-        throw new Error('集合单页内容过大，无法安全显示。')
+        throw new Error(tr('集合单页内容过大，无法安全显示。'))
       result.rows.push(parts)
     }
     if (key.type === 'string') {
@@ -178,8 +179,8 @@ export class RedisDriver extends InspectorDriver {
         this.command<Buffer>(['GETRANGE', raw, cursor, String(offset + stringChunk - 1)]),
       ])
       result.size = size
-      result.unit = '字节'
-      result.labels = ['值']
+      result.unit = tr('字节')
+      result.labels = [tr('值')]
       const page = offset + chunk.length < size ? completePrefix(chunk) : chunk
       result.rows = [[part(page, stringChunk)]]
       if (page.length && offset + page.length < size) result.next = String(offset + page.length)
@@ -196,8 +197,8 @@ export class RedisDriver extends InspectorDriver {
         ]),
       ])
       result.size = size
-      result.unit = '项'
-      result.labels = list ? ['下标', '值'] : ['分数', '成员']
+      result.unit = tr('项')
+      result.labels = list ? [tr('下标'), tr('值')] : [tr('分数'), tr('成员')]
       if (list) values.forEach((value, i) => row(String(offset + i), value))
       else for (let i = 0; i < values.length; i += 2) row(values[i + 1], values[i])
       if (result.rows.length && offset + result.rows.length < size)
@@ -209,8 +210,8 @@ export class RedisDriver extends InspectorDriver {
         this.command<[Buffer, Buffer[]]>([hash ? 'HSCAN' : 'SSCAN', raw, cursor, 'COUNT', String(pageSize)]),
       ])
       result.size = size
-      result.unit = hash ? '个字段' : '项'
-      result.labels = hash ? ['字段', '值'] : ['成员']
+      result.unit = hash ? tr('个字段') : tr('项')
+      result.labels = hash ? [tr('字段'), tr('值')] : [tr('成员')]
       if (hash) for (let i = 0; i < values.length; i += 2) row(values[i], values[i + 1])
       else for (const value of values) row(value)
       if (String(next) !== '0') result.next = String(next)
@@ -227,14 +228,14 @@ export class RedisDriver extends InspectorDriver {
         ]),
       ])
       result.size = size
-      result.unit = '条消息'
-      result.labels = ['消息 ID', '字段', '值']
+      result.unit = tr('条消息')
+      result.labels = [tr('消息 ID'), tr('字段'), tr('值')]
       for (const [id, fields] of list.slice(0, pageSize))
         for (let i = 0; i < fields.length; i += 2) row(id, fields[i], fields[i + 1])
       if (list.length > pageSize) result.next = String(list[pageSize][0])
-    } else result.notice = '当前键类型只显示基本信息。'
+    } else result.notice = tr('当前键类型只显示基本信息。')
     key.ttl = await this.command<number>(['PTTL', raw])
-    if (key.ttl === -2) return { key, labels: [], rows: [], notice: '该键已过期或被删除，请刷新列表。' }
+    if (key.ttl === -2) return { key, labels: [], rows: [], notice: tr('该键已过期或被删除，请刷新列表。') }
     return result
   }
 }

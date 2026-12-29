@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Clock3, Copy, KeyRound, RefreshCw, Search } from 'lucide-react'
 import {
@@ -20,7 +21,7 @@ function partText(part: RedisPart) {
   return (part.binary ? 'Base64 · ' : '') + part.text + (part.truncated ? '…' : '')
 }
 function keyName(key: RedisKey) {
-  return key.name.bytes ? partText(key.name) : '（空键名）'
+  return key.name.bytes ? partText(key.name) : tr('（空键名）')
 }
 function Kind({ type }: { type: string }) {
   return <span className={'redis-kind kind-' + type}>{type}</span>
@@ -43,15 +44,15 @@ function Pager({
       <IconButton
         small
         icon={ChevronLeft}
-        title={name + '上一批'}
+        title={tr('{0}上一批', name)}
         disabled={busy || path.length < 2}
         onClick={() => go(path.slice(0, -1))}
       />
-      <span>第 {path.length} 批</span>
+      <span>{tr('第 {0} 批', path.length)}</span>
       <IconButton
         small
         icon={ChevronRight}
-        title={name + '下一批'}
+        title={tr('{0}下一批', name)}
         disabled={busy || !next}
         onClick={() => next && go([...path, next])}
       />
@@ -69,24 +70,25 @@ function Payload({ data, path }: { data: RedisDetail; path: string[] }) {
           <span>{value.binary ? 'Base64' : 'UTF-8'}</span>
           {!!value.bytes && (
             <span>
-              字节 {offset + 1} – {offset + value.bytes}
+              {tr('字节 ')}
+              {offset + 1} – {offset + value.bytes}
             </span>
           )}
           <div className="grow" />
           <Button small icon={Copy} tone="ghost" onClick={() => copyText(value.text)}>
-            {data.next || offset ? '复制本批' : '复制值'}
+            {data.next || offset ? tr('复制本批') : tr('复制值')}
           </Button>
         </div>
         {value.bytes ? (
           <pre className="redis-string">{value.text}</pre>
         ) : (
-          <Empty title="空字符串" icon={KeyRound} />
+          <Empty title={tr('空字符串')} icon={KeyRound} />
         )}
       </>
     )
   }
   if (!data.rows.length)
-    return <Empty title="本批没有数据" description={data.next ? '可继续查看下一批。' : undefined} />
+    return <Empty title={tr('本批没有数据')} description={data.next ? tr('可继续查看下一批。') : undefined} />
   return (
     <div className="redis-rows">
       <table>
@@ -103,18 +105,23 @@ function Payload({ data, path }: { data: RedisDetail; path: string[] }) {
               {row.map((cell, j) => (
                 <td key={j}>
                   <div>
-                    <code>{cell.bytes ? partText(cell) : <em>空字符串</em>}</code>
+                    <code>{cell.bytes ? partText(cell) : <em>{tr('空字符串')}</em>}</code>
                     {!cell.truncated && (
                       <IconButton
                         small
                         size={13}
                         icon={Copy}
-                        title={'复制' + data.labels[j]}
+                        title={tr('复制') + data.labels[j]}
                         onClick={() => copyText(cell.text)}
                       />
                     )}
                   </div>
-                  {cell.truncated && <small>仅预览前 16 KiB，共 {cell.bytes.toLocaleString()} 字节</small>}
+                  {cell.truncated && (
+                    <small>
+                      {tr('仅预览前 16 KiB，共 ')}
+                      {cell.bytes.toLocaleString()} {tr('字节')}
+                    </small>
+                  )}
                 </td>
               ))}
             </tr>
@@ -146,7 +153,7 @@ export default function RedisPane({ tab }: { tab: InspectorTab }) {
     try {
       const data = await job(
         id,
-        '扫描键',
+        tr('扫描键'),
         () =>
           call('redisScan', {
             id,
@@ -173,7 +180,7 @@ export default function RedisPane({ tab }: { tab: InspectorTab }) {
       const token = key.token
       const value = await job(
         id,
-        '读取键',
+        tr('读取键'),
         () => call('redisRead', { id, token, cursor: next.at(-1)! }),
         tab.id,
       )
@@ -200,17 +207,22 @@ export default function RedisPane({ tab }: { tab: InspectorTab }) {
       <div className="toolbar table-tools">
         <SourcePicker p={p} />
         <span className="sep" />
-        <strong>键浏览器</strong>
+        <strong>{tr('键浏览器')}</strong>
         <span className="grow" />
-        {page?.total !== undefined && <span className="muted">全库 {page.total.toLocaleString()} 个键</span>}
+        {page?.total !== undefined && (
+          <span className="muted">
+            {tr('全库 ')}
+            {page.total.toLocaleString()} {tr('个键')}
+          </span>
+        )}
         <Button small icon={RefreshCw} tone="ghost" disabled={!catalog || busy} onClick={() => scan()}>
-          刷新
+          {tr('刷新')}
         </Button>
       </div>
       {!catalog ? (
-        <Empty title="Redis 未连接" icon={KeyRound}>
+        <Empty title={tr('Redis 未连接')} icon={KeyRound}>
           <Button disabled={busy} onClick={() => connect(id)}>
-            连接数据库
+            {tr('连接数据库')}
           </Button>
         </Empty>
       ) : (
@@ -225,19 +237,19 @@ export default function RedisPane({ tab }: { tab: InspectorTab }) {
             <div className="input-icon">
               <Search size={15} />
               <input
-                aria-label="键名匹配模式"
-                placeholder="匹配键名，例如 order:*"
+                aria-label={tr('键名匹配模式')}
+                placeholder={tr('匹配键名，例如 order:*')}
                 maxLength={512}
                 value={pattern}
                 onChange={(e) => setPattern(e.target.value)}
               />
             </div>
             <select
-              aria-label="键类型"
+              aria-label={tr('键类型')}
               value={filter}
               onChange={(e) => setFilter(e.target.value as RedisType | '')}
             >
-              <option value="">全部类型</option>
+              <option value="">{tr('全部类型')}</option>
               {redisTypes.map((k) => (
                 <option key={k} value={k}>
                   {k}
@@ -245,7 +257,7 @@ export default function RedisPane({ tab }: { tab: InspectorTab }) {
               ))}
             </select>
             <Button small type="submit" tone="primary" disabled={busy}>
-              查找
+              {tr('查找')}
             </Button>
             <Button
               small
@@ -257,7 +269,7 @@ export default function RedisPane({ tab }: { tab: InspectorTab }) {
                 void scan(['0'], { pattern: '', type: '' })
               }}
             >
-              重置
+              {tr('重置')}
             </Button>
           </form>
           {error && (
@@ -266,14 +278,17 @@ export default function RedisPane({ tab }: { tab: InspectorTab }) {
             </div>
           )}
           <div className="redis-body">
-            <section className="redis-browser" aria-label="键列表">
+            <section className="redis-browser" aria-label={tr('键列表')}>
               <div className="redis-line">
                 <strong className="truncate" title={applied.pattern || '*'}>
                   {applied.pattern || '*'}
                   {applied.type && ' · ' + applied.type}
                 </strong>
                 <span className="grow" />
-                <span>本批 {page?.keys.length ?? 0} 个键</span>
+                <span>
+                  {tr('本批 ')}
+                  {page?.keys.length ?? 0} {tr('个键')}
+                </span>
               </div>
               <div className="redis-keys" ref={keys}>
                 {page?.keys.map((k, i) => (
@@ -284,7 +299,7 @@ export default function RedisPane({ tab }: { tab: InspectorTab }) {
                     )}
                     key={k.token ?? i}
                     disabled={busy || k.token === undefined}
-                    title={k.token === undefined ? '键名超过 32 KiB，仅显示预览' : keyName(k)}
+                    title={k.token === undefined ? tr('键名超过 32 KiB，仅显示预览') : keyName(k)}
                     onClick={() => inspect(k)}
                   >
                     <Kind type={k.type} />
@@ -294,16 +309,16 @@ export default function RedisPane({ tab }: { tab: InspectorTab }) {
                 ))}
                 {page && !page.keys.length && (
                   <Empty
-                    title={page.next ? '本批没有匹配的键' : '没有匹配的键'}
-                    description={page.next ? '可继续扫描下一批。' : '可修改匹配模式或重置筛选。'}
+                    title={page.next ? tr('本批没有匹配的键') : tr('没有匹配的键')}
+                    description={page.next ? tr('可继续扫描下一批。') : tr('可修改匹配模式或重置筛选。')}
                     icon={Search}
                   />
                 )}
               </div>
               <div className="redis-line redis-foot">
-                <small>{page?.next ? '可继续扫描' : page ? '扫描完成' : ''}</small>
+                <small>{page?.next ? tr('可继续扫描') : page ? tr('扫描完成') : ''}</small>
                 <Pager
-                  name="键列表"
+                  name={tr('键列表')}
                   path={path}
                   next={page?.next}
                   busy={busy}
@@ -311,7 +326,7 @@ export default function RedisPane({ tab }: { tab: InspectorTab }) {
                 />
               </div>
             </section>
-            <section className="redis-detail" aria-label="键详情">
+            <section className="redis-detail" aria-label={tr('键详情')}>
               {detail && selected ? (
                 <>
                   <div className="redis-summary">
@@ -324,7 +339,7 @@ export default function RedisPane({ tab }: { tab: InspectorTab }) {
                         <IconButton
                           small
                           icon={Copy}
-                          title="复制键名"
+                          title={tr('复制键名')}
                           onClick={() => copyText(selected.name.text)}
                         />
                       )}
@@ -332,14 +347,17 @@ export default function RedisPane({ tab }: { tab: InspectorTab }) {
                       <IconButton
                         small
                         icon={RefreshCw}
-                        title="重新读取键"
+                        title={tr('重新读取键')}
                         disabled={busy}
                         onClick={() => inspect(selected)}
                       />
                     </div>
                     <div className="row muted">
                       <Clock3 size={14} />
-                      <span title={selected.ttl + ' ms'}>读取时有效期　{redisDuration(selected.ttl)}</span>
+                      <span title={selected.ttl + ' ms'}>
+                        {tr('读取时有效期　')}
+                        {redisDuration(selected.ttl)}
+                      </span>
                       {detail.size !== undefined && (
                         <>
                           <span className="sep" />
@@ -352,9 +370,9 @@ export default function RedisPane({ tab }: { tab: InspectorTab }) {
                   </div>
                   <Payload data={detail} path={chunks} key={selected.token + ':' + chunks.at(-1)} />
                   <div className="redis-line redis-foot">
-                    <small>{detail.next ? '可继续读取' : detail.notice ? '' : '本次读取完成'}</small>
+                    <small>{detail.next ? tr('可继续读取') : detail.notice ? '' : tr('本次读取完成')}</small>
                     <Pager
-                      name="键值"
+                      name={tr('键值')}
                       path={chunks}
                       next={detail.next}
                       busy={busy}
@@ -365,8 +383,8 @@ export default function RedisPane({ tab }: { tab: InspectorTab }) {
               ) : (
                 <Empty
                   icon={KeyRound}
-                  title="选择一个键查看内容"
-                  description="按批扫描键名，选择后再读取值。"
+                  title={tr('选择一个键查看内容')}
+                  description={tr('按批扫描键名，选择后再读取值。')}
                 />
               )}
             </section>

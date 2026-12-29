@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { useState } from 'react'
 import {
   ArrowDown,
@@ -26,11 +27,21 @@ import { ask, dismiss, get, profileBy, set, tableBy, toast, useApp } from './sta
 import { closeTab, job, openSql, openTable, refresh } from './workbench'
 
 const operations: Record<Operation, string> = {
-  add: '新增列',
-  rename: '重命名列',
-  index: '新建索引',
-  'rename-table': '重命名表',
-  drop: '删除列',
+  get add() {
+    return tr('新增列')
+  },
+  get rename() {
+    return tr('重命名列')
+  },
+  get index() {
+    return tr('新建索引')
+  },
+  get 'rename-table'() {
+    return tr('重命名表')
+  },
+  get drop() {
+    return tr('删除列')
+  },
 }
 export default function Designer({ profile, name }: { profile: string; name?: string }) {
   const id = profile,
@@ -73,24 +84,24 @@ export default function Designer({ profile, name }: { profile: string; name?: st
     if (
       (edit || p.env === 'prod') &&
       !(await ask({
-        title: drop ? '确认永久删除这一列？' : '确认执行结构变更？',
+        title: drop ? tr('确认永久删除这一列？') : tr('确认执行结构变更？'),
         description:
           p.name +
           ' · ' +
           (drop
-            ? '此列中的全部数据将被删除，建议先备份。'
+            ? tr('此列中的全部数据将被删除，建议先备份。')
             : implicitDdl(e)
-              ? '结构变更可能隐式提交当前事务。'
-              : '请检查生成的 SQL 和目标数据库。'),
+              ? tr('结构变更可能隐式提交当前事务。')
+              : tr('请检查生成的 SQL 和目标数据库。')),
         code: sql,
-        accept: drop ? '删除列' : '执行',
+        accept: drop ? tr('删除列') : tr('执行'),
         danger: drop || p.env === 'prod',
       }))
     )
       return
     setBusy(true)
     try {
-      const result = await job(id, '修改表结构', () =>
+      const result = await job(id, tr('修改表结构'), () =>
         call('execute', { id, sql, maxRows: 10, approved: true, history: get().prefs.keepHistory }),
       )
       if (result.results[0].error) throw new Error(result.results[0].error)
@@ -103,7 +114,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
       await refresh(id, true)
       dismiss()
       await openTable(id, newName, 'columns')
-      toast((edit ? '表结构已更新' : '数据表已创建') + (get().tx[id] ? '，需提交事务后生效' : ''))
+      toast((edit ? tr('表结构已更新') : tr('数据表已创建')) + (get().tx[id] ? tr('，需提交事务后生效') : ''))
     } catch (err) {
       setError(message(err))
     } finally {
@@ -123,13 +134,13 @@ export default function Designer({ profile, name }: { profile: string; name?: st
     return (
       <div key={i} className={cx('design-row', edit && 'alter')}>
         <input
-          aria-label={'列名 ' + (i + 1)}
+          aria-label={tr('列名 ') + (i + 1)}
           value={c.name}
-          placeholder="字段名称"
+          placeholder={tr('字段名称')}
           onChange={(ev) => patch(i, { name: ev.target.value })}
         />
         <select
-          aria-label={'列类型 ' + (i + 1)}
+          aria-label={tr('列类型 ') + (i + 1)}
           value={c.type}
           onChange={(ev) =>
             patch(i, {
@@ -146,7 +157,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
         {!edit && (
           <input
             type="checkbox"
-            aria-label={'主键 ' + (i + 1)}
+            aria-label={tr('主键 ') + (i + 1)}
             checked={c.primary}
             disabled={vector && !c.primary}
             onChange={(ev) =>
@@ -160,7 +171,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
         )}
         <input
           type="checkbox"
-          aria-label={'非空 ' + (i + 1)}
+          aria-label={tr('非空 ') + (i + 1)}
           checked={c.required}
           disabled={c.primary || (edit && e === 'duckdb')}
           onChange={(ev) => patch(i, { required: ev.target.checked })}
@@ -168,7 +179,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
         {!edit && (
           <input
             type="checkbox"
-            aria-label={'自动编号 ' + (i + 1)}
+            aria-label={tr('自动编号 ') + (i + 1)}
             checked={c.auto}
             disabled={!autoOK}
             onChange={(ev) =>
@@ -182,14 +193,14 @@ export default function Designer({ profile, name }: { profile: string; name?: st
         )}
         <input
           type="checkbox"
-          aria-label={'唯一 ' + (i + 1)}
+          aria-label={tr('唯一 ') + (i + 1)}
           checked={c.unique || c.primary}
           disabled={c.primary || (vector && !c.unique) || (edit && (e === 'sqlite' || e === 'duckdb'))}
           onChange={(ev) => patch(i, { unique: ev.target.checked })}
         />
         <input
-          aria-label={'默认值 ' + (i + 1)}
-          placeholder="无"
+          aria-label={tr('默认值 ') + (i + 1)}
+          placeholder={tr('无')}
           disabled={c.auto}
           value={c.value}
           onChange={(ev) => patch(i, { value: ev.target.value })}
@@ -198,23 +209,23 @@ export default function Designer({ profile, name }: { profile: string; name?: st
           <div className="row design-actions">
             <IconButton
               small
-              title="设置外键"
+              title={tr('设置外键')}
               disabled={vector && !c.ref}
               className={c.ref ? 'fk-active' : ''}
               icon={Link2}
               onClick={() => rel(relation === i ? undefined : i)}
             />
-            <IconButton small title="上移" icon={ArrowUp} disabled={!i} onClick={() => move(i, -1)} />
+            <IconButton small title={tr('上移')} icon={ArrowUp} disabled={!i} onClick={() => move(i, -1)} />
             <IconButton
               small
-              title="下移"
+              title={tr('下移')}
               icon={ArrowDown}
               disabled={i === columns.length - 1}
               onClick={() => move(i, 1)}
             />
             <IconButton
               small
-              title="移除字段"
+              title={tr('移除字段')}
               icon={X}
               disabled={columns.length === 1}
               onClick={() => {
@@ -226,17 +237,17 @@ export default function Designer({ profile, name }: { profile: string; name?: st
         )}
         {vector && (
           <label className="row vector-dimension">
-            向量维度
+            {tr('向量维度')}
             <input
               type="number"
               min={1}
               max={16000}
               step={1}
-              aria-label={'向量维度 ' + (i + 1)}
+              aria-label={tr('向量维度 ') + (i + 1)}
               value={c.type.slice(7, -1)}
               onChange={(ev) => patch(i, { type: 'VECTOR(' + ev.target.value + ')' })}
             />
-            <small>1 到 16,000，输入向量时用数字数组，例如 [1, 2, 3]</small>
+            <small>{tr('1 到 16,000，输入向量时用数字数组，例如 [1, 2, 3]')}</small>
           </label>
         )}
       </div>
@@ -244,7 +255,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
   }
   return (
     <Modal
-      title={edit ? '修改表结构 · ' + name : '新建数据表'}
+      title={edit ? tr('修改表结构 · ') + name : tr('新建数据表')}
       icon={TableProperties}
       width={edit ? 665 : 870}
       onClose={() => {
@@ -261,11 +272,11 @@ export default function Designer({ profile, name }: { profile: string; name?: st
               openSql(sql, id, (name || title) + '.sql')
             }}
           >
-            在编辑器中打开
+            {tr('在编辑器中打开')}
           </Button>
           <span className="grow" />
           <Button onClick={dismiss} disabled={busy}>
-            取消
+            {tr('取消')}
           </Button>
           <Button
             tone={drop ? 'danger' : 'primary'}
@@ -274,7 +285,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
             icon={drop ? Trash2 : Play}
             onClick={submit}
           >
-            {edit ? '执行变更' : '创建表'}
+            {edit ? tr('执行变更') : tr('创建表')}
           </Button>
         </>
       }
@@ -286,13 +297,13 @@ export default function Designer({ profile, name }: { profile: string; name?: st
           {!edit && (
             <>
               <span className="sep" />
-              <span>表名</span>
+              <span>{tr('表名')}</span>
               <input
                 autoFocus
-                aria-label="表名"
+                aria-label={tr('表名')}
                 className="grow"
                 value={title}
-                placeholder="例如 order_items"
+                placeholder={tr('例如 order_items')}
                 onChange={(ev) => rename(ev.target.value)}
               />
             </>
@@ -300,39 +311,41 @@ export default function Designer({ profile, name }: { profile: string; name?: st
         </div>
         {edit && (
           <div className="segment">
-            {(Object.entries(operations) as [Operation, string][]).map(([k, v]) => (
-              <button
-                className={cx(op === k && 'active')}
-                key={k}
-                onClick={() => {
-                  operation(k)
-                  update('')
-                  setError('')
-                  select(t ? [t.columns[0]?.name].filter(Boolean) : [])
-                }}
-              >
-                {v}
-              </button>
-            ))}
+            {(Object.entries(operations) as [Operation, string][])
+              .filter(([key]) => e !== 'firebird' || key !== 'rename-table')
+              .map(([k, v]) => (
+                <button
+                  className={cx(op === k && 'active')}
+                  key={k}
+                  onClick={() => {
+                    operation(k)
+                    update('')
+                    setError('')
+                    select(t ? [t.columns[0]?.name].filter(Boolean) : [])
+                  }}
+                >
+                  {v}
+                </button>
+              ))}
           </div>
         )}
         {!edit || op === 'add' ? (
           <div className="design-fields">
             <div className={cx('design-row captions', edit && 'alter')}>
-              <span>列名</span>
-              <span>数据类型</span>
-              {!edit && <span>主键</span>}
-              <span>非空</span>
-              {!edit && <span>自增</span>}
-              <span>唯一</span>
-              <span>默认值</span>
-              {!edit && <span>操作</span>}
+              <span>{tr('列名')}</span>
+              <span>{tr('数据类型')}</span>
+              {!edit && <span>{tr('主键')}</span>}
+              <span>{tr('非空')}</span>
+              {!edit && <span>{tr('自增')}</span>}
+              <span>{tr('唯一')}</span>
+              <span>{tr('默认值')}</span>
+              {!edit && <span>{tr('操作')}</span>}
             </div>
             {columns.map(row)}
             {ref && relation !== undefined && (
               <div className="row fk-settings">
                 <Link2 size={15} />
-                <b>{ref.name || '字段 ' + (relation + 1)}</b> 引用
+                <b>{ref.name || tr('字段 ') + (relation + 1)}</b> {tr('引用')}
                 <select
                   value={ref.ref}
                   onChange={(ev) => {
@@ -343,7 +356,7 @@ export default function Designer({ profile, name }: { profile: string; name?: st
                     })
                   }}
                 >
-                  <option value="">无外键</option>
+                  <option value="">{tr('无外键')}</option>
                   {cat?.tables
                     .filter((t) => t.kind === 'table')
                     .map((t) => (
@@ -358,12 +371,12 @@ export default function Designer({ profile, name }: { profile: string; name?: st
                   </select>
                 )}
                 <span className="grow" />
-                <IconButton icon={X} title="收起外键设置" onClick={() => rel(undefined)} />
+                <IconButton icon={X} title={tr('收起外键设置')} onClick={() => rel(undefined)} />
               </div>
             )}
             {!edit && (
               <Button tone="ghost" icon={Plus} onClick={() => change([...columns, newColumn(e)])}>
-                添加字段
+                {tr('添加字段')}
               </Button>
             )}
           </div>
@@ -387,11 +400,11 @@ export default function Designer({ profile, name }: { profile: string; name?: st
                     </label>
                   ))}
                 </div>
-                <Toggle label="唯一索引" checked={unique} onChange={distinct} />
+                <Toggle label={tr('唯一索引')} checked={unique} onChange={distinct} />
               </>
             ) : (
               op !== 'rename-table' && (
-                <Field label="原字段">
+                <Field label={tr('原字段')}>
                   <select value={selected[0]} onChange={(ev) => select([ev.target.value])}>
                     {t?.columns.map((c) => (
                       <option key={c.name}>{c.name}</option>
@@ -401,15 +414,19 @@ export default function Designer({ profile, name }: { profile: string; name?: st
               )
             )}
             {!drop && (
-              <Field label={op === 'index' ? '索引名' : '新名称'}>
-                <input value={target} onChange={(ev) => update(ev.target.value)} placeholder="输入名称" />
+              <Field label={op === 'index' ? tr('索引名') : tr('新名称')}>
+                <input
+                  value={target}
+                  onChange={(ev) => update(ev.target.value)}
+                  placeholder={tr('输入名称')}
+                />
               </Field>
             )}
           </>
         )}
-        <h4>SQL 预览</h4>
+        <h4>{tr('SQL 预览')}</h4>
         <pre className="preview">{sql || validation}</pre>
-        {pending && <p className="inline-error">请先提交或撤销该表的暂存数据。</p>}
+        {pending && <p className="inline-error">{tr('请先提交或撤销该表的暂存数据。')}</p>}
         {error && <p className="inline-error">{error}</p>}
       </div>
     </Modal>

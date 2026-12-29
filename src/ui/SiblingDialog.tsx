@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { useEffect, useState } from 'react'
 import { validRedisDatabase } from '../shared/redis'
 import { Database, Plug, RefreshCw } from 'lucide-react'
@@ -78,7 +79,7 @@ export function SiblingDialog({ profile }: { profile: string }) {
   }
   return (
     <Modal
-      title={oracle ? '打开其他架构' : '打开其他数据库'}
+      title={oracle ? tr('打开其他架构') : tr('打开其他数据库')}
       icon={Database}
       width={510}
       onClose={() => {
@@ -88,17 +89,17 @@ export function SiblingDialog({ profile }: { profile: string }) {
         <>
           <small className="grow">
             {redis
-              ? '为所选编号新建独立连接。'
+              ? tr('为所选编号新建独立连接。')
               : loading
-                ? '正在读取可访问的对象…'
+                ? tr('正在读取可访问的对象…')
                 : available
                   ? oracle
-                    ? '当前服务下有 ' + available.schemas.length + ' 个候选架构'
-                    : '可访问 ' + available.databases.length + ' 个数据库'
+                    ? tr('当前服务下有 ') + available.schemas.length + tr(' 个候选架构')
+                    : tr('可访问 ') + available.databases.length + tr(' 个数据库')
                   : ''}
           </small>
           <Button disabled={saving} onClick={dismiss}>
-            取消
+            {tr('取消')}
           </Button>
           <Button
             tone="primary"
@@ -107,7 +108,7 @@ export function SiblingDialog({ profile }: { profile: string }) {
             busy={saving}
             onClick={save}
           >
-            添加并连接
+            {tr('添加并连接')}
           </Button>
         </>
       }
@@ -118,7 +119,7 @@ export function SiblingDialog({ profile }: { profile: string }) {
           <div className="grow">
             <strong>
               {p.name} · {environments[p.env]}
-              {p.readOnly ? ' · 只读' : ''}
+              {p.readOnly ? tr(' · 只读') : ''}
             </strong>
             <small>
               {engineNames[p.engine]} · {p.host}:{p.port} / {p.database}
@@ -127,14 +128,14 @@ export function SiblingDialog({ profile }: { profile: string }) {
           </div>
           {!redis && (
             <IconButton
-              title="重新读取数据库列表"
+              title={tr('重新读取数据库列表')}
               icon={RefreshCw}
               disabled={loading || saving}
               onClick={() => reload((n) => n + 1)}
             />
           )}
         </div>
-        <Field label={oracle ? '服务名' : redis ? '数据库编号' : '目标数据库'}>
+        <Field label={oracle ? tr('服务名') : redis ? tr('数据库编号') : tr('目标数据库')}>
           {redis ? (
             <input
               type="number"
@@ -171,7 +172,7 @@ export function SiblingDialog({ profile }: { profile: string }) {
           )}
         </Field>
         {scoped && (
-          <Field label="目标架构">
+          <Field label={tr('目标架构')}>
             <select
               value={schema}
               disabled={loading || saving || !available?.schemas.length}
@@ -189,20 +190,20 @@ export function SiblingDialog({ profile }: { profile: string }) {
             </select>
           </Field>
         )}
-        <Field label="新连接名称">
+        <Field label={tr('新连接名称')}>
           <input value={label} maxLength={512} disabled={saving} onChange={(e) => name(e.target.value)} />
         </Field>
         {get().info?.canSavePassword && (
           <Toggle
-            label="为新连接记住数据库密码"
-            description="通过本机系统加密保存。SSH 凭据只在本次会话中使用。"
+            label={tr('为新连接记住数据库密码')}
+            description={tr('通过本机系统加密保存。SSH 凭据只在本次会话中使用。')}
             checked={remember}
             onChange={persist}
             disabled={saving}
           />
         )}
         <p className="muted">
-          沿用当前账号、环境、只读状态和连接设置。新连接使用独立会话，原连接的查询标签和事务保持不变。
+          {tr('沿用当前账号、环境、只读状态和连接设置。新连接使用独立会话，原连接的查询标签和事务保持不变。')}
         </p>
         {error ? (
           <p className="inline-error">{error}</p>
@@ -211,12 +212,12 @@ export function SiblingDialog({ profile }: { profile: string }) {
           (!ready || current) && (
             <p className="muted">
               {!ready
-                ? '未找到可访问的目标，请重新读取数据库列表。'
+                ? tr('未找到可访问的目标，请重新读取数据库列表。')
                 : oracle
-                  ? '请选择其他架构。'
+                  ? tr('请选择其他架构。')
                   : scoped
-                    ? '请选择不同的数据库或架构。'
-                    : '请选择其他数据库。'}
+                    ? tr('请选择不同的数据库或架构。')
+                    : tr('请选择其他数据库。')}
             </p>
           )
         )}

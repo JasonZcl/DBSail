@@ -1,3 +1,6 @@
+import { tr } from './i18n'
+import type { MetricList, MetricQuery, MetricResult } from './metrics'
+import type { GraphCatalog, GraphResult, SearchPage, SearchSelection, SearchSchema } from './explore'
 import type { MongoCollection, MongoPage, MongoQuery, MongoSelection } from './mongo'
 import type { RedisScan, RedisType, RedisDetail } from './redis'
 export const engines = [
@@ -15,6 +18,12 @@ export const engines = [
   'seekdb',
   'redis',
   'mongodb',
+  'elasticsearch',
+  'opensearch',
+  'neo4j',
+  'questdb',
+  'firebird',
+  'prometheus',
 ] as const
 export type Engine = (typeof engines)[number]
 export const engineNames: Record<Engine, string> = {
@@ -32,6 +41,12 @@ export const engineNames: Record<Engine, string> = {
   seekdb: 'seekdb',
   redis: 'Redis',
   mongodb: 'MongoDB',
+  elasticsearch: 'Elasticsearch',
+  opensearch: 'OpenSearch',
+  neo4j: 'Neo4j',
+  questdb: 'QuestDB',
+  firebird: 'Firebird',
+  prometheus: 'Prometheus',
 }
 export const ports: Record<Engine, number> = {
   sqlite: 0,
@@ -48,6 +63,12 @@ export const ports: Record<Engine, number> = {
   seekdb: 2881,
   redis: 6379,
   mongodb: 27017,
+  elasticsearch: 9200,
+  opensearch: 9200,
+  neo4j: 7687,
+  questdb: 8812,
+  firebird: 3050,
+  prometheus: 9090,
 }
 export const isFileEngine = (e: Engine) => e === 'sqlite' || e === 'duckdb'
 export const isPg = (e: Engine) => e === 'postgres' || e === 'cockroachdb'
@@ -55,9 +76,49 @@ export const hasSchemas = (e: Engine) => isPg(e) || e === 'sqlserver' || e === '
 export const isOceanBase = (e: Engine) => e === 'oceanbase' || e === 'seekdb'
 export const isMysql = (e: Engine) => e === 'mysql' || e === 'mariadb' || e === 'tidb' || isOceanBase(e)
 export const implicitDdl = (e: Engine) => isMysql(e) || e === 'oracle'
-export const isNonSql = (e: Engine | undefined): e is 'redis' | 'mongodb' => e === 'redis' || e === 'mongodb'
-export const queryOnly = (e: Engine) => e === 'clickhouse' || isNonSql(e)
-export const environments = { local: '本地', dev: '开发', test: '测试', prod: '生产' }
+export type SearchEngine = 'elasticsearch' | 'opensearch'
+export type InspectorEngine = 'redis' | 'mongodb' | 'neo4j' | 'prometheus' | SearchEngine
+export const isSearch = (e: Engine | undefined): e is SearchEngine =>
+  e === 'elasticsearch' || e === 'opensearch'
+export const isNonSql = (e: Engine | undefined): e is InspectorEngine =>
+  e === 'redis' || e === 'mongodb' || e === 'neo4j' || e === 'prometheus' || isSearch(e)
+export const queryOnly = (e: Engine) => e === 'clickhouse' || e === 'questdb' || isNonSql(e)
+export const inspectorNames: Record<InspectorEngine, string> = {
+  get redis() {
+    return tr('键浏览器')
+  },
+  get mongodb() {
+    return tr('文档浏览器')
+  },
+  get elasticsearch() {
+    return tr('索引浏览器')
+  },
+  get opensearch() {
+    return tr('索引浏览器')
+  },
+  get prometheus() {
+    return tr('指标浏览器')
+  },
+  get neo4j() {
+    return tr('图浏览器')
+  },
+}
+export const canSwitchDatabase = (e: Engine) =>
+  !isFileEngine(e) && !isSearch(e) && e !== 'questdb' && e !== 'firebird' && e !== 'prometheus'
+export const environments = {
+  get local() {
+    return tr('本地')
+  },
+  get dev() {
+    return tr('开发')
+  },
+  get test() {
+    return tr('测试')
+  },
+  get prod() {
+    return tr('生产')
+  },
+}
 export type Environment = keyof typeof environments
 export interface TunnelOptions {
   host: string
@@ -68,6 +129,8 @@ export interface TunnelOptions {
   keyFile?: string
 }
 export interface Profile {
+  group?: string
+  pinned?: boolean
   ssh?: TunnelOptions
   authDatabase?: string
   id: string
@@ -104,6 +167,8 @@ const users: Partial<Record<Engine, string>> = {
   tidb: 'root',
   seekdb: 'root',
   redis: 'default',
+  neo4j: 'neo4j',
+  questdb: 'admin',
   cockroachdb: 'root',
 }
 const databases: Partial<Record<Engine, string>> = {
@@ -113,6 +178,11 @@ const databases: Partial<Record<Engine, string>> = {
   oracle: 'FREEPDB1',
   redis: '0',
   mongodb: 'test',
+  elasticsearch: '*',
+  opensearch: '*',
+  neo4j: 'neo4j',
+  questdb: 'qdb',
+  prometheus: '/',
 }
 export function blankProfile(engine: Engine): Profile {
   return {
@@ -126,7 +196,7 @@ export function blankProfile(engine: Engine): Profile {
     database: databases[engine] ?? '',
     schema: isPg(engine) ? 'public' : engine === 'sqlserver' ? 'dbo' : isFileEngine(engine) ? 'main' : '',
     file: '',
-    tls: engine === 'sqlserver',
+    tls: engine === 'sqlserver' || isSearch(engine),
     ca: '',
     env: isFileEngine(engine) ? 'local' : 'dev',
     readOnly: queryOnly(engine),
@@ -173,6 +243,10 @@ export interface Table {
 }
 export interface Catalog {
   collections?: MongoCollection[]
+  indices?: string[]
+  indexKinds?: Record<string, 'index' | 'alias' | 'stream'>
+  metrics?: MetricList
+  graph?: GraphCatalog
   transaction?: boolean
   needsRollback?: boolean
   version: string
@@ -201,16 +275,36 @@ export interface QueryReply {
   schemaChanged: boolean
 }
 export const operators = {
-  contains: '包含',
-  eq: '等于',
-  ne: '不等于',
-  gt: '大于',
-  gte: '大于等于',
-  lt: '小于',
-  lte: '小于等于',
-  starts: '开头是',
-  isnull: '为 NULL',
-  notnull: '非 NULL',
+  get contains() {
+    return tr('包含')
+  },
+  get eq() {
+    return tr('等于')
+  },
+  get ne() {
+    return tr('不等于')
+  },
+  get gt() {
+    return tr('大于')
+  },
+  get gte() {
+    return tr('大于等于')
+  },
+  get lt() {
+    return tr('小于')
+  },
+  get lte() {
+    return tr('小于等于')
+  },
+  get starts() {
+    return tr('开头是')
+  },
+  get isnull() {
+    return tr('为 NULL')
+  },
+  get notnull() {
+    return tr('非 NULL')
+  },
 }
 export type Operator = keyof typeof operators
 export interface Filter {
@@ -312,6 +406,8 @@ export type TxOp = 'begin' | 'commit' | 'rollback'
 type Id = { id: string }
 export interface Requests {
   init: [undefined, Info]
+  organize: [Id & { group?: string; pinned?: boolean }, Profile]
+  importProfiles: [{ file: string }, Profile[]]
   save: [Credentials, Profile]
   sibling: [Id & { name: string; database: string; schema: string; remember: boolean }, Profile]
   test: [Credentials, { version: string; databases: string[]; schemas: string[] }]
@@ -319,6 +415,12 @@ export interface Requests {
   connect: [Id & { password?: string; sshSecret?: string; resume?: string }, Catalog]
   disconnect: [Id, void]
   catalog: [Id, Catalog]
+  indexSchema: [Id & { index: string }, SearchSchema]
+  indexSearch: [Id & SearchSelection & { size: number; cursor?: string }, SearchPage]
+  indexExport: [Id & SearchSelection & { expected: number; name: string }, SavedFile | null]
+  metricQuery: [Id & MetricQuery, MetricResult]
+  metricLabels: [Id & { metric: string; label?: string }, MetricList]
+  graphQuery: [Id & { cypher: string; parameters: string; limit: number }, GraphResult]
   mongoFind: [Id & MongoQuery, MongoPage]
   mongoCount: [Id & MongoSelection, number]
   mongoExport: [Id & MongoSelection & { expected: number; name: string }, SavedFile | null]
@@ -329,8 +431,16 @@ export interface Requests {
   execute: [Id & ExecArgs, QueryReply]
   cancel: [Id & { taskId?: string }, void]
   progress: [Id, TaskProgress | null]
+  findValue: [Id & { table: string; text: string; column?: string }, import('./catalogTools').ValueMatch]
   browse: [Id & Browse, Page]
   apply: [Id & { table: string; changes: Change[] }, number]
+  beginImport: [
+    Id & { table: string; columns: string[]; create?: CopyColumn[]; expected: number },
+    { token: string },
+  ]
+  importBatch: [Id & { token: string; offset: number; rows: Cell[][] }, number]
+  finishImport: [Id & { token: string; offset: number }, number]
+  abortImport: [Id & { token: string }, void]
   import: [Id & { table: string; columns: string[]; rows: Cell[][]; create?: CopyColumn[] }, number]
   transfer: [Transfer, number]
   compareRows: [RowMatch, MatchSummary]
@@ -339,7 +449,7 @@ export interface Requests {
       source: Browse
       columns: string[]
       expected: number
-      format: 'csv' | 'json' | 'sql'
+      format: 'csv' | 'tsv' | 'json' | 'jsonl' | 'sql'
       name: string
       safe: boolean
     },
@@ -382,7 +492,9 @@ export type NativeAction =
   | 'open-web'
   | 'quit'
 export interface Native {
-  request(method: Method, payload: unknown): Promise<ResponsePacket>
+  request(method: Method, payload: unknown, language: import('./i18n').Language): Promise<ResponsePacket>
+  appearance(language: import('./i18n').Language, theme: import('./i18n').Theme): Promise<void>
+  onCommand(fn: (command: 'settings' | 'help') => void): () => void
   action(name: NativeAction): Promise<string | undefined>
   onClose(fn: () => void): () => void
 }
@@ -391,7 +503,7 @@ export const MAX_QUERY = 50000
 export const MAX_BYTES = 24 * 1024 * 1024
 export const MAX_SQL = 1_000_000
 export const DEMO_ID = 'sail-demo'
-export const VERSION = '0.4.0'
+export const VERSION = '0.6.0'
 // A cross-connection transfer uses one read cursor and bounded batches.
 export interface SavedFile {
   notice?: string
@@ -403,7 +515,7 @@ export interface SavedFile {
 export const MAX_TRANSFER = 10_000_000
 export type TaskProgress = {
   taskId: string
-  kind: 'transfer' | 'export' | 'backup' | 'compare' | 'dump'
+  kind: 'import' | 'transfer' | 'export' | 'backup' | 'compare' | 'dump'
   done: number
   total?: number
   phase: 'reading' | 'writing' | 'finishing' | 'cancelling'

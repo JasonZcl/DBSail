@@ -1,3 +1,4 @@
+import { tr } from './i18n'
 import type { Catalog, Column, Engine, Table } from './model'
 import { alterSql, newColumn } from './design'
 import { copyColumns, copySql } from './copy'
@@ -12,19 +13,29 @@ export type Difference = {
   status: 'missing' | 'extra' | 'different'
   sql?: string
 }
-export const labels = { missing: '目标缺少', extra: '目标独有', different: '定义不同' }
+export const labels = {
+  get missing() {
+    return tr('目标缺少')
+  },
+  get extra() {
+    return tr('目标独有')
+  },
+  get different() {
+    return tr('定义不同')
+  },
+}
 
 function summary(t: Table) {
-  return (t.kind === 'view' ? '视图' : '表') + ' · ' + t.columns.length + ' 列'
+  return (t.kind === 'view' ? tr('视图') : tr('表')) + ' · ' + t.columns.length + tr(' 列')
 }
 function description(c: Column) {
   return [
     c.type,
-    c.pk ? '主键' : '',
-    c.nullable ? '可空' : '非空',
-    c.auto ? '自动编号' : '',
-    c.generated ? '生成列' : '',
-    c.default === null ? '' : '默认 ' + c.default,
+    c.pk ? tr('主键') : '',
+    c.nullable ? tr('可空') : tr('非空'),
+    c.auto ? tr('自动编号') : '',
+    c.generated ? tr('生成列') : '',
+    c.default === null ? '' : tr('默认 ') + c.default,
   ]
     .filter(Boolean)
     .join(' · ')
@@ -81,23 +92,26 @@ export function differences(left: Catalog, right: Catalog, e: Engine, source?: E
       const found = cols.get(c.name)
       add(
         name,
-        '列 · ' + c.name,
+        tr('列 · ') + c.name,
         description(c),
         found ? description(found) : '',
         !found && other.kind === 'table' ? newField(e, name, c, source, right.schema) : undefined,
       )
       cols.delete(c.name)
     }
-    for (const c of cols.values()) add(name, '列 · ' + c.name, '', description(c))
+    for (const c of cols.values()) add(name, tr('列 · ') + c.name, '', description(c))
     const keys = (o: Table) =>
       o.indexes
         .map(
           (idx) =>
-            (idx.primary ? '主键' : idx.unique ? '唯一' : '普通') + ' (' + idx.columns.join(', ') + ')',
+            (idx.primary ? tr('主键') : idx.unique ? tr('唯一') : tr('普通')) +
+            ' (' +
+            idx.columns.join(', ') +
+            ')',
         )
         .sort()
         .join('，')
-    add(name, '索引列', keys(t), keys(other))
+    add(name, tr('索引列'), keys(t), keys(other))
   }
   for (const [name, t] of b) if (!a.has(name)) add(name, name, '', summary(t))
   function refs(c: Catalog) {
@@ -120,7 +134,7 @@ export function differences(left: Catalog, right: Catalog, e: Engine, source?: E
     r2 = refs(right)
   for (const name of new Set([...r1.keys(), ...r2.keys()])) {
     if (a.has(name) && b.has(name))
-      add(name, '外键', r1.get(name)?.sort().join('，'), r2.get(name)?.sort().join('，'))
+      add(name, tr('外键'), r1.get(name)?.sort().join('，'), r2.get(name)?.sort().join('，'))
   }
   return list.sort((x, y) => x.table.localeCompare(y.table))
 }

@@ -40,7 +40,18 @@ test('Team mode requires credentials, same origin, scoped databases and author-o
   assert.equal(a.mode, 'team')
   assert.equal(a.canSavePassword, false)
   assert.equal(a.profiles[0].file, 'sail-demo.db')
-  for (const engine of ['redis', 'mongodb', 'oracle', 'sqlserver', 'seekdb', 'oceanbase'] as const) {
+  for (const engine of [
+    'redis',
+    'mongodb',
+    'oracle',
+    'sqlserver',
+    'seekdb',
+    'oceanbase',
+    'neo4j',
+    'elasticsearch',
+    'opensearch',
+    'questdb',
+  ] as const) {
     const disallowed = {
       ...blankProfile(engine),
       database: engine === 'redis' ? '0' : 'sailtest',
@@ -234,4 +245,101 @@ test('A web transaction belongs to one page until an explicit, non-replayable ta
   await ok(second, 'connect', { id })
   assert.equal((await ok(second, 'execute', check)).results[0].rows[0][0], 0)
   await ok(second, 'transaction', { id: other.id, action: 'rollback' })
+})
+
+test('Team uploads are account-scoped and logout rolls back acknowledged but uncommitted rows', async (t) => {
+  const dir = root()
+  const users = { a: secret(), b: secret() }
+  const server = await startWeb({ root: dir, users, spawn: spawnNode })
+  t.after(async () => {
+    await server.close()
+    clean(dir)
+  })
+  async function request(who: keyof typeof users, method: string, payload?: unknown) {
+    const res = await fetch(server.origin + '/api', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + users[who],
+        Origin: server.origin,
+      },
+      body: JSON.stringify({ method, payload }),
+    })
+    return res.json() as Promise<{ ok: boolean; error?: string; data: any }>
+  }
+  const id = DEMO_ID
+  const table = 'upload_test'
+  const settings = { id, table, columns: ['id'], expected: 2 }
+  const batch = { id, offset: 0, rows: [[1]] }
+  const tokens = { a: '', b: '' }
+  for (const who of ['a', 'b'] as const) {
+    await request(who, 'connect', { id })
+    const create = await request(who, 'execute', {
+      id,
+      sql: 'CREATE TABLE upload_test(id INTEGER PRIMARY KEY)',
+      maxRows: 5,
+      approved: true,
+    })
+    assert.ok(create.ok, create.error)
+    await request(who, 'catalog', { id })
+    const start = await request(who, 'beginImport', settings)
+    assert.ok(start.ok, start.error)
+    tokens[who] = start.data.token
+  }
+  assert.notEqual(tokens.a, tokens.b)
+  assert.equal((await request('b', 'importBatch', { ...batch, token: tokens.a })).ok, false)
+  assert.equal((await request('a', 'importBatch', { ...batch, token: tokens.a })).data, 1)
+  assert.ok((await request('a', 'logout')).ok)
+  assert.equal((await request('b', 'importBatch', { ...batch, token: tokens.b })).data, 1)
+  assert.equal(
+    (await request('b', 'importBatch', { ...batch, token: tokens.b, offset: 1, rows: [[2]] })).data,
+    2,
+  )
+  assert.equal((await request('b', 'finishImport', { id, token: tokens.b, offset: 2 })).data, 2)
+  await request('a', 'connect', { id })
+  const verify = { id, sql: 'SELECT COUNT(*) FROM upload_test', maxRows: 1 }
+  for (const who of ['a', 'b'] as const) {
+    const r = await request(who, 'execute', verify)
+    assert.ok(r.ok, r.error)
+    assert.deepEqual(r.data.results[0].rows, [[who === 'a' ? 0 : 2]])
+  }
+})
+
+test('Web requests can change language on existing workers without translating query data', async (t) => {
+  const dir = root()
+  const users = { alice: secret(), bob: secret() }
+  const server = await startWeb({ root: dir, users, spawn: spawnNode })
+  t.after(async () => {
+    await server.close()
+    clean(dir)
+  })
+  async function request(account: keyof typeof users, lang: string, method: string, payload: unknown) {
+    const response = await fetch(server.origin + '/api', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: server.origin,
+        Authorization: 'Bearer ' + users[account],
+        'X-DBSail-Language': lang,
+      },
+      body: JSON.stringify({ method, payload }),
+    })
+    return (await response.json()) as any
+  }
+  const id = DEMO_ID
+  await Promise.all(
+    (['alice', 'bob'] as const).map(async (who) => {
+      assert.equal((await request(who, 'zh-CN', 'connect', { id })).ok, true)
+      for (const english of [who === 'alice', who === 'bob']) {
+        const lang = english ? 'en' : 'zh-CN'
+        const fail = await request(who, lang, 'execute', { id, sql: '-- comment only', maxRows: 5 })
+        assert.equal(fail.error, english ? 'No executable SQL' : '没有可执行的 SQL')
+        const echo = await request(who, lang, 'execute', { id, sql: "SELECT '文件' AS '帮助'", maxRows: 5 })
+        assert.equal(echo.data.results[0].rows[0][0], '文件')
+        assert.equal(echo.data.results[0].fields[0].name, '帮助')
+        const auth = await request(who, lang, 'connect', { id: 'missing' })
+        assert.match(auth.error, english ? /Connection not found/ : /找不到这个连接/)
+      }
+    }),
+  )
 })

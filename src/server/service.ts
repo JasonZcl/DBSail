@@ -1,5 +1,9 @@
+import { metricPrefix } from '../shared/metrics'
+import { tr } from '../shared/i18n'
 import { randomUUID, createHash } from 'node:crypto'
 import { isIP } from 'node:net'
+import { unpackConnections, profileKey } from '../shared/connections'
+import { indexName } from './drivers/searchQuery'
 import { validateMongoProfile } from './mongoProfile'
 import { validRedisDatabase } from '../shared/redis'
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
@@ -9,6 +13,7 @@ import {
   engineNames,
   isFileEngine,
   hasSchemas,
+  isSearch,
   queryOnly,
   DEMO_ID,
   VERSION,
@@ -30,6 +35,7 @@ import { dumps, dumpIssue, hasNativeDump } from '../shared/backup'
 import type { Probe } from './drivers/base'
 import { runNativeDump, validateClient, clientName, type ChooseDump } from './nativeDump'
 import { FileStore, MAX_FILE_BYTES, restoreCopy, writeExport, type SavePath } from './files'
+import { ImportJobs } from './importJobs'
 import { BulkJobs, ensureRunning, readBatches, cursorBatches } from './bulk'
 import { AppError, Bridge, type Spawn } from './bridge'
 import { Store, type Saved, type Vault } from './store'
@@ -51,6 +57,7 @@ export interface Options {
 
 export class Service {
   private bulk = new BulkJobs()
+  private imports = new ImportJobs(this.bulk)
   private files: FileStore
   private sessions = new Map<string, Bridge>()
   private transactions = new WebTransactions()
@@ -58,7 +65,7 @@ export class Service {
   private dumping = new Map<string, { abort: AbortController; done: Promise<unknown> }>()
   private configuring = new Set<string>()
   private assertOpen() {
-    if (this.disposed) throw new Error('工作区已经关闭')
+    if (this.disposed) throw new Error(tr('工作区已经关闭'))
   }
   private createWorker(engine: Profile['engine'], onClose: () => void) {
     this.assertOpen()
@@ -106,7 +113,7 @@ export class Service {
   private saved(id: string): Saved {
     if (id === DEMO_ID) return { profile: this.demo }
     const record = this.store.profiles.find((x) => x.profile.id === id)
-    if (!record) throw new AppError('找不到这个连接，请刷新连接列表')
+    if (!record) throw new AppError(tr('找不到这个连接，请刷新连接列表'))
     return record
   }
   private init(): Info {
@@ -136,51 +143,86 @@ export class Service {
     if (p.id && this.sameTunnel(this.saved(p.id).profile, p)) return this.sshSecrets.get(p.id)
   }
   private checkHost(p: Profile) {
+    if (isSearch(p.engine) || p.engine === 'neo4j' || p.engine === 'questdb' || p.engine === 'prometheus') {
+      if (!isIP(p.host) && !/^[a-z0-9_][a-z0-9_.-]*$/i.test(p.host))
+        throw new Error(tr('请填写主机名或 IP 地址，不要粘贴 URL。'))
+      if (isSearch(p.engine)) {
+        indexName(p.database, true)
+        if (p.user.includes(':')) throw new Error(tr('HTTP 用户名不能包含冒号。'))
+      }
+      if (p.engine === 'prometheus') {
+        if (p.ssh) throw Error(tr('Prometheus 当前仅支持 HTTP 或 HTTPS 直连。'))
+        if (p.user.includes(':')) throw Error(tr('HTTP 用户名不能包含冒号。'))
+        p.database = metricPrefix(p.database) || '/'
+      }
+      if (p.engine === 'neo4j') {
+        if (p.ssh) throw new Error(tr('Neo4j 当前仅支持 Bolt 直连。'))
+        if (!/^[\p{L}\p{N}_.-]{1,128}$/u.test(p.database)) throw new Error(tr('请填写单个 Neo4j 数据库名。'))
+      }
+    }
+    if (p.engine === 'firebird') {
+      if (p.ssh || p.tls || p.ca) throw Error(tr('Firebird 使用原生传输加密，请使用直连。'))
+      if (!isIP(p.host) && !/^[a-z0-9_][a-z0-9_.-]*$/i.test(p.host))
+        throw Error(tr('请填写主机名或 IP 地址，不要粘贴 URL。'))
+      if (
+        !p.database ||
+        /[\x00-\x1f]/.test(p.database) ||
+        (/^[^\/\\:]+:/.test(p.database) && !/^[a-z]:[\/\\]/i.test(p.database)) ||
+        /^[\\/]{2}/.test(p.database)
+      )
+        throw Error(tr('请输入 Firebird 服务器上的数据库别名或文件路径。'))
+    }
     if (p.engine === 'mongodb') validateMongoProfile(p)
     if (p.engine === 'redis') {
-      if (p.ssh) throw new Error('Redis 当前仅支持直连。')
-      if (!validRedisDatabase(p.database)) throw new Error('Redis 数据库编号必须是非负整数，例如 0。')
+      if (p.ssh) throw new Error(tr('Redis 当前仅支持直连。'))
+      if (!validRedisDatabase(p.database)) throw new Error(tr('Redis 数据库编号必须是非负整数，例如 0。'))
     }
     if (p.engine === 'oracle') {
       // Only accept individual fields. Never pass a user-supplied Oracle Net
       // descriptor, alias, proxy or configuration URL to the driver.
       if (!isIP(p.host) && !/^[a-z0-9_][a-z0-9_.-]*$/i.test(p.host))
-        throw new Error('请填写 Oracle 主机名或 IP 地址，不要粘贴连接串。')
-      if (!/^[a-z0-9_$#.-]+$/i.test(p.database)) throw new Error('请输入 Oracle 服务名，例如 FREEPDB1。')
-      if (p.ssh) throw new Error('当前 Oracle 驱动仅支持直连。')
+        throw new Error(tr('请填写 Oracle 主机名或 IP 地址，不要粘贴连接串。'))
+      if (!/^[a-z0-9_$#.-]+$/i.test(p.database)) throw new Error(tr('请输入 Oracle 服务名，例如 FREEPDB1。'))
+      if (p.ssh) throw new Error(tr('当前 Oracle 驱动仅支持直连。'))
     }
     if (p.ssh) {
       const ssh = p.ssh
-      if (this.opts.mode !== 'desktop') throw new Error('仅桌面版支持 SSH 隧道。')
+      if (this.opts.mode !== 'desktop') throw new Error(tr('仅桌面版支持 SSH 隧道。'))
       if (!ssh.host || /[\/\\\s\0]/.test(ssh.host) || !ssh.port || !ssh.user.trim())
-        throw new Error('请填写 SSH 地址、端口和用户名。')
+        throw new Error(tr('请填写 SSH 地址、端口和用户名。'))
       if (!/^SHA256:[a-zA-Z0-9+/]{43}$/.test(ssh.fingerprint))
-        throw new Error('请填写经核对的 SSH 主机指纹，格式为 SHA256 加冒号和 43 位 Base64。')
+        throw new Error(tr('请填写经核对的 SSH 主机指纹，格式为 SHA256 加冒号和 43 位 Base64。'))
       if (ssh.auth === 'key' && (!ssh.keyFile || !isAbsolute(ssh.keyFile)))
-        throw new Error('请选择 SSH 私钥文件。')
+        throw new Error(tr('请选择 SSH 私钥文件。'))
     }
-    if (!p.host || /[\/\\\s\0]/.test(p.host) || !p.port || (!p.user.trim() && p.engine !== 'mongodb'))
-      throw new Error('请填写主机、端口和用户名')
+    if (
+      !p.host ||
+      /[\/\\\s\0]/.test(p.host) ||
+      !p.port ||
+      (!p.user.trim() && p.engine !== 'mongodb' && p.engine !== 'prometheus' && !isSearch(p.engine))
+    )
+      throw new Error(tr('请填写主机、端口和用户名'))
     if (this.opts.mode === 'team' && !this.opts.allowedHosts?.includes(p.host + ':' + p.port))
-      throw new Error('此数据库地址不在团队服务器的允许列表内')
+      throw new Error(tr('此数据库地址不在团队服务器的允许列表内'))
     if (p.serverKey && !/^-----BEGIN (RSA )?PUBLIC KEY-----/.test(p.serverKey))
-      throw new Error('请填写 PEM 格式的服务器公钥')
-    if (p.ca && !p.ca.startsWith('-----BEGIN CERTIFICATE-----')) throw new Error('请填写 PEM 格式的 CA 证书')
+      throw new Error(tr('请填写 PEM 格式的服务器公钥'))
+    if (p.ca && !p.ca.startsWith('-----BEGIN CERTIFICATE-----'))
+      throw new Error(tr('请填写 PEM 格式的 CA 证书'))
   }
   private databasePath(file: string, engine: 'sqlite' | 'duckdb') {
     if (this.opts.mode === 'desktop') {
-      if (!isAbsolute(file)) throw new Error(`请指定 ${engineNames[engine]} 文件的完整路径`)
+      if (!isAbsolute(file)) throw new Error(tr('请指定 {0} 文件的完整路径', engineNames[engine]))
     } else {
       const duck = engine === 'duckdb'
       const valid = duck ? /\.(?:duckdb|ddb)$/i : /\.(?:db|sqlite|sqlite3|db3)$/i
       if (!/^[\p{L}\p{N} _.-]+$/u.test(file) || /^[. ]/.test(file) || !valid.test(file))
-        throw new Error('浏览器版请填写工作区内的文件名，例如 project.' + (duck ? 'duckdb' : 'db'))
+        throw new Error(tr('浏览器版请填写工作区内的文件名，例如 project.') + (duck ? 'duckdb' : 'db'))
       file = join(this.databaseRoot, file)
       if (
         existsSync(file) &&
         (lstatSync(file).isSymbolicLink() || dirname(realpathSync(file)) !== realpathSync(this.databaseRoot))
       )
-        throw new Error('不能连接外部文件')
+        throw new Error(tr('不能连接外部文件'))
     }
     return file
   }
@@ -188,45 +230,50 @@ export class Service {
     file = this.databasePath(file, engine)
     if (create) {
       if (engine === 'duckdb') {
-        if (existsSync(file)) throw new Error('同名文件已存在，请改用其他文件名。')
+        if (existsSync(file)) throw new Error(tr('同名文件已存在，请改用其他文件名。'))
         return file
       }
       try {
         closeSync(openSync(file, 'wx', 0o600))
       } catch {
-        throw new Error('无法创建文件，请确认路径可写，且同名文件不存在。')
+        throw new Error(tr('无法创建文件，请确认路径可写，且同名文件不存在。'))
       }
     }
     if (!existsSync(file) || !lstatSync(file).isFile())
-      throw new Error('找不到数据库文件，请选择已有文件或新建数据库')
-    if (realpathSync(file) === realpathSync(this.demo.file)) throw new Error('请直接使用内置的示例连接')
+      throw new Error(tr('找不到数据库文件，请选择已有文件或新建数据库'))
+    if (realpathSync(file) === realpathSync(this.demo.file)) throw new Error(tr('请直接使用内置的示例连接'))
     return file
   }
   private duckFile(profile: Profile) {
     const file = this.databaseFile(this.public(profile).file, 'duckdb', false)
-    if (file !== profile.file) throw new Error('工作区路径已更改，请重新选择 DuckDB 文件')
+    if (file !== profile.file) throw new Error(tr('工作区路径已更改，请重新选择 DuckDB 文件'))
     return file
   }
   private normalize(input: Credentials, test = false) {
     const p = { ...input.profile }
-    if (p.id === DEMO_ID) throw new Error('示例连接不能更改')
+    if (p.id === DEMO_ID) throw new Error(tr('示例连接不能更改'))
     if (p.id) this.saved(p.id)
     p.host = p.host.trim()
     p.database = p.database.trim()
     p.schema = p.schema.trim()
+    if (isSearch(p.engine)) {
+      p.database ||= '*'
+      if (input.password && !p.user.trim()) throw new Error(tr('使用密码时请填写用户名。'))
+    }
+    if (p.engine === 'questdb' || p.engine === 'neo4j') p.database ||= blankProfile(p.engine).database
     if (p.engine === 'mongodb') {
       p.authDatabase = p.authDatabase?.trim() || 'admin'
       if (!p.database && test) p.database = 'test'
-      if (input.password && !p.user) throw new Error('使用 MongoDB 密码时请填写用户名。')
+      if (input.password && !p.user) throw new Error(tr('使用 MongoDB 密码时请填写用户名。'))
     } else delete p.authDatabase
     if (p.engine === 'redis') {
       p.database ||= '0'
       p.user ||= 'default'
     }
     if (isFileEngine(p.engine)) {
-      if (p.ssh) throw new Error(engineNames[p.engine] + ' 不支持 SSH 隧道。')
-      if (input.create && p.readOnly) throw new Error('无法以只读方式新建数据库')
-      if (!p.file.trim()) throw new Error('请选择数据库文件')
+      if (p.ssh) throw new Error(engineNames[p.engine] + tr(' 不支持 SSH 隧道。'))
+      if (input.create && p.readOnly) throw new Error(tr('无法以只读方式新建数据库'))
+      if (!p.file.trim()) throw new Error(tr('请选择数据库文件'))
       p.file = this.databaseFile(p.file.trim(), p.engine, !!input.create && !test)
       p.database = basename(p.file)
       p.host = ''
@@ -243,17 +290,41 @@ export class Service {
       if (hasSchemas(p.engine)) {
         p.database ||= blankProfile(p.engine).database
         if (!test) {
-          if (!p.database) throw new Error('请先选择要连接的数据库')
+          if (!p.database) throw new Error(tr('请先选择要连接的数据库'))
           p.schema ||= p.engine === 'oracle' ? p.user.toUpperCase() : blankProfile(p.engine).schema
         }
       } else {
         p.schema = ''
         if (p.engine === 'clickhouse') p.database ||= 'default'
-        if (!test && !p.database) throw new Error('请填写要连接的数据库名，或使用测试连接获取数据库列表')
+        if (!test && !p.database) throw new Error(tr('请填写要连接的数据库名，或使用测试连接获取数据库列表'))
       }
     }
-    p.name = p.name.trim() || p.database || p.host
+    p.name = p.name.trim() || (p.engine === 'prometheus' ? 'Prometheus · ' + p.host : p.database) || p.host
     return p
+  }
+  private organize(args: Params<'organize'>) {
+    const all = this.store.profiles
+    const saved = all.find((x) => x.profile.id === args.id)
+    if (!saved) throw new Error(tr('只能整理已保存的连接。'))
+    if (args.group !== undefined) saved.profile.group = args.group
+    if (args.pinned !== undefined) saved.profile.pinned = args.pinned
+    this.store.put(all)
+    return this.public(saved.profile, saved.secret)
+  }
+  private importProfiles(file: string) {
+    const all = this.store.profiles
+    const names = new Set([this.demo.name, ...all.map((x) => x.profile.name)].map(profileKey))
+    const added: Profile[] = []
+    for (const item of unpackConnections(file)) {
+      if (names.has(profileKey(item.name))) continue
+      // Reuse the same endpoint and team allow-list checks as a manual save.
+      const profile = this.normalize({ profile: { ...blankProfile(item.engine), ...item } })
+      profile.id = randomUUID()
+      added.push(profile)
+    }
+    if (!added.length) throw new Error(tr('连接均已存在，未覆盖原有配置。'))
+    this.store.put([...all, ...added.map((profile) => ({ profile }))])
+    return added.map((p) => this.public(p))
   }
   private async password(p: Profile, provided?: string) {
     if (isFileEngine(p.engine)) return ''
@@ -280,22 +351,29 @@ export class Service {
       try {
         return await this.opts.vault.decrypt(saved.secret)
       } catch {
-        throw new AppError('无法解密已保存的密码，请重新输入', 'PASSWORD')
+        throw new AppError(tr('无法解密已保存的密码，请重新输入'), 'PASSWORD')
       }
     }
     return ''
   }
   private async sibling(args: Params<'sibling'>) {
     const current = this.saved(args.id).profile
-    if (isFileEngine(current.engine)) throw new Error('本地文件请使用新建连接。')
+    if (
+      isSearch(current.engine) ||
+      current.engine === 'questdb' ||
+      current.engine === 'firebird' ||
+      current.engine === 'prometheus'
+    )
+      throw new Error(tr('请在连接设置中调整范围。'))
+    if (isFileEngine(current.engine)) throw new Error(tr('本地文件请使用新建连接。'))
     this.get(args.id)
-    if (this.sessions.size >= 16) throw new Error('最多同时打开 16 个连接，请先断开不用的连接')
+    if (this.sessions.size >= 16) throw new Error(tr('最多同时打开 16 个连接，请先断开不用的连接'))
     if (current.engine === 'oracle' && args.database !== current.database)
-      throw new Error('连接其他 Oracle 服务请新建连接。')
+      throw new Error(tr('连接其他 Oracle 服务请新建连接。'))
     const schema = hasSchemas(current.engine) ? args.schema : ''
-    if (hasSchemas(current.engine) && !schema) throw new Error('请选择目标架构。')
+    if (hasSchemas(current.engine) && !schema) throw new Error(tr('请选择目标架构。'))
     if (args.database === current.database && (!hasSchemas(current.engine) || schema === current.schema))
-      throw new Error('所选目标就是当前连接。')
+      throw new Error(tr('所选目标就是当前连接。'))
     // Derive every endpoint, access, and trust setting from the stored
     // profile. The client may only select a different database or schema.
     const profile = { ...current, id: '', name: args.name, database: args.database, schema }
@@ -311,7 +389,8 @@ export class Service {
     return this.save(input)
   }
   private async save(input: Credentials) {
-    if (input.profile.id && this.sessions.get(input.profile.id)?.busy) throw new Error('该连接正在运行查询')
+    if (input.profile.id && this.sessions.get(input.profile.id)?.busy)
+      throw new Error(tr('该连接正在运行查询'))
     const p = this.normalize(input)
     const sshSecret = this.sshCredential(p, input.sshSecret)
     const pwd = await this.password(p, input.password)
@@ -335,7 +414,7 @@ export class Service {
     return this.public(p, secret)
   }
   private async test(args: Credentials) {
-    if (this.pending.size >= 3) throw new Error('请等待其他连接测试完成')
+    if (this.pending.size >= 3) throw new Error(tr('请等待其他连接测试完成'))
     const profile = this.normalize(args, true)
     // A new process cannot acquire a DuckDB file already open for writing.
     const current = this.sessions.get(profile.id)
@@ -345,7 +424,7 @@ export class Service {
       this.saved(profile.id).profile.file === profile.file
     ) {
       const probe = await current.request<Probe>('probe', {})
-      if (!probe.schemas.includes(profile.schema)) throw new Error('找不到架构 ' + profile.schema)
+      if (!probe.schemas.includes(profile.schema)) throw new Error(tr('找不到架构 ') + profile.schema)
       return probe
     }
     const password = await this.password(profile, args.password)
@@ -357,7 +436,7 @@ export class Service {
     method: 'test' | 'createDuckFile',
     sshSecret?: string,
   ) {
-    if (this.pending.size >= 3) throw new Error('请等待其他连接测试完成')
+    if (this.pending.size >= 3) throw new Error(tr('请等待其他连接测试完成'))
     let worker: Bridge
     worker = this.createWorker(profile.engine, () => this.pending.delete(worker))
     this.pending.add(worker)
@@ -375,13 +454,13 @@ export class Service {
     const existing = this.sessions.get(id)
     if (existing && password === undefined && secret === undefined)
       return existing.request<Catalog>('catalog', {})
-    if (existing?.busy) throw new Error('该连接正在使用中')
+    if (existing?.busy) throw new Error(tr('该连接正在使用中'))
     if (existing) existing.close()
     if (existing?.engine === 'duckdb') await existing.exited
     const sshSecret = this.sshCredential(p, secret)
-    if (p.ssh?.auth === 'password' && !sshSecret) throw new AppError('请输入 SSH 密码', 'SSH_PASSWORD')
+    if (p.ssh?.auth === 'password' && !sshSecret) throw new AppError(tr('请输入 SSH 密码'), 'SSH_PASSWORD')
     const pw = await this.password(p, password)
-    if (this.sessions.size >= 16) throw new Error('最多同时打开 16 个连接，请先断开不用的连接')
+    if (this.sessions.size >= 16) throw new Error(tr('最多同时打开 16 个连接，请先断开不用的连接'))
     const bridge: Bridge = this.createWorker(p.engine, () => {
       if (this.sessions.get(id) === bridge) {
         this.sessions.delete(id)
@@ -403,7 +482,12 @@ export class Service {
     } catch (err) {
       bridge.close()
       if (p.ssh && (err as Error).message.startsWith('SSH')) {
-        if (p.ssh.auth !== 'agent' && /身份验证失败|私钥解析失败/.test((err as Error).message))
+        if (
+          p.ssh.auth !== 'agent' &&
+          /身份验证失败|私钥解析失败|SSH authentication failed|SSH private key could not be parsed/i.test(
+            (err as Error).message,
+          )
+        )
           throw new AppError((err as Error).message, 'SSH_PASSWORD')
         throw err
       }
@@ -413,13 +497,13 @@ export class Service {
           (err as Error).message.toLowerCase(),
         )
       )
-        throw new AppError('数据库身份验证失败，请输入密码或检查用户名', 'PASSWORD')
+        throw new AppError(tr('数据库身份验证失败，请输入密码或检查用户名'), 'PASSWORD')
       throw err
     }
   }
   private get(id: string) {
     const bridge = this.sessions.get(id)
-    if (!bridge) throw new AppError('连接已断开，请重新连接', 'DISCONNECTED')
+    if (!bridge) throw new AppError(tr('连接已断开，请重新连接'), 'DISCONNECTED')
     return bridge
   }
   private async execute(args: Params<'execute'>) {
@@ -437,7 +521,7 @@ export class Service {
         name: profile.name,
         time: Date.now(),
         sql: r.sql,
-        error: r.error && args.parameters?.length ? '参数化语句执行失败' : r.error,
+        error: r.error && args.parameters?.length ? tr('参数化语句执行失败') : r.error,
         duration: r.duration,
         count: r.fields.length ? r.rows.length : r.affected,
       }))
@@ -453,18 +537,21 @@ export class Service {
   takeDownload(token: string) {
     return this.files.take(token)
   }
-  private async exportMongo(args: Params<'mongoExport'>) {
+  private async exportDocuments(args: Params<'mongoExport'> | Params<'indexExport'>) {
     const db = this.get(args.id)
-    if (this.saved(args.id).profile.engine !== 'mongodb') throw new Error('请先连接 MongoDB')
-    if (db.busy) throw new Error('请等待当前操作完成')
+    const engine = this.saved(args.id).profile.engine
+    const index = 'index' in args
+    if (index ? !isSearch(engine) : engine !== 'mongodb')
+      throw new Error(index ? tr('请先连接 Elasticsearch 或 OpenSearch') : tr('请先连接 MongoDB'))
+    if (db.busy) throw new Error(tr('请等待当前操作完成'))
     return this.bulk.run([args.id], 'export', args.expected, (task) =>
       this.files.create(args.name, 'json', task, (path) =>
         writeExport(
           path,
           args,
-          'mongodb',
+          engine,
           task,
-          cursorBatches(db, task, () => db.request('startMongoRead', args)),
+          cursorBatches(db, task, () => db.request(index ? 'startIndexRead' : 'startMongoRead', args)),
         ),
       ),
     )
@@ -472,7 +559,7 @@ export class Service {
   private async exportTable(args: Params<'exportTable'>) {
     const db = this.get(args.id)
     const engine = this.saved(args.id).profile.engine
-    if (db.busy) throw new Error('请等待当前操作完成')
+    if (db.busy) throw new Error(tr('请等待当前操作完成'))
     return this.bulk.run([args.id], 'export', args.expected, (task) =>
       this.files.create(args.name, args.format, task, (path) =>
         writeExport(
@@ -488,12 +575,12 @@ export class Service {
   }
   async restoreUpload(raw: unknown, upload: AsyncIterable<Buffer>): Promise<ResponsePacket> {
     try {
-      if (this.opts.mode === 'desktop' || this.disposed) throw new Error('当前工作区无法上传文件。')
+      if (this.opts.mode === 'desktop' || this.disposed) throw new Error(tr('当前工作区无法上传文件。'))
       const data = validate('restore', raw) as Params<'restore'>
-      if (data.source !== undefined) throw new Error('请上传本地备份文件。')
+      if (data.source !== undefined) throw new Error(tr('请上传本地备份文件。'))
       return { ok: true, data: await this.restore(data, upload) }
     } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : '无法恢复备份' }
+      return { ok: false, error: e instanceof Error ? e.message : tr('无法恢复备份') }
     }
   }
   private async copyDatabase(engine: 'sqlite' | 'duckdb', source: string, path: string, task?: TaskProgress) {
@@ -526,12 +613,12 @@ export class Service {
   }
   private async restore(args: Params<'restore'>, upload?: AsyncIterable<Buffer>) {
     const { engine } = args.profile
-    if (!isFileEngine(engine) || args.profile.ssh) throw new Error('仅支持恢复本地数据库文件。')
-    if (this.restoring) throw new Error('正在恢复数据库，请稍候')
+    if (!isFileEngine(engine) || args.profile.ssh) throw new Error(tr('仅支持恢复本地数据库文件。'))
+    if (this.restoring) throw new Error(tr('正在恢复数据库，请稍候'))
     const input =
       upload ??
       (this.opts.mode === 'desktop' && args.source && isAbsolute(args.source) ? args.source : undefined)
-    if (!input) throw new Error('请选择本机 ' + engineNames[engine] + ' 备份文件。')
+    if (!input) throw new Error(tr('请选择本机 ') + engineNames[engine] + tr(' 备份文件。'))
     const file = args.profile.file.trim()
     const dest = this.databasePath(file, engine)
     this.restoring = true
@@ -545,7 +632,7 @@ export class Service {
   private async nativeBackup(p: Profile, db: Bridge, stamp: string) {
     const choose = this.opts.chooseDump
     if (!hasNativeDump(p.engine) || this.opts.mode !== 'desktop' || !choose || !this.opts.saveFile)
-      throw new Error('此类数据库备份仅支持桌面版。')
+      throw new Error(tr('此类数据库备份仅支持桌面版。'))
     const problem = dumpIssue(p)
     if (problem) throw new Error(problem)
     const spec = dumps[p.engine]
@@ -566,7 +653,7 @@ export class Service {
         warned = await runNativeDump(p, password, selected, path, task, abort.signal)
         return undefined
       })
-      if (warned && result) result.notice = '备份工具返回了提示，请在隔离库中还原核对后再使用备份。'
+      if (warned && result) result.notice = tr('备份工具返回了提示，请在隔离库中还原核对后再使用备份。')
       return result
     })
     this.dumping.set(p.id, { abort, done })
@@ -580,7 +667,7 @@ export class Service {
     const profile = this.saved(id).profile
     const stamp = new Date().toISOString().slice(0, 19).replaceAll(':', '-').replace('T', '_')
     if (profile.engine === 'duckdb') {
-      if (this.sessions.has(id) && !profile.readOnly) throw new Error('请先断开 DuckDB 写连接再备份。')
+      if (this.sessions.has(id) && !profile.readOnly) throw new Error(tr('请先断开 DuckDB 写连接再备份。'))
       const source = this.duckFile(profile)
       return this.bulk.run([id], 'backup', undefined, (task) =>
         this.files.create(profile.name + '_' + stamp + 'Z', 'duckdb', task, async (path) => {
@@ -590,7 +677,7 @@ export class Service {
       )
     }
     const db = this.get(id)
-    if (db.busy) throw new Error('请等待当前操作完成')
+    if (db.busy) throw new Error(tr('请等待当前操作完成'))
     if (profile.engine !== 'sqlite') return this.nativeBackup(profile, db, stamp)
     return this.bulk.run([id], 'backup', undefined, (task) =>
       this.files.create(profile.name + '_' + stamp + 'Z', 'db', task, async (path) => {
@@ -607,11 +694,11 @@ export class Service {
   }
   private async compareRows(args: Params<'compareRows'>) {
     const { source, table, target, destination } = args
-    if (source === target && table === destination) throw new Error('请选择两张不同的表')
+    if (source === target && table === destination) throw new Error(tr('请选择两张不同的表'))
     const from = this.get(source),
       to = this.get(target)
-    if (from.busy || to.busy) throw new Error('请先等待所选连接完成当前操作')
-    if (this.pending.size >= 3) throw new Error('比对任务较多，请稍后重试')
+    if (from.busy || to.busy) throw new Error(tr('请先等待所选连接完成当前操作'))
+    if (this.pending.size >= 3) throw new Error(tr('比对任务较多，请稍后重试'))
     return this.bulk.run([source, target], 'compare', undefined, async (task) => {
       const left = await from.request<Table>('describe', { table })
       const right = await to.request<Table>('describe', { table: destination })
@@ -665,10 +752,10 @@ export class Service {
         from.port === to.port &&
         from.database === to.database &&
         from.schema === to.schema
-    if (sameDb && args.table === args.destination) throw new Error('源表和目标表不能相同')
+    if (sameDb && args.table === args.destination) throw new Error(tr('源表和目标表不能相同'))
     const source = this.get(args.source),
       dest = this.get(args.target)
-    if (source.busy || dest.busy) throw new Error('请等待所选连接上的操作完成')
+    if (source.busy || dest.busy) throw new Error(tr('请等待所选连接上的操作完成'))
     return this.bulk.run([args.source, args.target], 'transfer', args.expected, async (task) => {
       const stream =
         source === dest
@@ -689,7 +776,7 @@ export class Service {
           task.phase = 'finishing'
           return []
         }
-        if (done + chunk.value.length > args.limit) throw new Error('来源行数超过传输上限')
+        if (done + chunk.value.length > args.limit) throw new Error(tr('来源行数超过传输上限'))
         return chunk.value
       }
       try {
@@ -743,7 +830,7 @@ export class Service {
         method !== 'progress' &&
         (configuring(id) || (usesPair && (configuring(a.source) || configuring(a.target))))
       )
-        throw new Error('正在连接或保存配置，请稍候')
+        throw new Error(tr('正在连接或保存配置，请稍候'))
       // A concurrent window must not replace the session while credentials
       // are loading, a transaction is changing state or a page is resuming it.
       const reserve =
@@ -786,24 +873,33 @@ export class Service {
     } catch (error) {
       return {
         ok: false,
-        error: error instanceof Error ? error.message : '请求未完成',
+        error: error instanceof Error ? error.message : tr('请求未完成'),
         code: (error as AppError)?.code,
       }
     }
   }
   private async route(method: Method, a: any, reservedId?: string): Promise<unknown> {
     if (method === 'progress') return this.bulk.status(a.id)
+    if (method === 'importBatch' || method === 'finishImport') return this.imports.send(a)
+    if (method === 'abortImport') return this.imports.stop(a.id, a.token)
     if (method === 'cancel' && this.bulk.cancel(a.id, a.taskId)) {
       const info = this.bulk.status(a.id)
+      if (info?.kind === 'import' && info.phase === 'cancelling') return this.imports.stop(a.id)
       if (info?.kind === 'backup' && info.phase === 'cancelling') this.sessions.get(a.id)?.stopBackup()
       if (info?.kind === 'dump' && info.phase === 'cancelling') this.dumping.get(a.id)?.abort.abort()
       return
     }
     if (reservedId && this.bulk.busy(reservedId))
-      throw new Error('此连接正在处理数据，请稍候或先停止数据任务')
+      throw new Error(tr('此连接正在处理数据，请稍候或先停止数据任务'))
     switch (method) {
       case 'init':
         return this.init()
+      case 'beginImport':
+        return this.imports.begin(this.get(a.id), a)
+      case 'organize':
+        return this.organize(a)
+      case 'importProfiles':
+        return this.importProfiles(a.file)
       case 'save':
         return this.save(a)
       case 'sibling':
@@ -811,7 +907,7 @@ export class Service {
       case 'test':
         return this.test(a)
       case 'remove':
-        if (a.id === DEMO_ID) throw new Error('示例连接不能删除')
+        if (a.id === DEMO_ID) throw new Error(tr('示例连接不能删除'))
         this.sessions.get(a.id)?.close()
         this.passwords.delete(a.id)
         this.sshSecrets.delete(a.id)
@@ -826,7 +922,7 @@ export class Service {
         return
       }
       case 'resetDemo':
-        if (this.sessions.get(DEMO_ID)?.busy) throw new Error('示例库正在运行查询')
+        if (this.sessions.get(DEMO_ID)?.busy) throw new Error(tr('示例库正在运行查询'))
         const current = this.sessions.get(DEMO_ID)
         current?.close()
         await current?.exited
@@ -841,8 +937,9 @@ export class Service {
         return this.restore(a)
       case 'backup':
         return this.backup(a.id)
+      case 'indexExport':
       case 'mongoExport':
-        return this.exportMongo(a)
+        return this.exportDocuments(a)
       case 'exportTable':
         return this.exportTable(a)
       case 'compareRows':
@@ -862,6 +959,12 @@ export class Service {
       case 'apply':
       case 'import':
       case 'catalog':
+      case 'findValue':
+      case 'metricLabels':
+      case 'metricQuery':
+      case 'graphQuery':
+      case 'indexSearch':
+      case 'indexSchema':
       case 'mongoCount':
       case 'mongoFind':
       case 'mongoIndexes':
@@ -872,11 +975,12 @@ export class Service {
       case 'browse':
         return this.get(a.id).request(method, a, undefined, method === 'import' ? 180000 : 60000)
       default:
-        throw new Error('不支持的操作')
+        throw new Error(tr('不支持的操作'))
     }
   }
   close() {
     this.disposed = true
+    this.imports.close()
     const active = [...this.workers]
     for (const bridge of active) bridge.close()
     this.passwords.clear()

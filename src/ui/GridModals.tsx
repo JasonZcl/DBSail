@@ -1,3 +1,4 @@
+import { tr } from '../shared/i18n'
 import { useState } from 'react'
 import { Check, ListFilter, Plus, Trash2, X, FileCheck2, RotateCcw, PencilLine } from 'lucide-react'
 import {
@@ -41,7 +42,7 @@ export function BatchUpdateModal({
       if (next === undefined) return
       const applied = stageMany(tab, (prev) => updateRows(tab.page!.rows, prev, ids, c, j, next))
       if (!applied) {
-        err('未暂存变更，请检查新值、修改数量和所选行。')
+        err(tr('未暂存变更，请检查新值、修改数量和所选行。'))
         return
       }
       close()
@@ -51,22 +52,25 @@ export function BatchUpdateModal({
   }
   return (
     <Modal
-      title="批量修改"
+      title={tr('批量修改')}
       icon={PencilLine}
       width={448}
       onClose={close}
       footer={
         <>
-          <small className="grow">已选 {ids.length} 行</small>
-          <Button onClick={close}>取消</Button>
+          <small className="grow">
+            {tr('已选 ')}
+            {ids.length} {tr('行')}
+          </small>
+          <Button onClick={close}>{tr('取消')}</Button>
           <Button tone="primary" icon={Check} onClick={save}>
-            暂存修改
+            {tr('暂存修改')}
           </Button>
         </>
       }
     >
       <div className="column exchange-form">
-        <Field label="修改字段">
+        <Field label={tr('修改字段')}>
           <select
             value={j}
             onChange={(e) => {
@@ -84,13 +88,13 @@ export function BatchUpdateModal({
           </select>
         </Field>
         <Field
-          label="统一新值"
-          hint={isNull ? '将所选行的此字段改为 NULL。' : '文本字段留空会写入空字符串。'}
+          label={tr('统一新值')}
+          hint={isNull ? tr('将所选行的此字段改为 NULL。') : tr('文本字段留空会写入空字符串。')}
         >
           <input
             autoFocus
             disabled={isNull}
-            placeholder={isNull ? 'NULL' : '输入新值'}
+            placeholder={isNull ? 'NULL' : tr('输入新值')}
             value={value}
             onChange={(e) => {
               write(e.target.value)
@@ -98,8 +102,8 @@ export function BatchUpdateModal({
             }}
           />
         </Field>
-        {c.nullable && <Toggle label="设为 NULL" checked={isNull} onChange={makeNull} />}
-        <p className="muted">仅修改所选行的这个字段。提交前可撤销，并能预览每条 SQL。</p>
+        {c.nullable && <Toggle label={tr('设为 NULL')} checked={isNull} onChange={makeNull} />}
+        <p className="muted">{tr('仅修改所选行的这个字段。提交前可撤销，并能预览每条 SQL。')}</p>
         {error && <p className="inline-error">{error}</p>}
       </div>
     </Modal>
@@ -122,19 +126,19 @@ export function FilterModal({
     setFilters(filters.map((f, j) => (i === j ? { ...f, ...p } : f)))
   return (
     <Modal
-      title="筛选条件"
+      title={tr('筛选条件')}
       width={630}
       icon={ListFilter}
       onClose={close}
       footer={
         <>
           <Button tone="ghost" icon={RotateCcw} onClick={() => submit([])}>
-            清除筛选
+            {tr('清除筛选')}
           </Button>
           <span className="grow" />
-          <Button onClick={close}>取消</Button>
+          <Button onClick={close}>{tr('取消')}</Button>
           <Button tone="primary" onClick={() => submit(filters)}>
-            应用筛选
+            {tr('应用筛选')}
           </Button>
         </>
       }
@@ -147,9 +151,9 @@ export function FilterModal({
       >
         {filters.map((f, i) => (
           <div key={i} className="filter-line">
-            <span className="muted">{i ? '并且' : '当'}</span>
+            <span className="muted">{i ? tr('并且') : tr('当')}</span>
             <select
-              aria-label="筛选字段"
+              aria-label={tr('筛选字段')}
               value={f.column}
               onChange={(e) => update(i, { column: e.target.value })}
             >
@@ -158,7 +162,7 @@ export function FilterModal({
               ))}
             </select>
             <select
-              aria-label="比较条件"
+              aria-label={tr('比较条件')}
               value={f.op}
               onChange={(e) => update(i, { op: e.target.value as Filter['op'] })}
             >
@@ -174,12 +178,12 @@ export function FilterModal({
               <input
                 autoFocus={i === 0}
                 value={f.value}
-                placeholder="输入值"
+                placeholder={tr('输入值')}
                 onChange={(e) => update(i, { value: e.target.value })}
               />
             )}
             <IconButton
-              title="删除条件"
+              title={tr('删除条件')}
               icon={X}
               onClick={() => setFilters(filters.filter((_, j) => i !== j))}
             />
@@ -191,7 +195,7 @@ export function FilterModal({
           onClick={() => setFilters([...filters, add()])}
           disabled={filters.length >= 25}
         >
-          添加条件
+          {tr('添加条件')}
         </Button>
       </div>
     </Modal>
@@ -252,16 +256,16 @@ export function RowModal({
   }
   return (
     <Modal
-      title={(added ? '新增行 · ' : '编辑行 · ') + table.name}
+      title={(added ? tr('新增行 · ') : tr('编辑行 · ')) + table.name}
       width={645}
       icon={added ? Plus : FileCheck2}
       onClose={close}
       footer={
         <>
-          <span className="grow muted">暂存后可在提交前预览 SQL</span>
-          <Button onClick={close}>取消</Button>
+          <span className="grow muted">{tr('暂存后可在提交前预览 SQL')}</span>
+          <Button onClick={close}>{tr('取消')}</Button>
           <Button tone="primary" icon={Check} onClick={save}>
-            暂存
+            {tr('暂存')}
           </Button>
         </>
       }
@@ -283,26 +287,26 @@ export function RowModal({
                 disabled={locked}
                 placeholder={
                   locked
-                    ? '自动生成或二进制字段'
+                    ? tr('自动生成或二进制字段')
                     : data[i].mode === 'default'
                       ? c.auto
-                        ? '自动生成'
-                        : (c.default ?? '默认值')
+                        ? tr('自动生成')
+                        : (c.default ?? tr('默认值'))
                       : data[i].mode === 'null'
                         ? 'NULL'
-                        : '输入值'
+                        : tr('输入值')
                 }
                 onChange={(e) => update(i, { text: e.target.value, mode: 'value' })}
               />
               <select
-                aria-label={c.name + ' 赋值'}
+                aria-label={c.name + tr(' 赋值')}
                 disabled={locked}
                 value={data[i].mode}
                 onChange={(e) => update(i, { mode: e.target.value as 'value' | 'null' | 'default' })}
               >
-                <option value="value">指定值</option>
+                <option value="value">{tr('指定值')}</option>
                 {c.nullable && <option value="null">NULL</option>}
-                {added && <option value="default">默认值</option>}
+                {added && <option value="default">{tr('默认值')}</option>}
               </select>
             </div>
           )
@@ -330,7 +334,7 @@ export function CommitModal({ tab, table, close }: { tab: TableTab; table: Table
     try {
       const n = await job(
         tab.profile,
-        '提交变更',
+        tr('提交变更'),
         () => call('apply', { id: p.id, table: tab.table, changes }),
         tab.id,
       )
@@ -338,7 +342,7 @@ export function CommitModal({ tab, table, close }: { tab: TableTab; table: Table
       patchTab(tab.id, { edits: {}, undo: [], redo: [] })
       close()
       await loadTable(tab, {}, true)
-      toast(tx ? `已将 ${n} 项变更写入当前事务，仍需提交事务` : `已提交 ${n} 项变更`)
+      toast(tx ? tr('已将 {0} 项变更写入当前事务，仍需提交事务', n) : tr('已提交 {0} 项变更', n))
     } catch (e) {
       setError(message(e))
       report(e)
@@ -349,7 +353,7 @@ export function CommitModal({ tab, table, close }: { tab: TableTab; table: Table
   const deletes = changes.filter((c) => c.action === 'delete').length
   return (
     <Modal
-      title="预览数据变更"
+      title={tr('预览数据变更')}
       icon={FileCheck2}
       width={680}
       onClose={() => {
@@ -358,10 +362,10 @@ export function CommitModal({ tab, table, close }: { tab: TableTab; table: Table
       footer={
         <>
           <span className="grow muted">
-            {tx ? '写入当前事务，稍后提交或回滚' : '所有变更将作为一笔事务提交'}
+            {tx ? tr('写入当前事务，稍后提交或回滚') : tr('所有变更将作为一笔事务提交')}
           </span>
           <Button disabled={busy} onClick={close}>
-            取消
+            {tr('取消')}
           </Button>
           <Button
             icon={deletes ? Trash2 : Check}
@@ -370,14 +374,16 @@ export function CommitModal({ tab, table, close }: { tab: TableTab; table: Table
             busy={busy}
             onClick={submit}
           >
-            {tx ? '写入事务' : '确认提交'}
+            {tx ? tr('写入事务') : tr('确认提交')}
           </Button>
         </>
       }
     >
       <p className="explain">
-        {p.env === 'prod' ? '生产环境 · ' : ''}
-        {p.name} / {table.name}　共 {changes.length} 项 {deletes ? '，含删除 ' + deletes + ' 行' : ''}
+        {p.env === 'prod' ? tr('生产环境 · ') : ''}
+        {p.name} / {table.name}　{tr('　共 ')}
+        {changes.length} {tr('项 ')}
+        {deletes ? tr('，含删除 ') + deletes + tr(' 行') : ''}
       </p>
       <pre className="preview code">{sql}</pre>
       {(invalid || error) && <p className="inline-error">{invalid || error}</p>}

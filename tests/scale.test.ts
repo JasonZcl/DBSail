@@ -2,7 +2,8 @@ import { external, enterprise } from './instances'
 import test from 'node:test'
 import { strict as assert } from 'node:assert'
 import { DatabaseSync } from 'node:sqlite'
-import { createReadStream, mkdtempSync, rmSync } from 'node:fs'
+import { previewFile, importBatches } from '../src/shared/streamFile'
+import { createReadStream, mkdtempSync, rmSync, openAsBlob } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -131,6 +132,57 @@ if (process.env.DBSAIL_SCALE === '1')
       } finally {
         await path.dispose()
       }
+      const lineFile = await measure('Export 1M JSONL', () =>
+        run('exportTable', {
+          id: target,
+          name: 'scale',
+          format: 'jsonl',
+          expected: count,
+          safe: true,
+          columns: paths,
+          source: { table, size: 50, offset: 0, search: '', filters: [] },
+        }),
+      )
+      assert.ok(lineFile?.token)
+      const local = svc.takeDownload(lineFile.token)!
+      const loaded = table + '_jsonl'
+      try {
+        const blob = await openAsBlob(local.path)
+        t.diagnostic('JSONL bytes ' + blob.size)
+        const preview = await measure('Preview 1M JSONL', () => previewFile(blob, 'jsonl'))
+        assert.equal(preview.count, count)
+        assert.deepEqual(preview.columns, paths)
+        await measure('Import 1M JSONL', async () => {
+          const { token } = await run('beginImport', {
+            id: target,
+            table: loaded,
+            columns: paths,
+            expected: count,
+            create: args.create,
+          })
+          let offset = 0
+          try {
+            for await (const rows of importBatches(blob, preview, [0, 1, 2, 3], false)) {
+              const done = await run('importBatch', { id: target, token, offset, rows })
+              assert.equal(done, offset + rows.length)
+              offset = done
+            }
+            assert.equal(await run('finishImport', { id: target, token, offset }), count)
+          } catch (error) {
+            await run('abortImport', { id: target, token }).catch(() => {})
+            throw error
+          }
+        })
+        await run('catalog', { id: target })
+        const values = await measure('Compare JSONL round trip 1M', () =>
+          run('compareRows', { ...args, destination: loaded }),
+        )
+        assert.equal(values.count.same, count)
+        assert.equal(values.changes.length, 0)
+      } finally {
+        await local.dispose()
+      }
+      await sql(target, 'DROP TABLE ' + loaded)
       const backup = await measure('Online backup 1M', () => run('backup', { id: target }))
       const copy = svc.takeDownload(backup!.token!)!
       const db = new DatabaseSync(copy.path, { readOnly: true })

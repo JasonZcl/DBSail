@@ -1532,3 +1532,86 @@ button.source-schema:hover {
   font-size: 12px;
   border-bottom: 1px solid var(--line);
 }
+
+.desktop.mac .titlebar {
+  padding: 0 12px 0 88px;
+}
+.mac {
+  --sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', system-ui, sans-serif;
+  --mono: 'SF Mono', SFMono-Regular, Menlo, 'PingFang SC', monospace;
+}
+.language-button {
+  flex: none;
+  gap: 5px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--body);
+}
+.language-button:hover {
+  color: var(--accent);
+  background: var(--hover);
+}
+.language-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.language-row select {
+  width: 47%;
+}
+.gate-appearance {
+  position: absolute;
+  top: 14px;
+  right: 18px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gate-appearance select {
+  font-size: 13px;
+  height: 36px;
+  width: auto;
+}
+.gate-appearance button {
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+:lang(en) .menubar button {
+  padding-inline: 8px;
+}
+:lang(en) .global-search {
+  min-width: 125px;
+}
+.web-badge {
+  max-width: 148px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+@media (max-width: 1170px) {
+  :lang(en) .menubar button {
+    padding-inline: 5px;
+  }
+  .global-search {
+    width: min(220px, 21vw);
+  }
+  .global-search kbd {
+    flex: none;
+  }
+  .web-badge {
+    max-width: 86px;
+  }
+}
+@media (max-width: 1030px) {
+  .titlebar .web-badge {
+    display: none;
+  }
+  .window-buttons {
+    margin-left: 1px;
+  }
+  .window-buttons button {
+    width: 39px;
+  }
+}
