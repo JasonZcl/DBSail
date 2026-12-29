@@ -62,7 +62,15 @@ Press **F12** to inspect a column definition. Select the table icon beside a fie
 
 You can also right-click a field in the tree or the field preview to go to its definition or data. The tree expands 180 columns at a time. Search the navigation pane to find a field beyond the first batch.
 
-Tab-separated row copies and pastes follow the visible column order. JSON, INSERT and exports may include hidden fields. Review the fields before sharing data.
+Tab-separated row copies and pastes follow the visible column order. Full-row JSON, INSERT and exports may include hidden fields. Review the fields before sharing data.
+
+## Select cells, inspect records and sort
+
+- Drag across cells, Shift-click the opposite corner or press Shift with the arrow keys. Right-click a header to select that column on the current page. Row numbers still select complete records. Escape clears the selection.
+- Click the Σ summary below the grid to see counts, sum, average, minimum and maximum. Choose **Entire selection** or a single column. Click a statistic to copy it or press Ctrl+Shift+C for the displayed summary. Numeric columns and numeric values contribute to totals. Invalid numbers suppress those totals. Distinct counts are omitted for binary values and for over 100,000 distinct values.
+- Copy a rectangle with Ctrl+C, right-click for headers or JSON, or choose **Export selection**. Only visible fields inside the rectangle are included. Pasting over a rectangle requires matching height and width. Review the preview before staging. NULL and DEFAULT in copied tab-separated text are literal words.
+- Press Shift+Enter for the value editor. Switch between **Value**, **Record** and **Aggregates**. Search the record by name, type or value. Copy the raw value or read formatted JSON. Ctrl+F searches the displayed value literally, with case sensitivity. Use Enter and Shift+Enter to cycle through matches. In Record view the same shortcut focuses the column and value search. Use the pencil to edit multiline values in writable table cells and stage with Ctrl+Enter. Review SQL before applying. Shift+Esc closes the panel.
+- Click a header, then Shift-click others for additional sort keys. Shift-click again to reverse a key, then remove it. Use **Sort by multiple columns** to change priority or clear keys. Tables sort on the server with remaining primary key columns as tie breakers. Query results sort locally across loaded rows without running more SQL. For untyped expressions with mixed values, numbers precede text in ascending order. Use Command in place of Ctrl on macOS.
 
 ## Work faster with SQL
 
@@ -92,7 +100,7 @@ Hover over a chart or use the arrow keys to inspect samples. Select a legend ent
 
 ## Platforms
 
-Save your work, finish transactions and exit DBSail before upgrading. To install a package built on 64-bit Windows, double-click `DBSail-0.7.6-windows-x64-setup.exe` and choose your language, folder and desktop shortcut. Updates reuse the registered folder. For the first upgrade from a 0.6.0 portable build, choose the folder containing `DBSail.exe` and `resources`. Removing DBSail in Windows Settings preserves the default workspace.
+Save your work, finish transactions and exit DBSail before upgrading. To install a package built on 64-bit Windows, double-click `DBSail-0.7.7-windows-x64-setup.exe` and choose your language, folder and desktop shortcut. Updates reuse the registered folder. For the first upgrade from a 0.6.0 portable build, choose the folder containing `DBSail.exe` and `resources`. Removing DBSail in Windows Settings preserves the default workspace.
 
 For macOS 13 or newer, choose the `arm64.pkg` installer for Apple silicon or `x64.pkg` for Intel. The target is `/Applications/DBSail.app`. These builds lack publisher certificates and Apple notarization. See [macOS.md](macOS.md) for verification and local build instructions.
 

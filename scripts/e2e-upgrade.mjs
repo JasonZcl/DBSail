@@ -6,7 +6,7 @@ import { createRequire } from 'node:module'
 import { once } from 'node:events'
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, readFileSync, rmSync } from 'node:fs'
-import { connectDesktop, fixture } from './e2e-lifecycle.mjs'
+import { connectDesktop, fixture, stopChild } from './e2e-lifecycle.mjs'
 import { join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { expect } from '@playwright/test'
@@ -217,7 +217,8 @@ async function exercise(file, seed, restoredTargets = false) {
     } catch (error) {
       if (!page.isClosed()) throw error
     }
-    const deadline = Date.now() + 18000
+    // On macOS an extracted app can take longer to finish closing than its window.
+    const deadline = Date.now() + (mac ? 60_000 : 18_000)
     while (proc.exitCode === null && proc.signalCode === null && Date.now() < deadline) {
       if (
         !page.isClosed() &&
@@ -238,7 +239,7 @@ async function exercise(file, seed, restoredTargets = false) {
     }
     assert.equal(proc.exitCode, 0, (seed ? 'Prior' : 'Upgraded') + ' application must exit normally')
   } finally {
-    if (proc.exitCode === null) proc.kill()
+    await stopChild(proc)
     await exited
     await browser?.close().catch(() => {})
   }

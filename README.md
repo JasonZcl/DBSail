@@ -2,19 +2,19 @@
 
 中英文数据库工作台，支持 MySQL、MariaDB、PostgreSQL、SQLite、TiDB、CockroachDB、ClickHouse、DuckDB、SQL Server、Oracle、OceanBase（MySQL 模式）、seekdb、Redis、MongoDB、Elasticsearch、OpenSearch、Neo4j、QuestDB、Firebird 和 Prometheus，共 20 种数据库与数据服务连接。桌面版基于 Electron，浏览器版通过 Node.js 连接数据库。应用首次启动会创建含 520 笔模拟订单的本地 SQLite 示例库，无需外部账号即可体验查询与表格编辑。
 
-**版本 0.7.6** · [功能对照与差距](docs/功能对照.md) · [English quick start](docs/Quickstart.md) · [macOS](docs/macOS.md) · [使用指南](docs/使用指南.md) · [Web 与团队部署](docs/团队部署.md) · [验收记录](docs/验收记录.md)
+**版本 0.7.7** · [功能对照与差距](docs/功能对照.md) · [English quick start](docs/Quickstart.md) · [macOS](docs/macOS.md) · [使用指南](docs/使用指南.md) · [Web 与团队部署](docs/团队部署.md) · [验收记录](docs/验收记录.md)
 
 ## 安装与覆盖更新
 
-在 `release/0.7.6/` 选择适合本机的安装包。本次在 Mac 上生成了两种 Mac 安装包、Web 包和源码包。Windows 安装程序需在 Windows x64 上单独构建。升级前请先保存工作、结束未提交的事务并退出老版本。程序文件与默认工作区分开保存。
+在 `release/0.7.7/` 选择适合本机的安装包。本次在 Mac 上生成了两种 Mac 安装包、Web 包和源码包。Windows 安装程序需在 Windows x64 上单独构建。升级前请先保存工作、结束未提交的事务并退出老版本。程序文件与默认工作区分开保存。
 
 | 系统 | 文件 | 升级方式 |
 | --- | --- | --- |
-| Windows x64 | `DBSail-0.7.6-windows-x64-setup.exe` | 双击后按向导安装。已安装的版本沿用原目录。第一次从 0.6.0 便携版升级时，可选原来包含 `DBSail.exe` 和 `resources` 的文件夹。 |
-| Apple 芯片 Mac | `DBSail-0.7.6-macos-arm64.pkg` | 在 macOS 安装器中更新 `/Applications/DBSail.app`。 |
-| Intel Mac | `DBSail-0.7.6-macos-x64.pkg` | 安装位置与 Apple 芯片版相同。 |
+| Windows x64 | `DBSail-0.7.7-windows-x64-setup.exe` | 双击后按向导安装。已安装的版本沿用原目录。第一次从 0.6.0 便携版升级时，可选原来包含 `DBSail.exe` 和 `resources` 的文件夹。 |
+| Apple 芯片 Mac | `DBSail-0.7.7-macos-arm64.pkg` | 在 macOS 安装器中更新 `/Applications/DBSail.app`。 |
+| Intel Mac | `DBSail-0.7.7-macos-x64.pkg` | 安装位置与 Apple 芯片版相同。 |
 
-本地构建的安装包没有发行者证书，Mac 包也没有公证。安装前用同目录的 `DBSail-0.7.6-SHA256SUMS.txt` 校验文件。各平台的验证范围见[验收记录](docs/验收记录.md)和[macOS 指南](docs/macOS.md)。
+本地构建的安装包没有发行者证书，Mac 包也没有公证。安装前用同目录的 `DBSail-0.7.7-SHA256SUMS.txt` 校验文件。各平台的验证范围见[验收记录](docs/验收记录.md)和[macOS 指南](docs/macOS.md)。
 
 ## 常用入口
 
@@ -23,6 +23,9 @@
 | PostgreSQL 连上后看不到业务表 | 在同一个数据源下依次展开数据库和架构，双击表打开数据。右键架构可新建查询。点击数据源旁的数字选择要显示的库。 |
 | 同一服务器还有别的库 | 展开现有数据源。可切库或切架构的引擎共用一份配置。展开目录不会切换正在编辑的查询。 |
 | 不记得字段在哪个库 | 在 SQL 数据源按 `Ctrl + Shift + O`（Mac 用 `⌘ + Shift + O`）。选择“字段”，可再填写所属表或视图。按 Page Down 继续查看，按方向键和回车定位字段。 |
+| 不写 SQL 核算选中的金额 | 拖选单元格，点底部合计查看平均值、极值和去重数。框选了多列时，在右侧切到金额列。用 `⌘ / Ctrl + Shift + C` 复制统计结果。 |
+| 查看长文本、JSON 或整行记录 | 选中单元格按 `Shift + Enter`，在右侧切换“值”和“记录”。可按字段名或内容搜索，用上下箭头逐行查看。 |
+| 先按客户、再按金额排序 | 单击第一列列头，按住 Shift 点击第二列。用工具栏的“多列排序”调整先后顺序或清除排序。 |
 | 在宽表里找列 | 点击单元格，按 ⌘ + G 或 Ctrl + G，输入列名、类型、备注或 `#320`，回车定位。按 F12 查看定义，点字段旁的表格图标返回数据。 |
 | 横向查看时保留主键 | 右键列头选“固定到左侧”。同一时间可固定一列。“重置列布局”恢复原顺序、列宽和可见列。 |
 | 只查某一个库或架构 | 在左侧右键库名或架构名，选择对应的搜索命令。搜索只读取对象名称，保留当前查询目标。 |
@@ -105,6 +108,7 @@ npm.cmd start
 | `npm.cmd run test:installer` | 在 `work` 的隔离目录及独立注册表项中检查安装、回滚、修复、升级和卸载。设置 `DBSAIL_PRIOR_EXE` 可指定旧便携版。用 `DBSAIL_REGISTERED_EXE` 指定已安装的旧版程序时，还会用程序文件副本和测试注册项验证覆盖升级。 |
 | `npm.cmd run package:extras` | 按需生成 Web 和源码压缩包。 |
 | `npm.cmd run bench:grid` | Chrome 打开 SQLite 的 100 行 × 512 列结果，预热后取 5 次首屏耗时的中位数，每次都核对末列名称和值。 |
+| `npm.cmd run e2e:selection` | 在 Chrome 小窗口和 Electron 中检查拖动跨屏选择、聚合、长值编辑、选区导出、粘贴与多列排序。 |
 | `npm.cmd run e2e:grid` | 在 Chrome 小窗口和 Electron 中验证宽表首尾定位、固定列、离屏编辑、按可见顺序粘贴和重名结果列筛选。 |
 | `npm.cmd run e2e:productivity` | 在 Chrome 小窗口和 Electron 中验证对象搜索翻页、字段定位、模板、快照、分组、差异导出、历史筛选、视图引用和失效视图恢复。 |
 | `npm.cmd run e2e:appearance` | 验证浏览器和桌面版的中英文、系统主题、深色模式、URL 填写与编辑状态。 |
@@ -122,7 +126,7 @@ PowerShell 以外的终端可用 `npm` 替换 `npm.cmd`。首次下载 Electron 
 - Redis 和 MongoDB 使用独立的浏览器。可切换到同一服务上的其他库，保留原来的筛选与浏览位置。MongoDB 支持导出当前页或全部匹配文档。
 - SQL 标签固定、排序与恢复，按方言高亮和格式化、别名与外键补全、拼写提示、参数绑定、可视化执行计划、多结果、源记录定位、图表、历史和脚本库。
 - 可视化查询支持外键关联、条件、去重、聚合、分组和排序。关系图可点选外键生成 JOIN。表关系图与 Neo4j 图都能按当前布局导出 SVG。
-- 表格按可见行列渲染。支持实表分页、条件筛选、双向外键跳转、多行编辑、表格粘贴预览、撤销与重做、变更 SQL 预览、原值校验、手动事务与回滚。
+- 表格按可见行列渲染。支持[选区统计、复制与导出](docs/使用指南.md#选区统计复制与导出)、值编辑器、整行浏览、多列排序、实表分页、条件筛选、双向外键跳转、多行编辑、粘贴预览、撤销与重做、变更 SQL 预览、原值校验、手动事务与回滚。
 - 表设计、索引与外键查看、DDL 预览、结构比对和增量 SQL 草稿。
 - CSV、TSV、JSON、JSONL 和 Excel 导入导出，另可导出 SQL。大文件先扫描再按批写入，写入时可停止。跨库支持映射到已有表与创建目标表。
 - 全表筛选导出和跨库传输支持分批处理、进度与停止。按主键比对两张表，选择性补齐缺行和更新差异。

@@ -38,6 +38,9 @@ import {
   PencilLine,
   Pin,
   PinOff,
+  PanelRight,
+  Sigma,
+  TableProperties,
   SquareCheck,
   SquareMinus,
   Search,
@@ -50,13 +53,14 @@ import {
 } from 'lucide-react'
 import {
   type Cell,
-  type Change,
   type Field,
   type Filter as Rule,
   type Grid,
   type Page,
   type Column,
   operators,
+  MAX_SORT_COLUMNS,
+  sortColumns,
   type Browse,
 } from '../shared/model'
 import { asCell, isBinary, isNumeric, insertScript, isRead, splitSql } from '../shared/sql'
@@ -79,10 +83,22 @@ import {
 } from './state'
 import { loadTable, openTable, stage, runQuery, stageMany, undoGrid } from './workbench'
 import { uniqueNames } from '../shared/results'
-import { filterCells, statusTone, valText, visibleRows, widthFor } from './gridLogic'
+import { cycleSort, filterCells, statusTone, valText, visibleRows, widthFor, type SortKey } from './gridLogic'
+import { SortModal } from './GridSort'
 import { gutter, header, gridRange, localFilterFields } from './gridColumns'
 import { useGridColumns } from './useGridColumns'
 import { ColumnPicker } from './ColumnPicker'
+import { GridInspector, GridValueModal, SelectionSummary, type InspectorMode } from './GridInspector'
+import {
+  blockJson,
+  blockTsv,
+  cellRange,
+  isDefault,
+  statsTsv,
+  type GridRow as Row,
+  type Selection,
+} from './gridSelection'
+import { useSelectionStats, useCellDrag } from './useGridSelection'
 import { rowRange, removeRows, bulkColumn } from './gridEdits'
 import { PasteModal } from './PasteModal'
 import { BatchUpdateModal, CommitModal, FilterModal, RowModal } from './GridModals'
@@ -118,8 +134,6 @@ function Display({ field, value, added }: { field: Field; value: Cell; added?: b
     return <>{value.toFixed(2)}</>
   return <>{String(value)}</>
 }
-type Row = { index: number; cells: Cell[]; change?: Change }
-type Sort = { index: number; desc: boolean }
 interface Props {
   grid: Grid
   profile: string
@@ -159,10 +173,11 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
   const [draft, setDraft] = useState(tab?.browse.search ?? '')
   const [search, setSearch] = useState('')
   const [conditions, setConditions] = useState<Rule[]>([])
-  const [localSort, setLocalSort] = useState<Sort>()
-  const [selected, select] = useState<{ i?: number; j: number }>()
+  const [localSort, setLocalSort] = useState<SortKey[]>([])
+  const [selected, select] = useState<Selection>()
+  const [inspector, inspect] = useState<InspectorMode>()
   const [editing, edit] = useState<{ i: number; j: number; value: string }>()
-  const [modal, show] = useState<'filters' | 'commit' | 'batch' | 'columns' | number>()
+  const [modal, show] = useState<'filters' | 'commit' | 'batch' | 'columns' | 'value' | 'sort' | number>()
   const [pasted, paste] = useState<string>()
   const [marked, mark] = useState(new Set<number>())
   const anchor = useRef<number | undefined>(undefined)
@@ -186,14 +201,18 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
     setJump({ column, row: target.row })
   }, [target, fields, hidden, hide, tab?.columnLayout])
   const filters = tab?.browse.filters ?? conditions
-  const sort = tab
-    ? tab.browse.sort
-      ? { index: fields.findIndex((c) => c.name === tab.browse.sort!.column), desc: tab.browse.sort.desc }
-      : undefined
-    : localSort
+  const sorts = useMemo(() => {
+    if (!tab) return localSort
+    return sortColumns(tab.browse.sort)
+      .map(({ column, desc }) => ({
+        index: fields.findIndex((c) => c.name === column),
+        desc,
+      }))
+      .filter(({ index }) => index >= 0)
+  }, [fields, tab, localSort])
   const filtered = useMemo(
-    () => (table ? grid.rows : filterCells(grid.rows, filterFields, search, conditions, localSort)),
-    [table, grid.rows, filterFields, search, conditions, localSort],
+    () => (table ? grid.rows : filterCells(grid.rows, filterFields, search, conditions, localSort, p.engine)),
+    [table, grid.rows, filterFields, search, conditions, localSort, p.engine],
   )
   const count = tab ? (grid as Page).count : filtered.length
   const offset = tab?.browse.offset ?? off
@@ -243,7 +262,55 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
     scroll.current?.focus({ preventScroll: true })
   }, [viewWidth, jump, visible, pinned, active, rows, virtual, horizontal])
   const changed = Object.keys(tab?.edits ?? {}).length
-  const group = rows.filter((row) => marked.has(row.index))
+  const group = useMemo(() => rows.filter((row) => marked.has(row.index)), [rows, marked])
+  const range = useMemo(() => cellRange(rows, visible, selected), [rows, visible, selected])
+  const activeField = selected && visible.find((f) => f.i === selected.j)
+  const block = useMemo(() => {
+    if (range) return range
+    if (group.length) return { rows: group, fields: visible }
+    if (active && activeField) return { rows: [active], fields: [activeField] }
+  }, [range, group, visible, active, activeField])
+  const scope = useSelectionStats(block, p.engine, inspector === 'aggregate')
+  const { stats } = scope
+  const cellDrag = useCellDrag({
+    scroll,
+    rows,
+    visible,
+    pinned,
+    line,
+    select,
+    start: () => {
+      mark(new Set())
+      anchor.current = undefined
+    },
+  })
+  function reveal(row: Row, j: number) {
+    mark(new Set())
+    anchor.current = row.index
+    select({ i: row.index, j })
+    scroll.current?.focus({ preventScroll: true })
+    virtual.scrollToIndex(rows.indexOf(row), { align: 'auto' })
+    if (j !== pinned)
+      horizontal.scrollToIndex(
+        visible.findIndex((f) => f.i === j),
+        { align: 'auto' },
+      )
+  }
+  function openInspector(mode?: InspectorMode) {
+    if (mode && !active && rows.length && visible.length)
+      reveal(rows[virtual.range?.startIndex ?? 0] ?? rows[0], activeField?.i ?? visible[0].i)
+    inspect(mode)
+    scroll.current?.focus({ preventScroll: true })
+  }
+  // Opening the inspector can narrow the viewport enough to cover the active cell.
+  useEffect(() => {
+    if (!inspector || !viewWidth || !activeField || activeField.i === pinned) return
+    horizontal.scrollToIndex(visible.indexOf(activeField), { align: 'auto' })
+  }, [inspector, viewWidth])
+  function copyStats() {
+    if (stats) void copyText(statsTsv(stats))
+    else toast(tr('正在统计…'), 'info')
+  }
   const hasGroup = group.length > 0
   const all = hasGroup && group.length === rows.length
   const canFill =
@@ -252,6 +319,7 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
     !!table?.columns.some(bulkColumn) &&
     group.every((r) => r.change?.action !== 'delete')
   const canRemove =
+    !range &&
     !busy &&
     (hasGroup ? group.every((row) => editable || row.index < 0) : !!active && (editable || active.index < 0))
   function selectAll() {
@@ -274,7 +342,12 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
   ) {
     const multi = e.ctrlKey || e.metaKey
     const i = row.index
-    if (e.shiftKey) {
+    if (e.shiftKey && !multi && !gutter && !hasGroup && active && selected) {
+      select({ i, j, from: selected.from ?? { i: active.index, j: selected.j } })
+      scroll.current?.focus({ preventScroll: true })
+      return
+    }
+    if (e.shiftKey && (gutter || hasGroup || multi)) {
       const range = rowRange(
         rows.map((r) => r.index),
         anchor.current ?? selected?.i,
@@ -302,11 +375,7 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
     scroll.current?.focus({ preventScroll: true })
   }
   function multiCopy(items: Row[]) {
-    const escape = (v: Cell) => {
-      const text = valText(v)
-      return /[\t\r\n"]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text
-    }
-    return copyText(items.map((x) => visible.map((f) => escape(x.cells[f.i])).join('\t')).join('\n'))
+    return copyText(blockTsv({ rows: items, fields: visible }))
   }
   function removeGroup() {
     if (!tab || !canRemove) return
@@ -354,11 +423,13 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
       setOff(0)
     }
   }
-  const changeSort = (i: number) => {
-    const next =
-      sort?.index !== i ? { index: i, desc: false } : !sort.desc ? { index: i, desc: true } : undefined
-    if (tab) refresh({ sort: next ? { column: fields[i].name, desc: next.desc } : undefined, offset: 0 })
-    else {
+  const applySort = (next: SortKey[]) => {
+    if (next.length > MAX_SORT_COLUMNS) return toast(tr('最多按 {0} 列排序。', MAX_SORT_COLUMNS), 'info')
+    show(undefined)
+    if (tab) {
+      const keys = next.map(({ index, desc }) => ({ column: fields[index].name, desc }))
+      refresh({ sort: keys.length > 1 ? keys : keys[0], offset: 0 })
+    } else {
       setLocalSort(next)
       setOff(0)
     }
@@ -371,13 +442,19 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
     r.change?.action !== 'delete' &&
     (r.index < 0 || editable)
   function update(r: Row, j: number, value: Cell) {
-    if (!tab || !table || !canEdit(r, table.columns[j])) return
+    if (!tab || !table || !canEdit(r, table.columns[j])) return false
     const c = table.columns[j],
       old = grid.rows[r.index]
+    const current = r.cells[j]
+    if (
+      !isDefault(r, c) &&
+      (current === value || (current !== null && value !== null && String(current) === String(value)))
+    )
+      return true
     const values = { ...r.change?.values, [c.name]: value }
     if (old && (old[j] === value || (old[j] !== null && value !== null && String(old[j]) === String(value))))
       delete values[c.name]
-    stage(
+    return stage(
       tab,
       r.index,
       !old
@@ -389,14 +466,19 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
   }
   function startEdit(row: Row, j: number) {
     if (tab && table && canEdit(row, table.columns[j])) {
-      edit({ i: row.index, j, value: String(row.cells[j] ?? '') })
+      const value = String(row.cells[j] ?? '')
+      if (value.length > 200 || /[\r\n]/.test(value) || /^\s*[[{]/.test(value)) {
+        select({ i: row.index, j })
+        show('value')
+      } else edit({ i: row.index, j, value })
     } else openModal({ kind: 'value', title: fields[j].name, value: row.cells[j] })
   }
   const finishEdit = (row: Row, j: number) => {
     if (!editing || !table) return
     try {
       const old = row.cells[j]
-      if (!(old === null && editing.value === '')) update(row, j, asCell(table.columns[j], editing.value))
+      if (!(old === null && editing.value === ''))
+        update(row, j, asCell(table.columns[j], editing.value, p.engine))
       edit(undefined)
     } catch (e) {
       report(e)
@@ -409,6 +491,23 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
     if (row.index < 0 || row.change?.action === 'delete') stage(tab, row.index)
     else stage(tab, row.index, { action: 'delete', original: grid.rows[row.index], values: {} })
     select(undefined)
+  }
+  function rangeMenu(): MenuEntry[] {
+    if (!range) return []
+    return [
+      { text: tr('复制选区'), key: shortcut('Ctrl C'), icon: Copy, run: () => copyText(blockTsv(range)) },
+      { text: tr('复制选区（含列名）'), icon: TableProperties, run: () => copyText(blockTsv(range, true)) },
+      { text: tr('复制为 JSON'), icon: Braces, run: () => copyText(blockJson(range)) },
+      null,
+      { text: tr('显示聚合视图'), icon: Sigma, run: () => openInspector('aggregate') },
+      {
+        text: tr('复制聚合结果'),
+        key: shortcut('Ctrl Shift C'),
+        icon: Copy,
+        disabled: !stats,
+        run: copyStats,
+      },
+    ]
   }
   function copyMenu(r?: Row): MenuEntry[] {
     const items = hasGroup && (!r || marked.has(r.index)) ? group : r ? [r] : rows
@@ -442,6 +541,7 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
     ]
   }
   function changeVisibility(next: Set<number>, target?: number) {
+    if (selected?.from) select({ i: selected.i, j: selected.j })
     hide(next)
     if (target !== undefined) setJump({ column: target })
     else if (selected && next.has(selected.j)) select(undefined)
@@ -472,11 +572,26 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
     const source = definition(j)
     const fixed = pinned === j
     context(e, [
+      {
+        text: tr('选中本页此列'),
+        icon: TableProperties,
+        disabled: !rows.length,
+        run: () => {
+          const first = rows[0]
+          if (!first) return
+          mark(new Set())
+          anchor.current = first.index
+          select({ i: rows.at(-1)!.index, j, from: { i: first.index, j }, wholeColumn: true })
+          scroll.current?.focus({ preventScroll: true })
+        },
+      },
+      { text: tr('多列排序'), icon: ArrowUpDown, run: () => show('sort') },
       { text: tr('定位与显示列'), icon: Search, key: shortcut('Ctrl G'), run: () => show('columns') },
       {
         text: fixed ? tr('取消固定') : tr('固定到左侧'),
         icon: fixed ? PinOff : Pin,
         run: () => {
+          if (selected?.from) select({ i: selected.i, j: selected.j })
           pin(j)
           if (fixed) setJump({ column: j })
         },
@@ -487,13 +602,29 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
         disabled: visible.length === 1,
         run: () => changeVisibility(new Set(hidden).add(j)),
       },
-      { text: tr('重置列布局'), icon: RotateCcw, run: reset },
+      {
+        text: tr('重置列布局'),
+        icon: RotateCcw,
+        run: () => {
+          if (selected?.from) select({ i: selected.i, j: selected.j })
+          reset()
+        },
+      },
       null,
       { text: tr('复制列名'), icon: Copy, run: () => copyText(fields[j].name) },
       ...(source ? [source] : []),
     ])
   }
   function cellMenu(e: MouseEvent, r: Row, j: number) {
+    if (
+      range?.contains(
+        rows.indexOf(r),
+        visible.findIndex((f) => f.i === j),
+      )
+    ) {
+      context(e, rangeMenu())
+      return
+    }
     if (!marked.has(r.index)) {
       mark(new Set())
       anchor.current = r.index
@@ -521,6 +652,15 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
       v = r.cells[j]
     const entries: MenuEntry[] = [
       { text: tr('复制单元格'), key: shortcut('Ctrl C'), icon: Copy, run: () => copyText(valText(v)) },
+      {
+        text: tr('显示值编辑器'),
+        key: shortcut('Shift Enter'),
+        icon: PanelRight,
+        run: () => {
+          inspect('value')
+          scroll.current?.focus({ preventScroll: true })
+        },
+      },
       {
         text: tr('查看完整值'),
         icon: Maximize2,
@@ -599,9 +739,35 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
       selectAll()
       return
     }
+    if (e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault()
+      openInspector('value')
+      return
+    }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'c' && block) {
+      e.preventDefault()
+      copyStats()
+      return
+    }
     if (e.key === 'Escape') {
+      if (e.shiftKey && inspector) {
+        e.preventDefault()
+        openInspector()
+        return
+      }
       clear()
       return
+    }
+    if (range) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        e.preventDefault()
+        void copyText(blockTsv(range))
+        return
+      }
+      if (['Delete', 'Backspace', 'Enter', 'F2'].includes(e.key)) {
+        e.preventDefault()
+        return
+      }
     }
     if (hasGroup) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
@@ -672,7 +838,16 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
           <Search size={14} />
           <input
             aria-label={tr('搜索数据')}
-            placeholder={tab ? tr('搜索全表，回车应用') : tr('搜索结果…')}
+            placeholder={
+              viewWidth < 820
+                ? tab && language() !== 'en'
+                  ? tr('搜索全表')
+                  : tr('搜索')
+                : tab
+                  ? tr('搜索全表，回车应用')
+                  : tr('搜索结果…')
+            }
+            title={tab ? tr('搜索全表，回车应用') : tr('搜索结果…')}
             value={draft}
             onChange={(e) => {
               setDraft(e.target.value)
@@ -715,6 +890,18 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
           {tr(language() === 'en' ? '列选择' : '列')}
           {hidden.size > 0 && ' ' + visible.length + '/' + fields.length}
         </Button>
+        <Button
+          small
+          tone={sorts.length ? 'soft' : 'ghost'}
+          icon={ArrowUpDown}
+          title={tr('多列排序')}
+          aria-label={tr('多列排序')}
+          aria-haspopup="dialog"
+          onClick={() => show('sort')}
+          disabled={!fields.length}
+        >
+          {sorts.length ? sorts.length : undefined}
+        </Button>
         {tab && (
           <>
             <span className="sep" />
@@ -740,7 +927,10 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
                 busy ||
                 (group.length > 1
                   ? !canFill
-                  : !active || (!editable && active.index >= 0) || active.change?.action === 'delete')
+                  : !!range ||
+                    !active ||
+                    (!editable && active.index >= 0) ||
+                    active.change?.action === 'delete')
               }
               onClick={() => (group.length > 1 ? show('batch') : active && show(active.index))}
             />
@@ -812,9 +1002,18 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
         )}
         <IconButton
           small
+          icon={PanelRight}
+          title={tr('显示值编辑器') + '  ' + shortcut('Shift+Enter')}
+          aria-expanded={!!inspector}
+          aria-keyshortcuts="Shift+Enter"
+          tone={inspector ? 'soft' : 'ghost'}
+          onClick={() => openInspector(inspector ? undefined : 'value')}
+        />
+        <IconButton
+          small
           icon={Copy}
           title={tr('复制数据')}
-          onClick={(e) => popup(e.currentTarget, copyMenu(active), 'right')}
+          onClick={(e) => popup(e.currentTarget, range ? rangeMenu() : copyMenu(active), 'right')}
           disabled={!rows.length}
         />
         {tab && (
@@ -848,15 +1047,19 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
               profile,
               name,
               schema,
-              source: hasGroup ? undefined : tab?.browse,
-              fields,
-              rows: hasGroup ? group.map((r) => r.cells) : filtered,
-              count: hasGroup ? group.length : count,
-              selection: hasGroup,
+              source: hasGroup || range ? undefined : tab?.browse,
+              fields: range?.fields ?? fields,
+              rows: range
+                ? range.rows.map((r) => range.fields.map((f) => r.cells[f.i]))
+                : hasGroup
+                  ? group.map((r) => r.cells)
+                  : filtered,
+              count: range?.rows.length ?? (hasGroup ? group.length : count),
+              selection: !!range || hasGroup,
             })
           }
         >
-          {tr('导出')}
+          {range ? tr('导出选区') : tr('导出')}
         </Button>
       </div>
       {!!filters.length && (
@@ -870,211 +1073,259 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
           <button onClick={() => rules([])}>{tr('清除全部')}</button>
         </div>
       )}
-      <div
-        className="grid-scroll"
-        role="grid"
-        aria-multiselectable="true"
-        aria-colcount={visible.length + 1}
-        aria-rowcount={rows.length + 1}
-        aria-label={name}
-        ref={scroll}
-        tabIndex={0}
-        onPaste={(e) => {
-          if (editing || !(tab && writable) || busy) return
-          const text = e.clipboardData.getData('text/plain')
-          if (!text) return
-          e.preventDefault()
-          paste(text)
-        }}
-        onKeyDown={keyboard}
-        style={vars({ '--g-gutter': gutter + 'px', '--g-header': header + 'px', '--g-row': line + 'px' })}
-      >
-        <div className="grid-inner" style={{ width: horizontal.getTotalSize() }}>
-          <div className="grid-head" role="row" aria-rowindex={1}>
-            <button
-              type="button"
-              className={cx('row-number', hasGroup && 'marked')}
-              title={all ? tr('清除选择') : tr('选择当前页  Ctrl+A')}
-              disabled={!rows.length}
-              onClick={() => (all ? clear() : selectAll())}
-            >
-              {all ? <SquareCheck size={15} /> : hasGroup ? <SquareMinus size={15} /> : <Hash size={13} />}
-            </button>
-            {rendered.map(({ field: f, index, style }) => (
-              <div
-                className={cx(
-                  'heading',
-                  pinned === f.i && 'frozen',
-                  sort?.index === f.i && 'sorted',
-                  selected?.j === f.i && 'current-column',
-                )}
-                key={f.i}
-                role="columnheader"
-                style={style}
-                aria-colindex={index + 2}
-                data-field-index={f.i}
-                aria-sort={sort?.index === f.i ? (sort.desc ? 'descending' : 'ascending') : undefined}
-                title={
-                  filterFields[f.i].name +
-                  ' · ' +
-                  f.type +
-                  (f.origin ? tr(' · 来源 ') + f.origin.table + '.' + f.origin.column : '')
-                }
-                onClick={() => changeSort(f.i)}
-                onContextMenu={(e) => headerMenu(e, f.i)}
+      <div className="grid-workspace">
+        <div
+          className="grid-scroll"
+          role="grid"
+          aria-multiselectable="true"
+          aria-colcount={visible.length + 1}
+          aria-rowcount={rows.length + 1}
+          aria-label={name}
+          ref={scroll}
+          tabIndex={0}
+          onPaste={(e) => {
+            if (editing || !(tab && writable) || busy) return
+            const text = e.clipboardData.getData('text/plain')
+            if (!text) return
+            e.preventDefault()
+            paste(text)
+          }}
+          onKeyDown={keyboard}
+          style={vars({ '--g-gutter': gutter + 'px', '--g-header': header + 'px', '--g-row': line + 'px' })}
+        >
+          <div className="grid-inner" style={{ width: horizontal.getTotalSize() }}>
+            <div className="grid-head" role="row" aria-rowindex={1}>
+              <button
+                type="button"
+                className={cx('row-number', hasGroup && 'marked')}
+                title={all ? tr('清除选择') : tr('选择当前页  Ctrl+A')}
+                disabled={!rows.length}
+                onClick={() => (all ? clear() : selectAll())}
               >
-                {pinned === f.i ? <Pin size={14} className="accent" /> : <TypeIcon f={f} />}
-                <span className="truncate">{f.name}</span>
-                {sort?.index === f.i ? (
-                  sort.desc ? (
-                    <ArrowDown size={13} />
-                  ) : (
-                    <ArrowUp size={13} />
-                  )
-                ) : (
-                  <ArrowUpDown size={12} className="sort-icon" />
-                )}
-                <i
-                  className="resize-col"
-                  onClick={(e) => e.stopPropagation()}
-                  onPointerDown={(e) => {
-                    const start = f.width
-                    let next = start
-                    drag(
-                      e,
-                      (dx) => {
-                        next = Math.max(55, Math.min(800, start + dx))
-                        resize(f.i, next, true)
-                      },
-                      () => {
-                        if (next !== start) resize(f.i, next)
-                      },
-                    )
-                  }}
-                  onDoubleClick={() =>
-                    resize(
-                      f.i,
-                      Math.min(
-                        500,
-                        Math.max(
-                          widthFor(f),
-                          ...rows
-                            .slice(0, 120)
-                            .map((r) => valText(r.cells[f.i]).replace(/[^\x00-\xff]/g, 'aa').length * 8 + 24),
-                        ),
-                      ),
-                    )
-                  }
-                />
-              </div>
-            ))}
-          </div>
-          <div className="grid-body" style={{ height: virtual.getTotalSize() }}>
-            {virtual.getVirtualItems().map((v) => {
-              const r = rows[v.index]
-              if (!r) return null
-              return (
-                <div
-                  role="row"
-                  key={v.key}
-                  aria-rowindex={v.index + 2}
-                  aria-selected={marked.has(r.index)}
-                  className={cx(
-                    'grid-row',
-                    r.change?.action,
-                    (marked.has(r.index) || selected?.i === r.index) && 'row-selected',
-                  )}
-                  style={{ transform: 'translateY(' + v.start + 'px)' }}
-                >
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    className={cx('row-number', marked.has(r.index) && 'marked')}
-                    onClick={(e) => choose(r, visible[0]?.i || 0, e, true)}
-                    aria-pressed={marked.has(r.index)}
-                    aria-label={
-                      r.index < 0 ? tr('选择新增行 ') + -r.index : tr('选择第 {0} 行', r.index + 1 + offset)
-                    }
-                    title={tr('点击多选，Shift 连续选择')}
-                  >
-                    {marked.has(r.index) ? (
-                      <SquareCheck size={15} />
-                    ) : r.index < 0 ? (
-                      '+'
-                    ) : (
-                      r.index + 1 + offset
+                {all ? <SquareCheck size={15} /> : hasGroup ? <SquareMinus size={15} /> : <Hash size={13} />}
+              </button>
+              {rendered.map(({ field: f, index, style }) => {
+                const rank = sorts.findIndex((s) => s.index === f.i)
+                const sort = sorts[rank]
+                return (
+                  <div
+                    className={cx(
+                      'heading',
+                      pinned === f.i && 'frozen',
+                      sort && 'sorted',
+                      selected?.j === f.i && 'current-column',
                     )}
-                  </button>
-                  {rendered.map(({ field: f, index, style }) => {
-                    const j = f.i,
-                      value = r.cells[j]
-                    const sel = selected?.i === r.index && selected.j === j
-                    const isEditing = editing?.i === r.index && editing.j === j
-                    const modified = r.change && Object.hasOwn(r.change.values, f.name)
-                    return (
-                      <div
-                        role="gridcell"
-                        key={j}
-                        style={style}
-                        aria-colindex={index + 2}
-                        data-field-index={j}
-                        aria-selected={sel}
-                        title={valText(value).slice(0, 600)}
-                        className={cx(
-                          'cell',
-                          pinned === j && 'frozen',
-                          cellTone?.(r.cells, j),
-                          sel && 'selected',
-                          isNumeric(f.type) && 'num',
-                          modified && 'modified',
-                          isEditing && 'editing',
-                        )}
-                        onClick={(e) => {
-                          if (!isEditing) choose(r, j, e)
-                        }}
-                        onContextMenu={(e) => cellMenu(e, r, j)}
-                        onDoubleClick={() => (drill ? drill(r.cells) : startEdit(r, j))}
-                      >
-                        {isEditing ? (
-                          <input
-                            autoFocus
-                            onFocus={(e) => e.target.select()}
-                            value={editing.value}
-                            onBlur={() => finishEdit(r, j)}
-                            onChange={(e) => edit({ ...editing, value: e.target.value })}
-                            onKeyDown={(e) => {
-                              e.stopPropagation()
-                              if (e.nativeEvent.isComposing) return
-                              if (e.key === 'Enter') {
-                                e.preventDefault()
-                                finishEdit(r, j)
-                              }
-                              if (e.key === 'Escape') {
-                                e.preventDefault()
-                                edit(undefined)
-                              }
-                            }}
-                          />
-                        ) : (
-                          <span className="truncate">
-                            <Display value={value} field={f} added={r.index < 0 && !modified} />
-                          </span>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              )
-            })}
+                    key={f.i}
+                    role="columnheader"
+                    style={style}
+                    aria-colindex={index + 2}
+                    data-field-index={f.i}
+                    aria-sort={sort ? (sort.desc ? 'descending' : 'ascending') : undefined}
+                    aria-description={sort && sorts.length > 1 ? tr('排序优先级 {0}', rank + 1) : undefined}
+                    title={
+                      filterFields[f.i].name +
+                      ' · ' +
+                      f.type +
+                      (f.origin ? tr(' · 来源 ') + f.origin.table + '.' + f.origin.column : '') +
+                      '\n' +
+                      tr('按住 Shift 点击列头可追加排序，再次点击切换降序，第三次移除该列。')
+                    }
+                    onClick={(e) => applySort(cycleSort(sorts, f.i, e.shiftKey))}
+                    onContextMenu={(e) => headerMenu(e, f.i)}
+                  >
+                    {pinned === f.i ? <Pin size={14} className="accent" /> : <TypeIcon f={f} />}
+                    <span className="truncate">{f.name}</span>
+                    {sort ? (
+                      <span className="sort-indicator" aria-hidden="true">
+                        {sort.desc ? <ArrowDown size={13} /> : <ArrowUp size={13} />}
+                        {sorts.length > 1 && <sup>{rank + 1}</sup>}
+                      </span>
+                    ) : (
+                      <ArrowUpDown size={12} className="sort-icon" />
+                    )}
+                    <i
+                      className="resize-col"
+                      onClick={(e) => e.stopPropagation()}
+                      onPointerDown={(e) => {
+                        const start = f.width
+                        let next = start
+                        drag(
+                          e,
+                          (dx) => {
+                            next = Math.max(55, Math.min(800, start + dx))
+                            resize(f.i, next, true)
+                          },
+                          () => {
+                            if (next !== start) resize(f.i, next)
+                          },
+                        )
+                      }}
+                      onDoubleClick={() =>
+                        resize(
+                          f.i,
+                          Math.min(
+                            500,
+                            Math.max(
+                              widthFor(f),
+                              ...rows
+                                .slice(0, 120)
+                                .map(
+                                  (r) => valText(r.cells[f.i]).replace(/[^\x00-\xff]/g, 'aa').length * 8 + 24,
+                                ),
+                            ),
+                          ),
+                        )
+                      }
+                    />
+                  </div>
+                )
+              })}
+            </div>
+            <div className="grid-body" style={{ height: virtual.getTotalSize() }}>
+              {virtual.getVirtualItems().map((v) => {
+                const r = rows[v.index]
+                if (!r) return null
+                return (
+                  <div
+                    role="row"
+                    key={v.key}
+                    aria-rowindex={v.index + 2}
+                    aria-selected={marked.has(r.index)}
+                    className={cx(
+                      'grid-row',
+                      r.change?.action,
+                      (marked.has(r.index) || selected?.i === r.index) && 'row-selected',
+                    )}
+                    style={{ transform: 'translateY(' + v.start + 'px)' }}
+                  >
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      className={cx('row-number', marked.has(r.index) && 'marked')}
+                      onClick={(e) => choose(r, visible[0]?.i || 0, e, true)}
+                      aria-pressed={marked.has(r.index)}
+                      aria-label={
+                        r.index < 0 ? tr('选择新增行 ') + -r.index : tr('选择第 {0} 行', r.index + 1 + offset)
+                      }
+                      title={tr('点击多选，Shift 连续选择')}
+                    >
+                      {marked.has(r.index) ? (
+                        <SquareCheck size={15} />
+                      ) : r.index < 0 ? (
+                        '+'
+                      ) : (
+                        r.index + 1 + offset
+                      )}
+                    </button>
+                    {rendered.map(({ field: f, index, style }) => {
+                      const j = f.i,
+                        value = r.cells[j]
+                      const sel = selected?.i === r.index && selected.j === j
+                      const inside = range?.contains(v.index, index) ? range : undefined
+                      const isEditing = editing?.i === r.index && editing.j === j
+                      const modified = r.change && Object.hasOwn(r.change.values, f.name)
+                      return (
+                        <div
+                          role="gridcell"
+                          key={j}
+                          style={style}
+                          aria-colindex={index + 2}
+                          data-field-index={j}
+                          aria-selected={sel || !!inside}
+                          title={valText(value).slice(0, 600)}
+                          className={cx(
+                            'cell',
+                            pinned === j && 'frozen',
+                            cellTone?.(r.cells, j),
+                            sel && 'selected',
+                            inside && 'in-range',
+                            inside && v.index === inside.top && 'edge-top',
+                            inside && v.index === inside.bottom && 'edge-bottom',
+                            inside && index === inside.left && 'edge-left',
+                            inside && index === inside.right && 'edge-right',
+                            isNumeric(f.type) && 'num',
+                            modified && 'modified',
+                            isEditing && 'editing',
+                          )}
+                          onPointerDown={(e) => {
+                            if (!isEditing) cellDrag.begin(e, { i: r.index, j })
+                          }}
+                          onClick={(e) => {
+                            if (!isEditing && (!cellDrag.dragged.current || !e.detail)) choose(r, j, e)
+                          }}
+                          onContextMenu={(e) => cellMenu(e, r, j)}
+                          onDoubleClick={(e) => {
+                            if (e.shiftKey || e.metaKey || e.ctrlKey || isEditing || cellDrag.dragged.current)
+                              return
+                            if (drill) drill(r.cells)
+                            else startEdit(r, j)
+                          }}
+                        >
+                          {isEditing ? (
+                            <input
+                              autoFocus
+                              onFocus={(e) => e.target.select()}
+                              value={editing.value}
+                              onBlur={() => finishEdit(r, j)}
+                              onChange={(e) => edit({ ...editing, value: e.target.value })}
+                              onKeyDown={(e) => {
+                                e.stopPropagation()
+                                if (e.nativeEvent.isComposing) return
+                                if (e.key === 'Enter') {
+                                  e.preventDefault()
+                                  finishEdit(r, j)
+                                }
+                                if (e.key === 'Escape') {
+                                  e.preventDefault()
+                                  edit(undefined)
+                                }
+                              }}
+                            />
+                          ) : (
+                            <span className="truncate">
+                              <Display value={value} field={f} added={r.index < 0 && !modified} />
+                            </span>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+              })}
+            </div>
           </div>
+          {!rows.length && (
+            <div className="empty-grid">
+              <Empty
+                title={filters.length || search || tab?.browse.search ? tr('没有匹配的记录') : tr('暂无数据')}
+                icon={Table2}
+              />
+            </div>
+          )}
         </div>
-        {!rows.length && (
-          <div className="empty-grid">
-            <Empty
-              title={filters.length || search || tab?.browse.search ? tr('没有匹配的记录') : tr('暂无数据')}
-              icon={Table2}
-            />
-          </div>
+        {inspector && (
+          <GridInspector
+            mode={inspector}
+            show={openInspector}
+            fields={visible}
+            rows={rows}
+            field={activeField}
+            row={active}
+            offset={offset}
+            select={reveal}
+            block={block}
+            scope={scope}
+            edit={
+              active &&
+              activeField &&
+              table &&
+              !range &&
+              !hasGroup &&
+              canEdit(active, table.columns[activeField.i])
+                ? () => show('value')
+                : undefined
+            }
+          />
         )}
       </div>
       <div className="pagination">
@@ -1112,8 +1363,9 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
             <IconButton small icon={X} title={tr('清除选中  Esc')} onClick={clear} />
           </div>
         )}
-        {tab && editable && !changed && !hasGroup && (
-          <span className="grid-hint muted">{tr('双击编辑 · 点击行号多选')}</span>
+        {range && <SelectionSummary block={range} scope={scope} open={() => openInspector('aggregate')} />}
+        {tab && editable && !changed && !hasGroup && !range && (
+          <span className="grid-hint muted">{tr('拖选统计 · 双击编辑 · 点击行号多选')}</span>
         )}
         <span className="grow" />
         <label className="select-small">
@@ -1175,6 +1427,16 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
           }}
         />
       )}
+      {modal === 'sort' && (
+        <SortModal
+          fields={filterFields}
+          hidden={hidden}
+          value={sorts}
+          local={!tab}
+          close={() => show(undefined)}
+          submit={applySort}
+        />
+      )}
       {modal === 'filters' && (
         <FilterModal fields={filterFields} value={filters} close={() => show(undefined)} submit={rules} />
       )}
@@ -1183,13 +1445,14 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
           tab={tab}
           table={table}
           text={pasted}
-          selected={active ? selected?.j : undefined}
+          selected={range?.fields[0].i ?? (active ? selected?.j : undefined)}
           indices={
             !editable || !active
               ? []
-              : (hasGroup ? group : rows.slice(rows.indexOf(active))).map((r) => r.index)
+              : (range?.rows ?? (hasGroup ? group : rows.slice(rows.indexOf(active)))).map((r) => r.index)
           }
-          exact={hasGroup}
+          exact={!!range || hasGroup}
+          selectedWidth={range?.fields.length}
           visible={visible.map((f) => f.i)}
           close={(insert) => {
             paste(undefined)
@@ -1198,6 +1461,16 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
               requestAnimationFrame(() => virtual.scrollToIndex(0, { align: 'start' }))
             }
           }}
+        />
+      )}
+      {modal === 'value' && table && active && activeField && (
+        <GridValueModal
+          column={table.columns[activeField.i]}
+          value={active.cells[activeField.i]}
+          missing={isDefault(active, activeField)}
+          engine={p.engine}
+          save={(value) => update(active, activeField.i, value)}
+          close={() => show(undefined)}
         />
       )}
       {modal === 'batch' && tab && table && canFill && (

@@ -257,6 +257,9 @@ test('A paste is a single undoable edit in displayed row/column order with expli
       ),
     /第 2 行/,
   )
+  assert.deepEqual(planPaste(sheet, original, edits, data, { ...update, selectedWidth: 2 }), result)
+  for (const selectedWidth of [1, 3])
+    assert.throws(() => planPaste(sheet, original, edits, data, { ...update, selectedWidth }), /选区宽度/)
   assert.throws(() => planPaste(sheet, original, edits, data, { ...update, indices: [0] }), /数量一致/)
   assert.throws(() => planPaste(sheet, original, edits, data, { ...update, start: 0 }), /不允许/)
   assert.throws(() => planPaste(sheet, original, edits, data, { ...update, start: 3 }), /不允许/)

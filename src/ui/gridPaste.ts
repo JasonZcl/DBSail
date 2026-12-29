@@ -11,6 +11,7 @@ export type PasteOptions = {
   columns: number[]
   indices: number[]
   exact?: boolean
+  selectedWidth?: number
 }
 export const MAX_PASTE_CHARS = 2_000_000
 export function parseTsv(raw: string) {
@@ -65,6 +66,8 @@ export function planPaste(
   const insert = opts.mode === 'insert'
   const width = data[0]?.length
   if (!width || !data.length) throw new Error(tr('请粘贴需要写入的值。'))
+  if (!insert && opts.selectedWidth !== undefined && width !== opts.selectedWidth)
+    throw new Error(tr('请粘贴与选区宽度一致的 {0} 列数据。', opts.selectedWidth))
   const from = opts.columns.indexOf(opts.start)
   if (from < 0 || from + width > opts.columns.length)
     throw new Error(tr('从起始字段开始的可见列不足，请调整起点或粘贴范围。'))

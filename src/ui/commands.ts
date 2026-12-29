@@ -369,6 +369,21 @@ export function handleKeys(e: KeyboardEvent) {
     e.preventDefault()
     return
   }
+  // The grid and its inspector are siblings. Route Find to the visible value
+  // or record without moving focus into an unrelated SQL editor.
+  if (m && k === 'f' && !e.altKey && !e.shiftKey && e.target instanceof Element) {
+    const workspace = e.target.closest('.grid-workspace')
+    const find = workspace?.querySelector<HTMLElement>('[data-inspector-find]')
+    if (find) {
+      e.preventDefault()
+      e.stopPropagation()
+      if (find instanceof HTMLInputElement) {
+        find.focus()
+        find.select()
+      } else find.click()
+      return
+    }
+  }
   const tree = e.target instanceof Element ? e.target.closest<HTMLElement>('.tree-group') : null
   if (tree && (k === 'f5' || k === 'f12' || (e.altKey && k === 'f7'))) {
     // The focused branch owns these actions even if a different query
@@ -376,7 +391,8 @@ export function handleKeys(e: KeyboardEvent) {
     e.preventDefault()
     return
   }
-  const inOtherField = e.target instanceof Element && !!e.target.closest('input,textarea,select,.cm-panels')
+  const inOtherField =
+    e.target instanceof Element && !!e.target.closest('input,textarea,select,.cm-panels,.grid-inspector')
   // The window listener runs in capture phase, before the tree's key handler.
   // Never execute the active editor while navigating another source or field.
   const canRunHere = !inSidebar && !inOtherField

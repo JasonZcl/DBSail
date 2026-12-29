@@ -1456,6 +1456,23 @@ try {
     const { gridBenchmark } = await import('./e2e-grid.mjs')
     await gridBenchmark({ page, key, stage })
     assert.deepEqual(failures, [])
+  } else if (process.argv.includes('--selection')) {
+    const { gridSelection } = await import('./e2e-selection.mjs')
+    await gridSelection({
+      page,
+      stage,
+      snap,
+      row,
+      title,
+      btn,
+      typeSql,
+      key,
+      dialog,
+      menu,
+      compact,
+      receiveGenerated,
+    })
+    assert.deepEqual(failures, [])
   } else if (process.argv.includes('--wide-grid')) {
     const { wideGrid } = await import('./e2e-grid.mjs')
     await wideGrid({ page, stage, snap, row, title, btn, typeSql, key, dialog, menu, compact })

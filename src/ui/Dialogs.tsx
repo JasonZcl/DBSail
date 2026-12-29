@@ -369,6 +369,9 @@ const keys = () => [
   [tr('恢复关闭的标签'), shortcut('Ctrl + Shift + T')],
   [tr('定位与显示列'), shortcut('Ctrl + G')],
   [tr('表格多选 / 连选'), tr('点击行号 / Shift + 点击')],
+  [tr('扩展单元格选区'), tr('拖动 / Shift + 点击或方向键')],
+  [tr('复制聚合结果'), shortcut('Ctrl + Shift + C')],
+  [tr('显示 / 隐藏值编辑器'), shortcut('Shift + Enter / Shift + Esc')],
   [tr('全选当前页 / 复制'), shortcut('Ctrl + A / Ctrl + C')],
   [tr('粘贴并预览表格区域'), shortcut('Ctrl + V')],
   [tr('撤销 / 重做表格修改'), shortcut('Ctrl + Z / Ctrl + Y')],
@@ -494,6 +497,22 @@ function Help({ kind }: { kind: 'about' | 'shortcuts' | 'help' }) {
         <p>
           {tr(
             '在“数据库 → 从文件导入数据”选择 CSV、TSV 或每行一个对象的 JSONL 文件，先检查行数和列映射。分批导入的文件最多 2 GiB、1,000 万行，需先结束手动事务。Excel 和 JSON 数组上限为 16 MB、2 万行。',
+          )}
+        </p>
+        <h3>{tr('选区与排序')}</h3>
+        <p>
+          {tr(
+            '拖选或按 Shift 加方向键选择单元格，点底部合计查看分列统计。按 Ctrl + Shift + C 复制聚合结果。按 Shift + Enter 查看长文本或整行记录，按 Shift + Esc 收起。',
+          )}
+        </p>
+        <p>
+          {tr(
+            '按住 Shift 点击其他列头追加排序。用“多列排序”调整优先级。表格回到第一页，查询结果只对已加载行排序。',
+          )}
+        </p>
+        <p>
+          {tr(
+            '矩形选区只复制和导出框内的可见字段。行号多选按整行导出。分组统计读取已加载的完整查询结果，不受当前页选区限制。',
           )}
         </p>
         <h3>{tr('编辑与提交')}</h3>

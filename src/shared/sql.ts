@@ -1,6 +1,6 @@
 import { tr } from './i18n'
 import type { Engine, Table, Cell, Change, Browse, Column, ParamValue, Profile, Catalog } from './model'
-import { isMysql, isOceanBase, isPg, operators } from './model'
+import { isMysql, isOceanBase, isPg, operators, sortColumns, MAX_SORT_COLUMNS } from './model'
 export { isMysql } from './model'
 
 export function quote(e: Engine, name: string) {
@@ -635,15 +635,22 @@ export function pageSql(e: Engine, t: Table, p: Browse, preview = false) {
     ' FROM ' + tableName(e, t.name, scopeOf(t)) + (clauses.length ? ' WHERE ' + clauses.join(' AND ') : '')
   // Sort by the source value, not a projected text alias (e.g. DECIMAL).
   const orderKey = (name: string) => (e === 'sqlserver' || e === 'oracle' ? q(t.name) + '.' : '') + q(name)
-  const keys = t.columns.filter((c) => c.pk && c.name !== p.sort?.column).map((c) => orderKey(c.name))
-  if (p.sort) {
-    const column = findColumn(t, p.sort.column)
+  const sorts = sortColumns(p.sort)
+  if (sorts.length > MAX_SORT_COLUMNS) throw new Error(tr('最多按 {0} 列排序。', MAX_SORT_COLUMNS))
+  const sorted = new Set<string>()
+  const keys = sorts.map((sort) => {
+    const column = findColumn(t, sort.column)
+    if (sorted.has(column.name)) throw new Error(tr('排序字段不能重复。'))
+    sorted.add(column.name)
     if (isVector(e, column.type))
       throw new Error(tr('向量列不能直接排序。请在 SQL 中按 L2_DISTANCE 等距离函数排序。'))
     if (e === 'oracle' && /^(?:n?clob|blob)\b/i.test(column.type))
       throw new Error(tr('Oracle 大字段不能直接排序，请选择其他列。'))
-    keys.unshift(orderKey(p.sort.column) + (p.sort.desc ? ' DESC' : ' ASC'))
-  }
+    return orderKey(column.name) + (sort.desc ? ' DESC' : ' ASC')
+  })
+  // Only append missing primary key components, after the user's last key.
+  // This keeps pagination and streaming exports stable when values tie.
+  for (const c of t.columns) if (c.pk && !sorted.has(c.name)) keys.push(orderKey(c.name))
   const order = keys.length ? ' ORDER BY ' + keys.join(', ') : ''
   const paging = pageClause(e, p.offset, p.size, !!order)
   return {

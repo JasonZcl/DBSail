@@ -677,6 +677,31 @@
   grid-template-columns: 28px 1.2fr 105px 1fr 26px;
   margin-bottom: 8px;
 }
+.sort-editor > select {
+  width: 100%;
+}
+.sort-list {
+  margin-block: 12px;
+  max-height: min(320px, 40vh);
+  overflow: auto;
+}
+.sort-list > .muted {
+  display: block;
+  padding: 14px;
+  text-align: center;
+}
+.sort-line {
+  display: grid;
+  grid-template-columns: 25px minmax(0, 1fr) auto repeat(3, 26px);
+  align-items: center;
+  gap: 6px;
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--subline);
+}
+.sort-line .btn:not(.icon-btn) {
+  min-width: 75px;
+  margin-right: 8px;
+}
 .filter-line select {
   min-width: 0;
 }

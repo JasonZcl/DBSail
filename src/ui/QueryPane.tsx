@@ -671,11 +671,21 @@ export function QueryPane({ tab }: { tab: ScriptTab }) {
             onDoubleClick={() => prefs({ split: 42 })}
             onPointerDown={(e) => {
               const h = area.current?.clientHeight || 650
+              const wrap = area.current?.querySelector<HTMLElement>('.editor-wrap')
+              // Use the actual split when an open inspector limits the editor height.
+              const start = wrap ? (wrap.getBoundingClientRect().height * 100) / h : ratio
+              const reserve = wrap
+                ? parseFloat(getComputedStyle(wrap).getPropertyValue('--result-reserve'))
+                : 0
+              const max = Math.min(78, 100 - ((reserve || 0) * 100) / h)
+              if (max <= 18) return
               let value = ratio
               drag(
                 e,
                 (_, y) => {
-                  value = Math.max(18, Math.min(78, ratio + (y * 100) / h))
+                  const next = Math.max(18, Math.min(max, start + (y * 100) / h))
+                  if (Math.abs(next - start) < 0.01) value = ratio
+                  else value = next
                   setRatio(value)
                 },
                 () => prefs({ split: value }),

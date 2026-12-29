@@ -4,12 +4,12 @@
 
 | 芯片 | 安装包 |
 | --- | --- |
-| Apple M 系列 | `DBSail-0.7.6-macos-arm64.pkg` |
-| Intel | `DBSail-0.7.6-macos-x64.pkg` |
+| Apple M 系列 | `DBSail-0.7.7-macos-arm64.pkg` |
+| Intel | `DBSail-0.7.7-macos-x64.pkg` |
 
-这两个安装包未经 Apple Developer ID 签名或公证。0.7.6 的两个应用均使用本地临时签名，通过架构、文件完整性和解包校验。在 Apple 芯片 Mac 上原生运行 arm64 应用，并通过 Rosetta 转译运行 x64 应用。两者都使用临时工作区和模拟钥匙串检查了从 0.7.5 升级。未执行系统安装，也未在 Intel 真机上运行。系统可能阻止安装或启动。请保留系统安全设置，必要时改用 Web 版或在本机从源码构建。
+这两个安装包未经 Apple Developer ID 签名或公证。0.7.7 的两个应用均使用本地临时签名，通过架构、文件完整性和解包校验。在 Apple 芯片 Mac 上原生运行 arm64 应用，并通过 Rosetta 转译运行 x64 应用。两者都使用临时工作区和模拟钥匙串检查了从 0.7.6 升级。未执行系统安装，也未在 Intel 真机上运行。系统可能阻止安装或启动。请保留系统安全设置，必要时改用 Web 版或在本机从源码构建。
 
-On macOS 13 or later, choose arm64 for Apple silicon or x64 for Intel. Quit the previous version, then open the matching package in Installer. It targets `/Applications/DBSail.app`. Copies in other directories are left in place. These packages have no Apple Developer ID signature or notarization. Both passed archive checks. The extracted arm64 app was tested on Apple silicon with a temporary workspace and mock keychain. System installation and an Intel hardware run remain untested. If macOS blocks installation or launch, use the Web workspace or build locally. Keep system protections enabled.
+On macOS 13 or later, choose arm64 for Apple silicon or x64 for Intel. Quit the previous version, then open the matching package in Installer. It targets `/Applications/DBSail.app`. Copies in other directories are left in place. These packages have no Apple Developer ID signature or notarization. Both passed archive checks. Both extracted apps passed an upgrade check from 0.7.6 on Apple silicon with temporary workspaces and a mock keychain. The x64 test used Rosetta. System installation and an Intel hardware run remain untested. If macOS blocks installation or launch, use the Web workspace or build locally. Keep system protections enabled.
 
 ## 本机构建与验证
 

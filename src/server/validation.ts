@@ -5,7 +5,16 @@ import { z } from 'zod'
 import { mongoQueryLimit, mongoPageLimit } from '../shared/mongo'
 import { redisTypes } from '../shared/redis'
 import { validLabel, metricRanges } from '../shared/metrics'
-import { engines, MAX_BATCH, MAX_TRANSFER, MAX_QUERY, MAX_SQL, operators, type Method } from '../shared/model'
+import {
+  engines,
+  MAX_BATCH,
+  MAX_TRANSFER,
+  MAX_QUERY,
+  MAX_SQL,
+  MAX_SORT_COLUMNS,
+  operators,
+  type Method,
+} from '../shared/model'
 
 const str = z.string().max(512)
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/)
@@ -71,10 +80,18 @@ const changes = z.object({
   values: z.record(str, cell),
 })
 const filter = z.object({ column: nonempty, op: z.enum(Object.keys(operators)), value: z.string().max(8192) })
+const sortColumn = z.object({ column: nonempty, desc: z.boolean() })
+const sortList = z
+  .array(sortColumn)
+  .min(1)
+  .max(MAX_SORT_COLUMNS)
+  .refine((items) => new Set(items.map((item) => item.column)).size === items.length, {
+    error: () => tr('排序字段不能重复。'),
+  })
 const browse = table.extend({
   search: z.string().max(4096),
   filters: z.array(filter).max(25),
-  sort: z.object({ column: nonempty, desc: z.boolean() }).optional(),
+  sort: z.union([sortColumn, sortList]).optional(),
   offset: z.number().int().min(0),
   size: z.number().int().min(1).max(MAX_QUERY),
 })

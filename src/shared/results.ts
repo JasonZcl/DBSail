@@ -201,6 +201,50 @@ export function numericField(grid: Grid, i: number, engine?: Engine) {
     grid.rows.every((r) => r[i] === null || typeof r[i] === 'number')
   )
 }
+// Shared by grouped query results and mixed, possibly discontiguous grid selections.
+// A malformed numeric token must never produce a plausible but partial sum.
+export class ValueSummary {
+  private total = new DecimalTotal()
+  private distinct: Set<string> | undefined = new Set()
+  private count = 0
+  private numbers = 0
+  private invalid = 0
+  private min: Cell = null
+  private max: Cell = null
+
+  constructor(private distinctLimit = Infinity) {}
+
+  add(v: Cell, numeric: boolean) {
+    if (v === null) return
+    this.count++
+    if (this.distinct) {
+      this.distinct.add(asValue(v, numeric)!)
+      if (this.distinct.size > this.distinctLimit) this.distinct = undefined
+    }
+    if (!numeric) return
+    this.numbers++
+    if (!this.total.add(v)) {
+      this.invalid++
+      return
+    }
+    if (this.min === null || compareDecimals(v, this.min)! < 0) this.min = v
+    if (this.max === null || compareDecimals(v, this.max)! > 0) this.max = v
+  }
+
+  result() {
+    return {
+      count: this.count,
+      distinct: this.distinct?.size,
+      numbers: this.numbers,
+      invalid: this.invalid,
+      sum: this.invalid ? null : this.total.value(),
+      average: this.invalid ? null : this.total.value(true),
+      min: this.invalid ? null : this.min,
+      max: this.invalid ? null : this.max,
+    }
+  }
+}
+
 export function groupResult(grid: Grid, keys: number[], metric: number, engine?: Engine) {
   if ([...keys, metric].some((i) => !grid.fields[i] || binaryField(grid.fields[i])))
     throw Error(tr('选择非二进制列进行统计'))
@@ -229,34 +273,18 @@ export function groupResult(grid: Grid, keys: number[], metric: number, engine?:
   const members = new Map<Cell[], Cell[][]>()
   const rows: Cell[][] = []
   for (const group of groups.values()) {
-    const distinct = new Set<string>()
-    const total = new DecimalTotal()
-    let count = 0
-    let min: Cell = null,
-      max: Cell = null
-    let invalid = false
-    for (const row of group) {
-      const v = row[metric]
-      if (v === null) continue
-      count++
-      distinct.add(asValue(v, numeric)!)
-      if (!numeric) continue
-      if (!total.add(v)) {
-        invalid = incomplete = true
-        continue
-      }
-      if (min === null || compareDecimals(v, min)! < 0) min = v
-      if (max === null || compareDecimals(v, max)! > 0) max = v
-    }
+    const summary = new ValueSummary()
+    for (const row of group) summary.add(row[metric], numeric)
+    const stats = summary.result()
+    if (stats.invalid) incomplete = true
     const values: Cell[] = [
       ...keys.map((i) => group[0][i]),
       group.length,
-      count,
-      group.length - count,
-      distinct.size,
+      stats.count,
+      group.length - stats.count,
+      stats.distinct!,
     ]
-    if (numeric)
-      values.push(...(invalid ? [null, null, null, null] : [total.value(), total.value(true), min, max]))
+    if (numeric) values.push(stats.sum, stats.average, stats.min, stats.max)
     members.set(values, group)
     rows.push(values)
   }

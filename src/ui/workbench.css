@@ -1101,6 +1101,15 @@ main {
 .type-icon {
   color: #8397b1;
 }
+.heading .sort-indicator {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.sort-indicator sup {
+  font-size: 10px;
+}
 .heading .sort-icon {
   opacity: 0;
   position: absolute;

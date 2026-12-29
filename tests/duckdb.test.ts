@@ -118,6 +118,52 @@ test('DuckDB worker publishes a fresh file without overwriting, releases locks a
   assert.equal((await sql('SELECT COUNT(*) FROM "商品"')).rows[0][0], 1)
 })
 
+test('DuckDB keeps composite order across page boundaries and a streamed export of a subset of columns', async (t) => {
+  const { run, svc, id, sql } = await fixture(t)
+  await run('connect', { id })
+  await sql(
+    "CREATE TABLE sorted_rows(id INTEGER PRIMARY KEY, region VARCHAR, amount DECIMAL(30, 10)); INSERT INTO sorted_rows VALUES (5,'A',0.1),(3,'A',0.1),(2,'B',1),(4,'A',9007199254740993.1),(1,'B',2);",
+  )
+  await run('catalog', { id })
+  const source = {
+    table: 'sorted_rows',
+    filters: [],
+    search: '',
+    offset: 0,
+    size: 2,
+    sort: [
+      { column: 'region', desc: false },
+      { column: 'amount', desc: true },
+    ],
+  }
+  const ids: number[] = []
+  for (const offset of [0, 2, 4]) {
+    const out = await run('browse', { id, ...source, offset })
+    assert.equal(out.count, 5)
+    ids.push(...out.rows.map((r) => Number(r[0])))
+  }
+  assert.deepEqual(ids, [4, 3, 5, 1, 2])
+  const data = await run('exportTable', {
+    id,
+    source,
+    columns: ['id'],
+    expected: 5,
+    format: 'json',
+    safe: true,
+    name: 'ranked',
+  })
+  const file = svc.takeDownload(data!.token!)!
+  try {
+    const contents = JSON.parse(readFileSync(file.path, 'utf8').replace(/^\ufeff/, ''))
+    assert.deepEqual(
+      contents,
+      ids.map((id) => ({ id })),
+    )
+  } finally {
+    await file.dispose()
+  }
+})
+
 test('DuckDB metadata, exact values, positional bindings, streaming, optimistic edits and transaction recovery', async (t) => {
   const { run, svc, id, sql, execute } = await fixture(t)
   await run('connect', { id })

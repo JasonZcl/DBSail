@@ -54,7 +54,15 @@ export async function stopChild(child, grace = 0) {
   for (let i = 0; alive() && i < grace; i += 100) await pause(100)
   if (!alive()) return
   await new Promise((resolve) => {
-    child.once('exit', resolve)
+    // An Electron process already closing its last window may ignore SIGTERM.
+    // Bound teardown for this fixture's own child without hiding test failures.
+    const force = setTimeout(() => {
+      if (alive()) child.kill('SIGKILL')
+    }, 10_000)
+    child.once('exit', () => {
+      clearTimeout(force)
+      resolve()
+    })
     child.kill()
   })
 }

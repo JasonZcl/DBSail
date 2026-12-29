@@ -160,6 +160,36 @@ async function verifyPostgres({ port, password, sql }) {
       for (const result of reply.results) assert.ifError(result.error)
       return reply.results.at(-1).rows
     }
+    await runSQL(
+      reports,
+      `CREATE TABLE reports.sort_case (
+      id int primary key, region text, amount numeric(38,18));
+      INSERT INTO reports.sort_case VALUES (4,'a',1),(2,'a',1),(5,'b',3),
+        (3,'a',9007199254740993.000000000000000001),(1,'a',9007199254740993.000000000000000000)`,
+    )
+    await call('catalog', { id: reports })
+    const ordered = {
+      id: reports,
+      table: 'sort_case',
+      search: '',
+      filters: [],
+      size: 2,
+      sort: [
+        { column: 'region', desc: false },
+        { column: 'amount', desc: true },
+      ],
+    }
+    const ids = []
+    for (const offset of [0, 2, 4]) {
+      const part = await call('browse', { ...ordered, offset })
+      assert.equal(part.count, 5)
+      ids.push(...part.rows.map((row) => row[0]))
+      if (!offset) assert.equal(part.rows[0][2], '9007199254740993.000000000000000001')
+    }
+    assert.deepEqual(ids, [3, 1, 2, 4, 5])
+    await runSQL(reports, 'DROP TABLE reports.sort_case')
+    await call('catalog', { id: reports })
+    console.log('PASS PostgreSQL multi-column paging, exact decimal order and primary key ties')
     const browse = () =>
       call('browse', { id: reports, table: 'customers', search: '', offset: 0, size: 10, filters: [] })
     await runSQL(

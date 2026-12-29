@@ -1,22 +1,31 @@
-// A detail view must never turn an exact JSON token into a rounded JS number.
-// Fall back to the original bytes for old browsers, large or deeply nested data.
+// Validate the document, then indent the original tokens. Stringifying a
+// parsed JS value would round BIGINTs, drop duplicate keys and reorder fields.
 export function formatJson(text: string) {
-  if (text.length > 65536 || typeof JSON.rawJSON !== 'function') return text
-  let depth = 0
-  for (const token of text.matchAll(/"(?:[^"\\]|\\.)*"|[[\]{}]/g)) {
-    const c = token[0]
-    if (c === '[' || c === '{') {
-      if (++depth > 64) return text
-    } else if (c === ']' || c === '}') depth--
-  }
+  if (text.length > 65536) return text
   try {
-    const value = JSON.parse(text, (_key, v, ctx) => {
-      if (typeof v !== 'number') return v
-      if (!ctx?.source) throw new Error('Numeric tokens unavailable')
-      return JSON.rawJSON(ctx.source)
-    })
-    return JSON.stringify(value, null, 2)
+    JSON.parse(text)
   } catch {
     return text
   }
+  const tokens = text.match(/"(?:[^"\\]|\\.)*"|[{}\[\],:]|[^\s{}\[\],:"]+/g)
+  if (!tokens) return text
+  const out: string[] = []
+  let depth = 0
+  const line = () => out.push('\n', '  '.repeat(depth))
+  for (let k = 0; k < tokens.length; k++) {
+    const token = tokens[k]
+    if (token === '{' || token === '[') {
+      if (++depth > 64) return text
+      out.push(token)
+      if (tokens[k + 1] !== '}' && tokens[k + 1] !== ']') line()
+    } else if (token === '}' || token === ']') {
+      depth--
+      if (tokens[k - 1] !== '{' && tokens[k - 1] !== '[') line()
+      out.push(token)
+    } else if (token === ',') {
+      out.push(',')
+      line()
+    } else out.push(token === ':' ? ': ' : token)
+  }
+  return out.join('')
 }

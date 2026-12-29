@@ -1,26 +1,54 @@
 import { tr } from '../shared/i18n'
-import type { Field, Cell, Filter, Table, Change, Page, Column } from '../shared/model'
-import { compareDecimals } from '../shared/decimal'
+import type { Field, Cell, Filter, Table, Change, Page, Column, Engine } from '../shared/model'
+import { compareDecimals, decimalKey } from '../shared/decimal'
 import { asCell, isNumeric } from '../shared/sql'
 export const valText = (v: Cell) => (v === null ? 'NULL' : String(v))
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
-export function compare(a: Cell, b: Cell, type: string) {
+export type SortKey = { index: number; desc: boolean }
+
+export function cycleSort(current: SortKey[], index: number, extend: boolean): SortKey[] {
+  const keys = extend || (current.length === 1 && current[0].index === index) ? current : []
+  const match = keys.find((key) => key.index === index)
+  if (!match) return [...keys, { index, desc: false }]
+  if (match.desc) return keys.filter((key) => key.index !== index)
+  return keys.map((key) => (key.index === index ? { index, desc: true } : key))
+}
+
+function compareCells(a: Cell, b: Cell, numeric: boolean, mode: 'sort' | 'filter') {
   if (a === b) return 0
   if (a === null) return -1
   if (b === null) return 1
-  if (isNumeric(type)) {
+  if (typeof a === 'number' && typeof b === 'number' && Number.isFinite(a) && Number.isFinite(b))
+    return a < b ? -1 : 1
+  if (numeric || (mode === 'filter' && typeof a === 'number')) {
     const result = compareDecimals(a, b)
     if (result !== undefined) return result
   }
+  // Mixed SQLite expressions can return a number or a string on each row.
+  // Comparing mixed pairs as text would create cycles such as 1.2 < "1.3" < 1.12 < 1.2.
+  if (mode === 'sort') {
+    const left = numeric ? decimalKey(a) !== undefined : Number.isFinite(a)
+    const right = numeric ? decimalKey(b) !== undefined : Number.isFinite(b)
+    if (left !== right) return left ? -1 : 1
+  }
   return collator.compare(String(a), String(b))
+}
+export function compare(a: Cell, b: Cell, type: string, engine?: Engine) {
+  return compareCells(a, b, isNumeric(type, engine), 'filter')
 }
 export function filterCells(
   rows: Cell[][],
   fields: Field[],
   search: string,
   filters: Filter[],
-  sort?: { index: number; desc: boolean },
+  sort?: SortKey | SortKey[],
+  engine?: Engine,
 ) {
+  const sorts = (!sort ? [] : Array.isArray(sort) ? sort : [sort]).map(({ index, desc }) => ({
+    index,
+    desc,
+    numeric: isNumeric(fields[index].type, engine),
+  }))
   const needle = search.toLowerCase()
   const predicates = filters.map((f) => {
     const i = fields.findIndex((c) => c.name === f.column)
@@ -31,7 +59,7 @@ export function filterCells(
       if (v === null || i < 0) return false
       if (f.op === 'contains') return valText(v).toLowerCase().includes(f.value.toLowerCase())
       if (f.op === 'starts') return valText(v).toLowerCase().startsWith(f.value.toLowerCase())
-      const cmp = compare(v, f.value, fields[i].type)
+      const cmp = compare(v, f.value, fields[i].type, engine)
       return { eq: cmp === 0, ne: cmp !== 0, lt: cmp < 0, lte: cmp <= 0, gt: cmp > 0, gte: cmp >= 0 }[f.op]
     }
   })
@@ -40,10 +68,14 @@ export function filterCells(
       (!needle || r.some((v) => valText(v).toLowerCase().includes(needle))) &&
       predicates.every((fn) => fn(r)),
   )
-  if (sort)
-    filtered.sort(
-      (ra, rb) => compare(ra[sort.index], rb[sort.index], fields[sort.index].type) * (sort.desc ? -1 : 1),
-    )
+  if (sorts.length)
+    filtered.sort((a, b) => {
+      for (const { index, desc, numeric } of sorts) {
+        const result = compareCells(a[index], b[index], numeric, 'sort')
+        if (result) return desc ? -result : result
+      }
+      return 0
+    })
   return filtered
 }
 export function widthFor(f: Field) {

@@ -15,6 +15,7 @@ type Props = {
   indices: number[]
   visible: number[]
   exact: boolean
+  selectedWidth?: number
   selected?: number
   close: (insert?: boolean) => void
 }
@@ -27,7 +28,17 @@ function Value({ value }: { value?: Cell }) {
     </span>
   )
 }
-export function PasteModal({ tab, table, text, indices, visible, exact, selected, close }: Props) {
+export function PasteModal({
+  tab,
+  table,
+  text,
+  indices,
+  visible,
+  exact,
+  selected,
+  selectedWidth,
+  close,
+}: Props) {
   const [raw, change] = useState(text)
   const [header, skip] = useState(false)
   const [empty, empties] = useState<PasteOptions['empty']>('text')
@@ -48,12 +59,13 @@ export function PasteModal({ tab, table, text, indices, visible, exact, selected
         columns: visible,
         start: origin,
         exact,
+        selectedWidth,
       })
       return { plan }
     } catch (e) {
       return { error: message(e) }
     }
-  }, [tab.edits, tab.page, table, raw, indices, visible, header, insert, empty, origin, exact])
+  }, [tab.edits, tab.page, table, raw, indices, visible, header, insert, empty, origin, exact, selectedWidth])
   const plan = result.plan
   const save = () => {
     if (!plan?.changed) return
@@ -107,7 +119,11 @@ export function PasteModal({ tab, table, text, indices, visible, exact, selected
             </select>
           </Field>
           <Field label={tr('起始字段')}>
-            <select value={origin} onChange={(e) => choose(Number(e.target.value))}>
+            <select
+              disabled={!!selectedWidth && !insert}
+              value={origin}
+              onChange={(e) => choose(Number(e.target.value))}
+            >
               {origin === -1 && <option value="-1">{tr('无可用字段')}</option>}
               {visible.map((i) => (
                 <option value={i} disabled={!canPaste(table.columns[i], insert)} key={i}>

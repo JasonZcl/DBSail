@@ -361,14 +361,22 @@ export interface Filter {
   op: Operator
   value: string
 }
+export const MAX_SORT_COLUMNS = 25
+export interface SortColumn {
+  column: string
+  desc: boolean
+}
 export interface Browse {
   table: string
   search: string
   filters: Filter[]
-  sort?: { column: string; desc: boolean }
+  // A single key remains valid for existing clients and saved table views.
+  sort?: SortColumn | SortColumn[]
   offset: number
   size: number
 }
+export const sortColumns = (sort: Browse['sort']): SortColumn[] =>
+  !sort ? [] : Array.isArray(sort) ? sort : [sort]
 export interface Page extends Grid {
   count: number
   duration: number
