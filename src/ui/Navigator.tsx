@@ -4,7 +4,17 @@ import { DatabaseTree, branchMatches, TreeExpansion, useTreeExpansion, treeRefre
 import { sourceId } from '../shared/connectionScope'
 import { HistoryPanel } from './HistoryPanel'
 import { language, tr, columnCount } from '../shared/i18n'
-import { useEffect, useRef, useState } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type DragEvent,
+} from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ArrowRightLeft,
   Pin,
@@ -429,15 +439,75 @@ export function objectMenu(p: Profile, t: Table): MenuEntry[] {
       : []),
   ]
 }
+function fieldActions(profile: string, table: string, name: string) {
+  const quoted = () => quote(profileBy(profile)!.engine, name)
+  const insert = () => insertText(quoted())
+  const definition = () => openTable(profile, table, 'columns', undefined, name)
+  return {
+    draggable: true,
+    onDragStart: (e: DragEvent) => e.dataTransfer.setData('text/plain', quoted()),
+    onDoubleClick: insert,
+    onKeyDown: (e: KeyboardEvent) => {
+      if (e.repeat || e.nativeEvent.isComposing || (e.key !== 'F12' && e.key !== 'Enter')) return
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.key === 'F12') void definition()
+      else insert()
+    },
+    onContextMenu: (e: MouseEvent) =>
+      context(e, [
+        { text: tr('在结构中定位 · {0}', name), icon: TableProperties, key: 'F12', run: definition },
+        {
+          text: tr('在数据中定位 · {0}', name),
+          icon: Table2,
+          run: () => openTable(profile, table, 'rows', undefined, name),
+        },
+        null,
+        { text: tr('复制字段名'), icon: Copy, run: () => copyText(name) },
+        { text: tr('插入编辑器'), icon: Code2, run: insert },
+      ]),
+  }
+}
+function TreeFields({ p, t, query }: { p: Profile; t: Table; query: string }) {
+  const [limit, setLimit] = useState(180)
+  const fields = query ? t.columns.filter((c) => c.name.toLowerCase().includes(query)) : t.columns
+  return (
+    <>
+      {fields.slice(0, limit).map((c) => (
+        <button
+          key={c.name}
+          className="branch tree-field"
+          title={c.name + ' · ' + c.type}
+          {...fieldActions(p.id, t.name, c.name)}
+        >
+          <TypeIcon f={c} />
+          <span className="truncate">{c.name}</span>
+          <small>{c.type}</small>
+        </button>
+      ))}
+      {fields.length > limit && (
+        <button className="link load-more" onClick={() => setLimit(limit + 180)}>
+          {tr('加载更多字段 · 剩余 {0}', fields.length - limit)}
+        </button>
+      )}
+    </>
+  )
+}
 function ObjectBranch({ t, p, query }: { t: Table; p: Profile; query: string }) {
   const [expanded, expand] = useTreeExpansion('fields:' + p.id + ':' + t.name)
   const focus = useApp((s) => s.focused?.profile === p.id && s.focused?.table === t.name)
   const favorite = useApp((s) => s.favorites.includes(favKey(p.id, t.name)))
   const Icon = t.kind === 'table' ? Table2 : Eye
-  function select() {
-    // Inspecting a table is not a request to change the query destination.
+  function select(e?: MouseEvent<HTMLDivElement>) {
+    // Opening the preview can cover the second click on a low tree item.
+    // Keep the hit target stable for the double-click, but select immediately.
+    const tree = e?.detail === 1 && e.currentTarget.closest('.tree-scroll')
+    const deferPreview =
+      !!tree &&
+      !tree.nextElementSibling?.matches('.object-detail') &&
+      e.clientY >= tree.getBoundingClientRect().bottom - get().prefs.detailHeight
     set({
-      focused: { profile: p.id, table: t.name },
+      focused: { profile: p.id, table: t.name, deferPreview },
       ...(canSwitchDatabase(p.engine) ? {} : { connection: p.id }),
     })
   }
@@ -502,21 +572,9 @@ function ObjectBranch({ t, p, query }: { t: Table; p: Profile; query: string }) 
           <Ellipsis size={15} />
         </button>
       </div>
-      {(expanded || (query && !t.name.toLowerCase().includes(query))) &&
-        t.columns
-          .filter((c) => !query || c.name.toLowerCase().includes(query) || expanded)
-          .map((c) => (
-            <div
-              key={c.name}
-              className="branch tree-field"
-              title={c.name + ' · ' + c.type}
-              onDoubleClick={() => insertText(quote(p.engine, c.name))}
-            >
-              <TypeIcon f={c} />
-              <span className="truncate">{c.name}</span>
-              <small>{c.type}</small>
-            </div>
-          ))}
+      {(expanded || (query && !t.name.toLowerCase().includes(query))) && (
+        <TreeFields key={query} p={p} t={t} query={t.name.toLowerCase().includes(query) ? '' : query} />
+      )}
     </>
   )
 }
@@ -774,6 +832,50 @@ function SchemaTree({ p, query, fold }: { p: Profile; query: string; fold: numbe
     </div>
   )
 }
+function DetailFields({ profile, table }: { profile: string; table: Table }) {
+  const scroll = useRef<HTMLDivElement>(null)
+  const rowHeight = useApp((s) => (s.prefs.density === 'compact' ? 22 : 26))
+  const references = useMemo(() => new Map(table.refs.map((fk) => [fk.column, fk])), [table.refs])
+  const list = useVirtualizer({
+    count: table.columns.length,
+    getScrollElement: () => scroll.current,
+    estimateSize: () => rowHeight,
+    overscan: 5,
+  })
+  useEffect(() => {
+    list.measure()
+  }, [list, rowHeight])
+  return (
+    <div className="detail-content" ref={scroll}>
+      <div className="detail-fields" style={{ height: list.getTotalSize() }}>
+        {list.getVirtualItems().map(({ index, start, size }) => {
+          const c = table.columns[index]
+          const fk = references.get(c.name)
+          return (
+            <button
+              key={c.name}
+              style={{ top: start, height: size }}
+              {...fieldActions(profile, table.name, c.name)}
+              title={[
+                c.name,
+                c.type,
+                c.comment,
+                fk ? '→ ' + fk.table + '.' + fk.target : '',
+                tr('双击插入字段，右键复制'),
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            >
+              {fk ? <Link2 size={13} className="accent" /> : <TypeIcon f={c} size={13} />}
+              <span className="truncate">{c.name}</span>
+              <small>{c.type.toLowerCase()}</small>
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
 function Detail() {
   const focus = useApp((s) => s.focused),
     height = useApp((s) => s.prefs.detailHeight)
@@ -782,7 +884,21 @@ function Detail() {
   )
   const [fold, collapse] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
-  if (!focus || !table) return null
+  const [revealed, reveal] = useState<typeof focus>()
+  const pending = focus?.deferPreview && focus !== revealed
+  useEffect(() => {
+    if (!pending) return
+    const timer = window.setTimeout(() => reveal(focus), 500)
+    return () => window.clearTimeout(timer)
+  }, [pending, focus])
+  const visible = !!table && !!focus && !pending
+  useLayoutEffect(() => {
+    if (visible)
+      ref.current?.previousElementSibling
+        ?.querySelector('.tree-object.selected')
+        ?.scrollIntoView({ block: 'nearest' })
+  }, [visible])
+  if (!visible) return null
   return (
     <div
       ref={ref}
@@ -820,57 +936,24 @@ function Detail() {
           }}
         />
       </div>
-      {!fold && (
-        <div className="detail-content">
-          {table.columnError && (
-            <>
-              <p className="pane-tip" title={columnProblem(table)}>
-                {columnProblem(table)}
-              </p>
-              <button className="link" onClick={() => openTable(focus.profile, table.name, 'ddl')}>
-                <Code2 size={14} />
-                {tr('查看 DDL')}
-              </button>
-            </>
-          )}
-          {table.columns.map((c) => {
-            const fk = table.refs.find((f) => f.column === c.name)
-            return (
-              <button
-                key={c.name}
-                draggable="true"
-                onDragStart={(e) =>
-                  e.dataTransfer.setData('text/plain', quote(profileBy(focus.profile)!.engine, c.name))
-                }
-                title={[
-                  c.name,
-                  c.type,
-                  c.comment,
-                  fk ? '→ ' + fk.table + '.' + fk.target : '',
-                  tr('双击插入字段，右键复制'),
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-                onDoubleClick={() => insertText(quote(profileBy(focus.profile)!.engine, c.name))}
-                onContextMenu={(e) =>
-                  context(e, [
-                    { text: tr('复制字段名'), icon: Copy, run: () => copyText(c.name) },
-                    {
-                      text: tr('插入编辑器'),
-                      icon: Code2,
-                      run: () => insertText(quote(profileBy(focus.profile)!.engine, c.name)),
-                    },
-                  ])
-                }
-              >
-                {fk ? <Link2 size={13} className="accent" /> : <TypeIcon f={c} size={13} />}
-                <span className="truncate">{c.name}</span>
-                <small>{c.type.toLowerCase()}</small>
-              </button>
-            )
-          })}
-        </div>
-      )}
+      {!fold &&
+        (table.columnError ? (
+          <div className="detail-content">
+            <p className="pane-tip" title={columnProblem(table)}>
+              {columnProblem(table)}
+            </p>
+            <button className="link" onClick={() => openTable(focus.profile, table.name, 'ddl')}>
+              <Code2 size={14} />
+              {tr('查看 DDL')}
+            </button>
+          </div>
+        ) : (
+          <DetailFields
+            key={JSON.stringify([focus.profile, table.name])}
+            profile={focus.profile}
+            table={table}
+          />
+        ))}
     </div>
   )
 }

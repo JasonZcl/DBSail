@@ -2,7 +2,8 @@ import { tr, language } from '../shared/i18n'
 import { tableName, scopeOf } from '../shared/sql'
 import { columnProblem } from '../shared/catalogTools'
 import { sourceId } from '../shared/connectionScope'
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   BookKey,
   CircleAlert,
@@ -20,15 +21,20 @@ import {
   Table2,
   TableProperties,
   Waypoints,
+  X,
   type LucideIcon,
 } from 'lucide-react'
 import { call, message } from './api'
-import { Button, cx, Empty, IconButton, Spinner } from './primitives'
+import { Button, cx, Empty, IconButton, MatchedText, Spinner } from './primitives'
 import { copyText, openModal, patchTab, profileBy, useApp, type TableSection, type TableTab } from './state'
 import { connect, job, loadTable, openER, openSql, openTable, reloadTable, selectFrom } from './workbench'
 import { SourcePicker, TxButtons } from './QueryPane'
+import { matchingColumns } from './gridColumns'
 import DataGrid, { TypeIcon } from './DataGrid'
 import type { Table } from '../shared/model'
+
+const metaHeader = 35
+const metaRow = 38
 
 export function MetaTable({
   headers,
@@ -36,35 +42,62 @@ export function MetaTable({
   highlight,
 }: {
   headers: string[]
-  rows: React.ReactNode[][]
+  rows: (React.ReactNode[] | (() => React.ReactNode[]))[]
   highlight?: number
 }) {
+  const scroll = useRef<HTMLDivElement>(null)
   const current = useRef<HTMLTableRowElement>(null)
-  useEffect(() => {
-    current.current?.scrollIntoView({ block: 'nearest' })
-  }, [highlight])
+  // Keep short, selectable tables intact. Wide schemas create cells only for
+  // nearby fields. Spacer rows keep native table sizing and sticky headers.
+  const windowed = highlight !== undefined && rows.length > 80
+  const list = useVirtualizer({
+    enabled: windowed,
+    count: rows.length,
+    getScrollElement: () => scroll.current,
+    paddingStart: metaHeader,
+    scrollPaddingStart: metaHeader,
+    estimateSize: () => metaRow,
+    initialOffset: Math.max(0, (highlight ?? 0) - 5) * metaRow,
+    overscan: 8,
+  })
+  useLayoutEffect(() => {
+    if (highlight === undefined || highlight < 0) return
+    if (windowed) list.scrollToIndex(highlight, { align: 'auto' })
+    else current.current?.scrollIntoView({ block: 'nearest' })
+  }, [highlight, list, windowed])
+  const items = list.getVirtualItems()
+  const first = windowed ? (items[0]?.index ?? 0) : 0
+  const last = windowed ? first + items.length : rows.length
   return (
-    <div className="meta-scroll">
-      <table className="meta-table">
+    <div className="meta-scroll" ref={scroll}>
+      <table className={cx('meta-table', windowed && 'wide-schema')} aria-rowcount={rows.length + 1}>
         <thead>
-          <tr>
+          <tr aria-rowindex={1}>
             {headers.map((h) => (
               <th key={h}>{h}</th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map((r, i) => (
-            <tr
-              key={i}
-              ref={i === highlight ? current : undefined}
-              className={i === highlight ? 'found-column' : undefined}
-            >
-              {r.map((c, j) => (
-                <td key={j}>{c == null || c === '' ? <span className="muted">—</span> : c}</td>
-              ))}
-            </tr>
-          ))}
+          {first > 0 && <tr aria-hidden="true" style={{ height: first * metaRow }} />}
+          {rows.slice(first, last).map((row, index) => {
+            const i = first + index
+            const cells = typeof row === 'function' ? row() : row
+            return (
+              <tr
+                key={i}
+                aria-rowindex={i + 2}
+                ref={i === highlight ? current : undefined}
+                className={i === highlight ? 'found-column' : undefined}
+                style={windowed ? { height: metaRow } : undefined}
+              >
+                {cells.map((c, j) => (
+                  <td key={j}>{c == null || c === '' ? <span className="muted">—</span> : c}</td>
+                ))}
+              </tr>
+            )
+          })}
+          {last < rows.length && <tr aria-hidden="true" style={{ height: (rows.length - last) * metaRow }} />}
         </tbody>
       </table>
     </div>
@@ -101,6 +134,120 @@ const Sections: { key: TableSection; text: string; icon: LucideIcon }[] = [
   },
   { key: 'ddl', text: 'DDL', icon: Code2 },
 ]
+function ColumnStructure({ tab, table }: { tab: TableTab; table: Table }) {
+  const id = tab.profile
+  const p = profileBy(id)!
+  const [input, setInput] = useState('')
+  const filter = useRef<HTMLInputElement>(null)
+  const term = input.trim()
+  const matches = useMemo(() => matchingColumns(table.columns, term), [table.columns, term])
+  const references = useMemo(() => new Set(table.refs.map((r) => r.column)), [table.refs])
+
+  return (
+    <>
+      <div className="toolbar secondary structure-tools">
+        <div className="input-icon grid-search">
+          <Search size={14} />
+          <input
+            ref={filter}
+            aria-label={tr('筛选列名、类型或备注')}
+            placeholder={tr('列名、类型、备注或 #序号')}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && !e.nativeEvent.isComposing) setInput('')
+            }}
+          />
+          {input && (
+            <button
+              title={tr('清空搜索')}
+              onClick={() => {
+                setInput('')
+                filter.current?.focus()
+              }}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+        <span className="muted truncate" title={table.name} aria-live="polite">
+          {term ? (
+            tr('匹配 {0} 项', matches.length)
+          ) : (
+            <>
+              {table.name}　{table.columns.length} {tr('列 · ')}
+              {table.columns.filter((c) => c.pk).length} {tr('个主键字段')}
+            </>
+          )}
+        </span>
+        <span className="grow" />
+        <Button
+          small
+          icon={Search}
+          onClick={() => openModal({ kind: 'tableUsages', profile: id, table: table.name })}
+        >
+          {tr('查找表引用')}
+        </Button>
+        <Button
+          small
+          icon={PencilRuler}
+          onClick={() => openModal({ kind: 'designer', profile: id, table: table.name })}
+          disabled={p.readOnly || table.kind === 'view'}
+        >
+          {tr('修改表结构')}
+        </Button>
+      </div>
+      {matches.length ? (
+        <MetaTable
+          key={term}
+          highlight={matches.findIndex((i) => table.columns[i].name === tab.columnFocus?.name)}
+          headers={['#', tr('列名'), tr('类型'), tr('允许 NULL'), tr('默认值'), tr('属性'), tr('备注')]}
+          rows={matches.map((i) => () => {
+            const c = table.columns[i]
+            return [
+              i + 1,
+              <div className="row">
+                <TypeIcon f={c} />
+                <b className="grow">
+                  <MatchedText value={c.name} term={term} />
+                </b>
+                <IconButton
+                  small
+                  size={14}
+                  icon={Table2}
+                  title={tr('在数据中定位 · {0}', c.name)}
+                  onClick={() =>
+                    patchTab(tab.id, {
+                      section: 'rows',
+                      columnFocus: { name: c.name, row: tab.columnFocus?.row },
+                      error: undefined,
+                    })
+                  }
+                />
+              </div>,
+              <code>
+                <MatchedText value={c.type} term={term} />
+              </code>,
+              c.nullable ? tr('是') : tr('否'),
+              c.default,
+              [
+                c.pk ? tr('主键') : '',
+                c.auto ? tr('自动编号') : '',
+                c.generated ? tr('生成列') : '',
+                references.has(c.name) ? tr('外键') : '',
+              ]
+                .filter(Boolean)
+                .join(' · '),
+              c.comment && <MatchedText value={c.comment} term={term} />,
+            ]
+          })}
+        />
+      ) : (
+        <Empty icon={Search} title={tr('没有匹配的列')} />
+      )}
+    </>
+  )
+}
 function Meta({ tab, table }: { tab: TableTab; table: Table }) {
   const id = tab.profile
   const cat = useApp((s) => s.catalogs[id])
@@ -147,55 +294,7 @@ function Meta({ tab, table }: { tab: TableTab; table: Table }) {
       </>
     )
   if (tab.section === 'columns')
-    return (
-      <>
-        <div className="toolbar secondary">
-          <span className="muted">
-            {table.name}　{table.columns.length} {tr('列 · ')}
-            {table.columns.filter((c) => c.pk).length} {tr('个主键字段')}
-          </span>
-          <span className="grow" />
-          <Button
-            small
-            icon={Search}
-            onClick={() => openModal({ kind: 'tableUsages', profile: id, table: table.name })}
-          >
-            {tr('查找表引用')}
-          </Button>
-          <Button
-            small
-            icon={PencilRuler}
-            onClick={() => openModal({ kind: 'designer', profile: id, table: table.name })}
-            disabled={p.readOnly || table.kind === 'view'}
-          >
-            {tr('修改表结构')}
-          </Button>
-        </div>
-        <MetaTable
-          highlight={tab.focusColumn ? table.columns.findIndex((c) => c.name === tab.focusColumn) : undefined}
-          headers={['#', tr('列名'), tr('类型'), tr('允许 NULL'), tr('默认值'), tr('属性'), tr('备注')]}
-          rows={table.columns.map((c, i) => [
-            i + 1,
-            <div className="row">
-              <TypeIcon f={c} />
-              <b>{c.name}</b>
-            </div>,
-            <code>{c.type}</code>,
-            c.nullable ? tr('是') : tr('否'),
-            c.default,
-            [
-              c.pk ? tr('主键') : '',
-              c.auto ? tr('自动编号') : '',
-              c.generated ? tr('生成列') : '',
-              table.refs.some((r) => r.column === c.name) ? tr('外键') : '',
-            ]
-              .filter(Boolean)
-              .join(' · '),
-            c.comment,
-          ])}
-        />
-      </>
-    )
+    return <ColumnStructure key={tab.columnFocus?.request} tab={tab} table={table} />
   if (tab.section === 'indexes')
     return table.indexes.length ? (
       <MetaTable
@@ -231,11 +330,11 @@ function Meta({ tab, table }: { tab: TableTab; table: Table }) {
           headers={[tr('约束'), tr('来源表'), tr('来源列'), tr('引用表'), tr('引用列')]}
           rows={all.map((r) => [
             r.name,
-            <button className="link" onClick={() => openTable(id, r.from, 'columns')}>
+            <button className="link" onClick={() => openTable(id, r.from, 'columns', undefined, r.column)}>
               {r.from}
             </button>,
             r.column,
-            <button className="link" onClick={() => openTable(id, r.table, 'columns')}>
+            <button className="link" onClick={() => openTable(id, r.table, 'columns', undefined, r.target)}>
               {r.table}
             </button>,
             r.target,

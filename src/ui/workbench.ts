@@ -657,15 +657,18 @@ export async function openTable(
 ) {
   const request = ++openRequest
   if (!(await connect(profile, false)) || request !== openRequest) return
-  const prev = get().tabs.find(
-    (t): t is TableTab => t.kind === 'table' && t.profile === profile && t.table === table,
-  )
+  const matches = (t: Tab): t is TableTab => t.kind === 'table' && t.profile === profile && t.table === table
+  const current = activeTab()
+  // A repeated field request should refocus even when the tab and name
+  // stay the same. Prefer the active filtered copy of the table.
+  const columnFocus = focusColumn === undefined ? undefined : { name: focusColumn, request }
+  const prev = columnFocus && current && matches(current) ? current : get().tabs.find(matches)
   if (prev && !extra) {
-    patchTab(prev.id, { section, focusColumn, error: undefined })
+    patchTab(prev.id, { section, columnFocus, error: undefined })
     activate(prev.id)
   } else {
     const next = tableTab(profile, table, section)
-    next.focusColumn = focusColumn
+    next.columnFocus = columnFocus
     if (extra) next.browse = { ...next.browse, ...extra }
     addTab(next)
   }
@@ -709,16 +712,35 @@ export async function loadTable(tab: TableTab, options: Partial<Browse> = {}, di
   if (!(await connect(tab.profile, false))) return
   const id = tab.profile
   try {
-    const page = await job(id, tr('读取数据'), () => call('browse', { id, ...spec }), tab.id)
-    if (spec.offset > 0 && spec.offset >= page.count)
-      return void loadTable(
-        tab,
-        { ...spec, offset: Math.max(0, Math.ceil(page.count / spec.size) - 1) * spec.size },
-        true,
-      )
-    patchTab(tab.id, { page, browse: spec, edits: {}, undo: [], redo: [], error: undefined })
+    await job(
+      id,
+      tr('读取数据'),
+      async () => {
+        // Publish the page before releasing the connection. Otherwise the pane
+        // sees an idle connection with no page and issues a second browse.
+        try {
+          let page = await call('browse', { id, ...spec })
+          while (spec.offset > 0 && spec.offset >= page.count) {
+            spec.offset = Math.max(0, Math.ceil(page.count / spec.size) - 1) * spec.size
+            page = await call('browse', { id, ...spec })
+          }
+          patchTab(tab.id, {
+            page,
+            browse: spec,
+            ...(tab.columnFocus?.row !== undefined ? { columnFocus: undefined } : {}),
+            edits: {},
+            undo: [],
+            redo: [],
+            error: undefined,
+          })
+        } catch (error) {
+          patchTab(tab.id, { error: message(error) })
+          throw error
+        }
+      },
+      tab.id,
+    )
   } catch (e) {
-    patchTab(tab.id, { error: message(e) })
     report(e)
   }
 }

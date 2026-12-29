@@ -66,6 +66,7 @@ export async function cluster(run, { pg14 = false } = {}) {
       \\connect warehouse
       CREATE TABLE public.customers (id integer primary key);
       INSERT INTO public.customers VALUES (72);
+      COMMENT ON COLUMN public.customers.id IS '仓库公开编号';
       GRANT SELECT ON public.customers TO analyst;
       CREATE SCHEMA internal;
       CREATE TABLE internal.hidden (id integer);
@@ -690,6 +691,13 @@ export async function postgresDirectory({
     await snap('pg-object-search')
     await d.locator('.object-hit').filter({ hasText: 'customers.id' }).click()
     await expect(page.locator('.table-pane .source-schema')).toContainText('warehouse / public')
+    await expect(page.locator('.meta-table .found-column b')).toHaveText('id')
+    await page.getByLabel('筛选列名、类型或备注').fill('公开编号')
+    await expect(page.locator('.meta-table .found-column mark')).toHaveText('公开编号')
+    await title('在数据中定位 · id').click()
+    await expect(page.locator('.table-pane .cell.selected')).toHaveText('72')
+    await expect(page.locator('.table-pane .source-schema')).toContainText('warehouse / public')
+    await key('F12')
     await expect(page.locator('.meta-table .found-column b')).toHaveText('id')
     if (page.url().startsWith('http')) {
       stage('PostgreSQL · 第二页面修改默认库后拦截旧页面执行，保留旧页面的 SQL')

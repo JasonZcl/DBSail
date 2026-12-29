@@ -52,6 +52,18 @@ If a broken view shows **Columns unavailable**, choose **View DDL**. Repair the 
 
 If a session temporary table shadows a stored MySQL table, DBSail blocks table operations on that name. Resolve the temporary table first or finish your transaction and reconnect. A database prefix alone cannot bypass a MySQL temporary table in the same database. SQLite and DuckDB tools qualify stored tables with their schema and, for DuckDB, catalog.
 
+## Navigate a wide table
+
+Click a cell and press **Ctrl+G** (**⌘+G** on Mac), or select **Columns**. Search by name, type, comment or original column number such as `#320`. Use the arrow keys and press Enter to reveal the column in the current row. Use **Show matches only** and **Apply** to narrow the view.
+
+Right-click a column header and choose **Pin to left** to keep one identifier visible. **Reset column layout** restores all columns, their original order and their default widths. The layout stays with the open table tab.
+
+Press **F12** to inspect a column definition. Select the table icon beside a field to return to the same row on the same page. A query result can link to a definition when the driver supplies the source and DBSail can resolve it. Duplicate result names have numbered labels in local filters.
+
+You can also right-click a field in the tree or the field preview to go to its definition or data. The tree expands 180 columns at a time. Search the navigation pane to find a field beyond the first batch.
+
+Tab-separated row copies and pastes follow the visible column order. JSON, INSERT and exports may include hidden fields. Review the fields before sharing data.
+
 ## Work faster with SQL
 
 - Choose **Edit → Personal SQL templates** to turn selected SQL into a private template. Give it a shortcut, select an engine or all SQL engines and save. Type the shortcut and press Control+Space. Tab moves between `${name}` placeholders. Editing a name updates every linked occurrence. Inserting SQL never runs it.
@@ -80,7 +92,7 @@ Hover over a chart or use the arrow keys to inspect samples. Select a legend ent
 
 ## Platforms
 
-Save your work, finish transactions and exit DBSail before upgrading. To install a package built on 64-bit Windows, double-click `DBSail-0.7.5-windows-x64-setup.exe` and choose your language, folder and desktop shortcut. Updates reuse the registered folder. For the first upgrade from a 0.6.0 portable build, choose the folder containing `DBSail.exe` and `resources`. Removing DBSail in Windows Settings preserves the default workspace.
+Save your work, finish transactions and exit DBSail before upgrading. To install a package built on 64-bit Windows, double-click `DBSail-0.7.6-windows-x64-setup.exe` and choose your language, folder and desktop shortcut. Updates reuse the registered folder. For the first upgrade from a 0.6.0 portable build, choose the folder containing `DBSail.exe` and `resources`. Removing DBSail in Windows Settings preserves the default workspace.
 
 For macOS 13 or newer, choose the `arm64.pkg` installer for Apple silicon or `x64.pkg` for Intel. The target is `/Applications/DBSail.app`. These builds lack publisher certificates and Apple notarization. See [macOS.md](macOS.md) for verification and local build instructions.
 

@@ -22,6 +22,7 @@ import {
   Download,
   Edit3,
   Eraser,
+  EyeOff,
   Filter,
   Hash,
   KeyRound,
@@ -35,6 +36,8 @@ import {
   Undo2,
   Redo2,
   PencilLine,
+  Pin,
+  PinOff,
   SquareCheck,
   SquareMinus,
   Search,
@@ -58,12 +61,14 @@ import {
 } from '../shared/model'
 import { asCell, isBinary, isNumeric, insertScript, isRead, splitSql } from '../shared/sql'
 import { rowLinks, resultOrigin } from '../shared/joins'
-import { Button, cx, drag, Empty, IconButton, MenuButton, vars } from './primitives'
+import { Button, cx, drag, Empty, IconButton, vars } from './primitives'
 import {
   context,
   get,
   copyText,
   openModal,
+  patchTab,
+  popup,
   profileBy,
   report,
   tableBy,
@@ -75,6 +80,9 @@ import {
 import { loadTable, openTable, stage, runQuery, stageMany, undoGrid } from './workbench'
 import { uniqueNames } from '../shared/results'
 import { filterCells, statusTone, valText, visibleRows, widthFor } from './gridLogic'
+import { gutter, header, gridRange, localFilterFields } from './gridColumns'
+import { useGridColumns } from './useGridColumns'
+import { ColumnPicker } from './ColumnPicker'
 import { rowRange, removeRows, bulkColumn } from './gridEdits'
 import { PasteModal } from './PasteModal'
 import { BatchUpdateModal, CommitModal, FilterModal, RowModal } from './GridModals'
@@ -143,6 +151,7 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
         : grid.fields,
     [table, grid.fields],
   )
+  const filterFields = useMemo(() => (table ? fields : localFilterFields(fields)), [fields, table])
   const prefs = useApp((s) => s.prefs),
     busy = useApp((s) => !!s.jobs[profile])
   const [size, setSize] = useState(prefs.pageSize)
@@ -151,16 +160,31 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
   const [search, setSearch] = useState('')
   const [conditions, setConditions] = useState<Rule[]>([])
   const [localSort, setLocalSort] = useState<Sort>()
-  const [hidden, hide] = useState<number[]>([])
-  const [widths, setWidths] = useState<Record<number, number>>({})
-  const [selected, select] = useState<{ i: number; j: number }>()
+  const [selected, select] = useState<{ i?: number; j: number }>()
   const [editing, edit] = useState<{ i: number; j: number; value: string }>()
-  const [modal, show] = useState<'filters' | 'commit' | 'batch' | number>()
+  const [modal, show] = useState<'filters' | 'commit' | 'batch' | 'columns' | number>()
   const [pasted, paste] = useState<string>()
   const [marked, mark] = useState(new Set<number>())
   const anchor = useRef<number | undefined>(undefined)
   const scroll = useRef<HTMLDivElement>(null)
-  const [viewWidth, setViewWidth] = useState(0)
+  const { visible, rendered, horizontal, resize, hidden, hide, pin, pinned, reset, viewWidth } =
+    useGridColumns(scroll, fields, tab, editing?.j)
+  const [jump, setJump] = useState<{ column: number; row?: number }>()
+  const target = tab?.columnFocus
+  const lastTarget = useRef<typeof target>(undefined)
+  useEffect(() => {
+    if (target === lastTarget.current) return
+    lastTarget.current = target
+    if (!target) return
+    const column = fields.findIndex((f) => f.name === target.name)
+    if (column < 0) return
+    if (hidden.has(column) || tab?.columnLayout?.hidden.includes(target.name)) {
+      const next = new Set(hidden)
+      next.delete(column)
+      hide(next)
+    }
+    setJump({ column, row: target.row })
+  }, [target, fields, hidden, hide, tab?.columnLayout])
   const filters = tab?.browse.filters ?? conditions
   const sort = tab
     ? tab.browse.sort
@@ -168,8 +192,8 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
       : undefined
     : localSort
   const filtered = useMemo(
-    () => (tab ? grid.rows : filterCells(grid.rows, fields, search, conditions, localSort)),
-    [tab, grid.rows, fields, search, conditions, localSort],
+    () => (table ? grid.rows : filterCells(grid.rows, filterFields, search, conditions, localSort)),
+    [table, grid.rows, filterFields, search, conditions, localSort],
   )
   const count = tab ? (grid as Page).count : filtered.length
   const offset = tab?.browse.offset ?? off
@@ -181,27 +205,16 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
         : filtered.slice(offset, offset + limit).map((cells, index) => ({ cells, index })),
     [grid, tab, table, filtered, offset, limit],
   )
-  const visible = fields.map((f, i) => ({ ...f, i })).filter((f) => !hidden.includes(f.i))
-  const baseWidths = visible.map((f) => widths[f.i] ?? widthFor(f))
-  const extra = Math.max(0, viewWidth - 48 - baseWidths.reduce((a, b) => a + b, 0) - 1)
-  const template =
-    '48px ' + baseWidths.map((w) => w + Math.floor(extra / (visible.length || 1)) + 'px').join(' ')
   const line = prefs.density === 'compact' ? 29 : 35
+  const editIndex = editing ? rows.findIndex((r) => r.index === editing.i) : -1
   const virtual = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scroll.current,
     estimateSize: () => line,
     overscan: 9,
-    paddingStart: 0,
+    scrollPaddingEnd: header,
+    rangeExtractor: useMemo(() => gridRange(editIndex), [editIndex]),
   })
-  useEffect(() => {
-    if (!scroll.current) return
-    const obs = new ResizeObserver(() => {
-      setViewWidth(scroll.current?.clientWidth ?? 0)
-    })
-    obs.observe(scroll.current)
-    return () => obs.disconnect()
-  }, [])
   useEffect(() => {
     virtual.measure()
   }, [line])
@@ -217,6 +230,18 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
     if (tab) setDraft(tab.browse.search)
   }, [tab?.browse.search])
   const active = selected && rows.find((r) => r.index === selected.i)
+  useEffect(() => {
+    if (!viewWidth || !jump) return
+    setJump(undefined)
+    const k = visible.findIndex((f) => f.i === jump.column)
+    if (k < 0) return
+    const row = active ?? rows.find((r) => r.index === jump.row) ?? rows[virtual.range?.startIndex ?? 0]
+    select({ i: row?.index, j: jump.column })
+    if (jump.column !== pinned)
+      horizontal.scrollToIndex(k, { align: pinned === undefined ? 'center' : 'start' })
+    if (row) virtual.scrollToIndex(rows.indexOf(row), { align: 'auto' })
+    scroll.current?.focus({ preventScroll: true })
+  }, [viewWidth, jump, visible, pinned, active, rows, virtual, horizontal])
   const changed = Object.keys(tab?.edits ?? {}).length
   const group = rows.filter((row) => marked.has(row.index))
   const hasGroup = group.length > 0
@@ -416,6 +441,58 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
       },
     ]
   }
+  function changeVisibility(next: Set<number>, target?: number) {
+    hide(next)
+    if (target !== undefined) setJump({ column: target })
+    else if (selected && next.has(selected.j)) select(undefined)
+  }
+  function definition(j: number, row = active?.index): MenuEntry {
+    const { name, origin } = fields[j]
+    if (tab)
+      return {
+        text: tr('在结构中定位 · {0}', name),
+        icon: Columns3,
+        key: 'F12',
+        run: () => patchTab(tab.id, { section: 'columns', columnFocus: { name, row }, error: undefined }),
+      }
+    if (
+      !('sql' in grid) ||
+      !origin ||
+      !tableBy(profile, origin.table)?.columns.some((c) => c.name === origin.column)
+    )
+      return null
+    return {
+      text: tr('查看源表结构 · ') + origin.table,
+      icon: Columns3,
+      key: 'F12',
+      run: () => openTable(profile, origin.table, 'columns', undefined, origin.column),
+    }
+  }
+  function headerMenu(e: MouseEvent, j: number) {
+    const source = definition(j)
+    const fixed = pinned === j
+    context(e, [
+      { text: tr('定位与显示列'), icon: Search, key: shortcut('Ctrl G'), run: () => show('columns') },
+      {
+        text: fixed ? tr('取消固定') : tr('固定到左侧'),
+        icon: fixed ? PinOff : Pin,
+        run: () => {
+          pin(j)
+          if (fixed) setJump({ column: j })
+        },
+      },
+      {
+        text: tr('隐藏此列'),
+        icon: EyeOff,
+        disabled: visible.length === 1,
+        run: () => changeVisibility(new Set(hidden).add(j)),
+      },
+      { text: tr('重置列布局'), icon: RotateCcw, run: reset },
+      null,
+      { text: tr('复制列名'), icon: Copy, run: () => copyText(fields[j].name) },
+      ...(source ? [source] : []),
+    ])
+  }
   function cellMenu(e: MouseEvent, r: Row, j: number) {
     if (!marked.has(r.index)) {
       mark(new Set())
@@ -453,7 +530,10 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
         text: tr('筛选该值'),
         icon: Filter,
         run: () =>
-          rules([...filters, { column: f.name, op: v === null ? 'isnull' : 'eq', value: valText(v) }]),
+          rules([
+            ...filters,
+            { column: filterFields[j].name, op: v === null ? 'isnull' : 'eq', value: valText(v) },
+          ]),
       },
     ]
     const tables = get().catalogs[profile]?.tables ?? []
@@ -473,12 +553,8 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
           icon: Table2,
           run: () => openTable(profile, base, 'rows', { filters: source.same }),
         })
-      entries.push({
-        text: tr('查看源表结构 · ') + base,
-        icon: Columns3,
-        run: () => openTable(profile, base, 'columns'),
-      })
     }
+    if (tab || source) entries.push(definition(j, r.index))
     const originTable = table ?? source?.table
     if (originTable && !unknownBinary && r.change?.action !== 'delete') {
       const links = rowLinks(tables, originTable, source?.column.name ?? f.name, source?.projected ?? r.cells)
@@ -512,7 +588,12 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
     context(e, [...entries, null, ...copyMenu(r)])
   }
   function keyboard(e: KeyboardEvent) {
-    if (editing) return
+    if (editing || e.nativeEvent.isComposing) return
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g' && !e.shiftKey && !e.altKey) {
+      e.preventDefault()
+      show('columns')
+      return
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
       e.preventDefault()
       selectAll()
@@ -539,6 +620,11 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
         return
       }
     }
+    if (selected && e.key === 'F12') {
+      e.preventDefault()
+      definition(selected.j)?.run?.()
+      return
+    }
     if (!selected || !active) return
     const { j } = selected
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
@@ -555,21 +641,26 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
       update(active, j, null)
       return
     }
-    if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return
+    if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
     e.preventDefault()
-    const i = rows.indexOf(active) + (e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0)
-    const next =
-      visible[
-        visible.findIndex((f) => f.i === j) + (e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0)
-      ]
+    let i = rows.indexOf(active)
+    let k = visible.findIndex((f) => f.i === j)
+    if (e.key === 'Home' || e.key === 'End') {
+      k = e.key === 'Home' ? 0 : visible.length - 1
+      if (e.ctrlKey || e.metaKey) i = e.key === 'Home' ? 0 : rows.length - 1
+    } else {
+      i += e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
+      k += e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
+    }
+    const next = visible[k]
     if (rows[i] && next) {
-      choose(rows[i], next.i, e)
-      virtual.scrollToIndex(i, { align: 'auto' })
-      requestAnimationFrame(() =>
-        scroll.current
-          ?.querySelector('.cell.selected')
-          ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+      choose(
+        rows[i],
+        next.i,
+        e.key === 'Home' || e.key === 'End' ? { shiftKey: e.shiftKey, ctrlKey: false, metaKey: false } : e,
       )
+      virtual.scrollToIndex(i, { align: 'auto' })
+      if (next.i !== pinned || e.key === 'Home') horizontal.scrollToIndex(k, { align: 'auto' })
     }
   }
   const page = Math.floor(offset / limit) + 1,
@@ -612,24 +703,18 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
           {tr('筛选')}
           {filters.length ? ' ' + filters.length : ''}
         </Button>
-        <MenuButton
+        <Button
           small
-          tone="ghost"
-          title={tr('显示或隐藏列')}
+          tone={hidden.size ? 'soft' : 'ghost'}
+          title={tr('定位与显示列') + '  ' + shortcut('Ctrl+G')}
+          aria-haspopup="dialog"
+          aria-keyshortcuts="Control+g Meta+g"
           icon={Columns3}
-          items={[
-            { text: tr('显示全部列'), run: () => hide([]) },
-            null,
-            ...fields.map((f, i) => ({
-              text: f.name,
-              checked: !hidden.includes(i),
-              disabled: visible.length === 1 && !hidden.includes(i),
-              run: () => hide(hidden.includes(i) ? hidden.filter((n) => n !== i) : [...hidden, i]),
-            })),
-          ]}
+          onClick={() => show('columns')}
         >
           {tr(language() === 'en' ? '列选择' : '列')}
-        </MenuButton>
+          {hidden.size > 0 && ' ' + visible.length + '/' + fields.length}
+        </Button>
         {tab && (
           <>
             <span className="sep" />
@@ -725,13 +810,11 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
             onClick={() => refresh()}
           />
         )}
-        <MenuButton
+        <IconButton
           small
-          tone="ghost"
           icon={Copy}
           title={tr('复制数据')}
-          align="right"
-          items={copyMenu(active)}
+          onClick={(e) => popup(e.currentTarget, copyMenu(active), 'right')}
           disabled={!rows.length}
         />
         {tab && (
@@ -791,6 +874,8 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
         className="grid-scroll"
         role="grid"
         aria-multiselectable="true"
+        aria-colcount={visible.length + 1}
+        aria-rowcount={rows.length + 1}
         aria-label={name}
         ref={scroll}
         tabIndex={0}
@@ -802,10 +887,10 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
           paste(text)
         }}
         onKeyDown={keyboard}
-        style={vars({ '--g-cols': template, '--g-row': line + 'px' })}
+        style={vars({ '--g-gutter': gutter + 'px', '--g-header': header + 'px', '--g-row': line + 'px' })}
       >
-        <div className="grid-inner">
-          <div className="grid-head" role="row">
+        <div className="grid-inner" style={{ width: horizontal.getTotalSize() }}>
+          <div className="grid-head" role="row" aria-rowindex={1}>
             <button
               type="button"
               className={cx('row-number', hasGroup && 'marked')}
@@ -815,20 +900,30 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
             >
               {all ? <SquareCheck size={15} /> : hasGroup ? <SquareMinus size={15} /> : <Hash size={13} />}
             </button>
-            {visible.map((f, k) => (
+            {rendered.map(({ field: f, index, style }) => (
               <div
-                className={cx('heading', sort?.index === f.i && 'sorted')}
+                className={cx(
+                  'heading',
+                  pinned === f.i && 'frozen',
+                  sort?.index === f.i && 'sorted',
+                  selected?.j === f.i && 'current-column',
+                )}
                 key={f.i}
                 role="columnheader"
+                style={style}
+                aria-colindex={index + 2}
+                data-field-index={f.i}
+                aria-sort={sort?.index === f.i ? (sort.desc ? 'descending' : 'ascending') : undefined}
                 title={
-                  f.name +
+                  filterFields[f.i].name +
                   ' · ' +
                   f.type +
                   (f.origin ? tr(' · 来源 ') + f.origin.table + '.' + f.origin.column : '')
                 }
                 onClick={() => changeSort(f.i)}
+                onContextMenu={(e) => headerMenu(e, f.i)}
               >
-                <TypeIcon f={f} />
+                {pinned === f.i ? <Pin size={14} className="accent" /> : <TypeIcon f={f} />}
                 <span className="truncate">{f.name}</span>
                 {sort?.index === f.i ? (
                   sort.desc ? (
@@ -843,15 +938,23 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
                   className="resize-col"
                   onClick={(e) => e.stopPropagation()}
                   onPointerDown={(e) => {
-                    const start = e.currentTarget.parentElement?.offsetWidth || baseWidths[k]
-                    drag(e, (dx) =>
-                      setWidths((w) => ({ ...w, [f.i]: Math.max(55, Math.min(800, start + dx)) })),
+                    const start = f.width
+                    let next = start
+                    drag(
+                      e,
+                      (dx) => {
+                        next = Math.max(55, Math.min(800, start + dx))
+                        resize(f.i, next, true)
+                      },
+                      () => {
+                        if (next !== start) resize(f.i, next)
+                      },
                     )
                   }}
                   onDoubleClick={() =>
-                    setWidths((w) => ({
-                      ...w,
-                      [f.i]: Math.min(
+                    resize(
+                      f.i,
+                      Math.min(
                         500,
                         Math.max(
                           widthFor(f),
@@ -860,7 +963,7 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
                             .map((r) => valText(r.cells[f.i]).replace(/[^\x00-\xff]/g, 'aa').length * 8 + 24),
                         ),
                       ),
-                    }))
+                    )
                   }
                 />
               </div>
@@ -874,6 +977,7 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
                 <div
                   role="row"
                   key={v.key}
+                  aria-rowindex={v.index + 2}
                   aria-selected={marked.has(r.index)}
                   className={cx(
                     'grid-row',
@@ -901,7 +1005,7 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
                       r.index + 1 + offset
                     )}
                   </button>
-                  {visible.map((f) => {
+                  {rendered.map(({ field: f, index, style }) => {
                     const j = f.i,
                       value = r.cells[j]
                     const sel = selected?.i === r.index && selected.j === j
@@ -911,9 +1015,14 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
                       <div
                         role="gridcell"
                         key={j}
+                        style={style}
+                        aria-colindex={index + 2}
+                        data-field-index={j}
+                        aria-selected={sel}
                         title={valText(value).slice(0, 600)}
                         className={cx(
                           'cell',
+                          pinned === j && 'frozen',
                           cellTone?.(r.cells, j),
                           sel && 'selected',
                           isNumeric(f.type) && 'num',
@@ -1054,8 +1163,20 @@ export default function DataGrid({ grid, profile, name, tab, drill, cellTone, sc
           onClick={() => go((pages - 1) * limit)}
         />
       </div>
+      {modal === 'columns' && (
+        <ColumnPicker
+          fields={fields}
+          hidden={hidden}
+          current={selected?.j}
+          close={() => show(undefined)}
+          apply={(next, target) => {
+            show(undefined)
+            changeVisibility(next, target)
+          }}
+        />
+      )}
       {modal === 'filters' && (
-        <FilterModal fields={fields} value={filters} close={() => show(undefined)} submit={rules} />
+        <FilterModal fields={filterFields} value={filters} close={() => show(undefined)} submit={rules} />
       )}
       {pasted !== undefined && tab && writable && table && (
         <PasteModal

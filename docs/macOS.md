@@ -4,10 +4,10 @@
 
 | 芯片 | 安装包 |
 | --- | --- |
-| Apple M 系列 | `DBSail-0.7.5-macos-arm64.pkg` |
-| Intel | `DBSail-0.7.5-macos-x64.pkg` |
+| Apple M 系列 | `DBSail-0.7.6-macos-arm64.pkg` |
+| Intel | `DBSail-0.7.6-macos-x64.pkg` |
 
-这两个安装包未经 Apple Developer ID 签名或公证。0.7.5 的两个应用均使用本地临时签名，通过架构、文件完整性和解包校验。在 Apple 芯片 Mac 上运行了解包后的 arm64 应用，使用临时工作区和模拟钥匙串检查升级。未执行系统安装，也未在 Intel 真机上运行。系统可能阻止安装或启动。请保留系统安全设置，必要时改用 Web 版或在本机从源码构建。
+这两个安装包未经 Apple Developer ID 签名或公证。0.7.6 的两个应用均使用本地临时签名，通过架构、文件完整性和解包校验。在 Apple 芯片 Mac 上原生运行 arm64 应用，并通过 Rosetta 转译运行 x64 应用。两者都使用临时工作区和模拟钥匙串检查了从 0.7.5 升级。未执行系统安装，也未在 Intel 真机上运行。系统可能阻止安装或启动。请保留系统安全设置，必要时改用 Web 版或在本机从源码构建。
 
 On macOS 13 or later, choose arm64 for Apple silicon or x64 for Intel. Quit the previous version, then open the matching package in Installer. It targets `/Applications/DBSail.app`. Copies in other directories are left in place. These packages have no Apple Developer ID signature or notarization. Both passed archive checks. The extracted arm64 app was tested on Apple silicon with a temporary workspace and mock keychain. System installation and an Intel hardware run remain untested. If macOS blocks installation or launch, use the Web workspace or build locally. Keep system protections enabled.
 
@@ -28,6 +28,8 @@ codesign --verify --deep --strict --verbose=2 /Applications/DBSail.app
 ```
 
 在 Mac 上验证 SQL 编辑、⌘+Enter 运行、⌘+Shift+O 搜索数据库对象、Option+F7 查找表引用、⌘+, 偏好设置、⌘+W 关闭标签、⌘+Q 退出保护、系统外观切换、SQLite 文件选择和 DuckDB 的创建、导入、备份与重连。
+
+点击单元格后按 ⌘ + G 可以定位列。输入列名或 `#320` 后按回车，右键主键列头可以将它固定在左侧。按 F12 查看列定义，功能键用于系统控制时可同时按住 Fn。
 
 [Electron 打包与签名](https://www.electronjs.org/docs/latest/tutorial/code-signing) · [Apple 签名检查](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html) · [Apple 公证](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
 

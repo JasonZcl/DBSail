@@ -1,7 +1,7 @@
 {
   "name": "dbsail",
   "productName": "DBSail",
-  "version": "0.7.5",
+  "version": "0.7.6",
   "private": true,
   "type": "module",
   "description": "DBSail Database Workbench",
@@ -14,6 +14,8 @@
     "pretest": "node scripts/build.mjs --server-only",
     "e2e:appearance": "npm run build && node scripts/e2e.mjs --appearance && node scripts/e2e.mjs --appearance --desktop",
     "e2e:productivity": "npm run build && node scripts/e2e.mjs --productivity --compact && node scripts/e2e.mjs --productivity --desktop",
+    "bench:grid": "npm run build && node scripts/e2e.mjs --grid-benchmark",
+    "e2e:grid": "npm run build && node scripts/e2e.mjs --wide-grid --compact && node scripts/e2e.mjs --wide-grid --desktop",
     "e2e:tools": "npm run build && node scripts/e2e.mjs --tools --compact && node scripts/e2e.mjs --tools --desktop",
     "e2e:explore": "npm run build && node scripts/e2e.mjs --explore && node scripts/e2e.mjs --explore --desktop",
     "e2e:upgrade": "node scripts/e2e-upgrade.mjs",

@@ -6,10 +6,10 @@ import { createRequire } from 'node:module'
 import { once } from 'node:events'
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, readFileSync, rmSync } from 'node:fs'
-import { fixture } from './e2e-lifecycle.mjs'
+import { connectDesktop, fixture } from './e2e-lifecycle.mjs'
 import { join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
-import { chromium, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
 
 const mac = process.platform === 'darwin'
 const prior = process.env.DBSAIL_PRIOR_EXE
@@ -53,18 +53,13 @@ async function exercise(file, seed, restoredTargets = false) {
   let browser
   const exited = once(proc, 'exit')
   try {
-    let port
-    for (let i = 0; i < 200 && !port; i++) {
-      if (proc.exitCode !== null) throw Error('App exited during launch')
-      try {
-        port = Number(readFileSync(portFile, 'utf8').split('\n')[0])
-      } catch {}
-      if (!port) await pause(100)
-    }
-    assert.ok(port)
-    browser = await chromium.connectOverCDP('http://127.0.0.1:' + port)
-    const ctx = browser.contexts()[0],
-      page = ctx.pages()[0] || (await ctx.waitForEvent('page', { timeout: 10000 }))
+    const desktop = await connectDesktop(proc, portFile)
+    browser = desktop.browser
+    const { page } = desktop
+    await page
+      .locator(seed ? '.grid-row' : '.cm-content')
+      .first()
+      .waitFor({ timeout: 90000 })
     page.setDefaultTimeout(8000)
     const key = (k) => page.keyboard.press(k)
     const title = (t) => page.getByTitle(mac ? t.replaceAll('Ctrl+', '⌘+') : t, { exact: true })

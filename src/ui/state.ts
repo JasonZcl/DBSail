@@ -1,6 +1,7 @@
 import type { SqlScope } from '../shared/sql'
 import { sourceId, resolveTarget, storedTarget, liveTarget } from '../shared/connectionScope'
 import type { SourceTree } from './catalogTree'
+import type { TableLayout } from './gridColumns'
 import type { Snapshot } from '../shared/results'
 import { startupTheme } from './appearance'
 import { tr } from '../shared/i18n'
@@ -53,7 +54,8 @@ export interface TableTab {
   profile: string
   title: string
   table: string
-  focusColumn?: string
+  columnFocus?: { name: string; row?: number; request?: number }
+  columnLayout?: TableLayout
   browse: Browse
   page?: Page
   section: TableSection
@@ -191,7 +193,7 @@ export interface State {
   favorites: string[]
   pane: Pane
   hideSide: boolean
-  focused?: { profile: string; table: string }
+  focused?: { profile: string; table: string; deferPreview?: boolean }
   refreshTick: number
   tabs: Tab[]
   recent: Tab[]

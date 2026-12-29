@@ -365,6 +365,10 @@ export function handleKeys(e: KeyboardEvent) {
     k = e.key.toLowerCase(),
     t = activeTab()
   const inSidebar = e.target instanceof Element && !!e.target.closest('.sidebar')
+  if (k === 'f12' && e.target instanceof Element && e.target.closest('.grid-scroll, .detail-fields')) {
+    e.preventDefault()
+    return
+  }
   const tree = e.target instanceof Element ? e.target.closest<HTMLElement>('.tree-group') : null
   if (tree && (k === 'f5' || k === 'f12' || (e.altKey && k === 'f7'))) {
     // The focused branch owns these actions even if a different query

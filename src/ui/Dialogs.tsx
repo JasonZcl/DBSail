@@ -367,6 +367,7 @@ const keys = () => [
   [tr('保存到脚本库'), shortcut('Ctrl + S')],
   [tr('关闭标签'), shortcut('Ctrl + W')],
   [tr('恢复关闭的标签'), shortcut('Ctrl + Shift + T')],
+  [tr('定位与显示列'), shortcut('Ctrl + G')],
   [tr('表格多选 / 连选'), tr('点击行号 / Shift + 点击')],
   [tr('全选当前页 / 复制'), shortcut('Ctrl + A / Ctrl + C')],
   [tr('粘贴并预览表格区域'), shortcut('Ctrl + V')],
@@ -448,6 +449,11 @@ function Help({ kind }: { kind: 'about' | 'shortcuts' | 'help' }) {
         <p>
           {tr(
             '用 Ctrl + Shift + O 按名称查找表、视图和字段。将光标放在表名或别名上，按 F12 打开结构，按 Alt+F7 查找引用。',
+          )}
+        </p>
+        <p>
+          {tr(
+            '在表格中按 Ctrl + G 查找列，输入 #320 可定位到第 320 列。右键列头可以固定一列。选中单元格按 F12 查看字段定义。',
           )}
         </p>
         <h3>{tr('复用与比对查询')}</h3>

@@ -1,9 +1,9 @@
 // A caller can only remove the new, private fixture returned at creation.
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
-import { expect } from '@playwright/test'
+import { chromium, expect } from '@playwright/test'
 
 export function fixture(base, prefix) {
   const parent = resolve(base)
@@ -19,6 +19,33 @@ export function fixture(base, prefix) {
       await rm(path, { recursive: true, force: true, maxRetries: 14, retryDelay: 140 })
     },
   }
+}
+
+// First launch of a packaged or translated app can be much slower than
+// subsequent interactions. Keep this allowance local to startup.
+export async function connectDesktop(child, portFile) {
+  const deadline = Date.now() + 90000
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null)
+      throw new Error(
+        'Desktop application exited during startup (' + (child.signalCode ?? child.exitCode) + ')',
+      )
+    let port
+    try {
+      const [first, path] = readFileSync(portFile, 'utf8').split('\n')
+      if (path) port = Number(first)
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'EBUSY') throw error
+    }
+    if (Number.isInteger(port) && port > 0 && port <= 65535) {
+      const browser = await chromium.connectOverCDP('http://127.0.0.1:' + port)
+      const context = browser.contexts()[0]
+      const page = context.pages()[0] || (await context.waitForEvent('page', { timeout: 30000 }))
+      return { browser, page }
+    }
+    await pause(100)
+  }
+  throw new Error('Timed out waiting for the test application to start')
 }
 
 export async function stopChild(child, grace = 0) {

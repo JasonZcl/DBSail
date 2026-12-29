@@ -318,4 +318,26 @@ export async function productivity({
   await capture('78-object-pages')
   await key('Enter')
   await expect(page.locator('.meta-table .found-column b')).toHaveText('old_ref')
+  stage('空表结构按原序号筛选并定位至最后一列表头')
+  const filterColumn = page.getByLabel('筛选列名、类型或备注')
+  await filterColumn.fill('missing_column')
+  await expect(pane).toContainText('没有匹配的列')
+  await filterColumn.fill('#317')
+  await expect(pane.locator('.meta-table tbody tr')).toHaveCount(1)
+  await expect(pane.locator('.meta-table td').first()).toHaveText('317')
+  let reads = 0
+  const countBrowse = (request) => {
+    if (request.url().endsWith('/api') && request.postDataJSON()?.method === 'browse') reads++
+  }
+  page.on('request', countBrowse)
+  await title('在数据中定位 · ref').click()
+  await expect(pane.locator('.heading.current-column')).toHaveText('ref')
+  await expect(pane.locator('.heading.current-column')).toBeInViewport()
+  await expect(pane.locator('.grid-row')).toHaveCount(0)
+  await expect(pane.locator('.empty-grid')).toBeInViewport()
+  await key('F12')
+  await expect(pane.locator('.found-column b')).toHaveText('ref')
+  await expect(pane.locator('.found-column b')).toBeInViewport()
+  page.off('request', countBrowse)
+  if (page.url().startsWith('http')) assert.equal(reads, 1)
 }

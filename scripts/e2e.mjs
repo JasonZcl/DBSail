@@ -8,7 +8,7 @@ import { productivity } from './e2e-productivity.mjs'
 import { appearance } from './e2e-appearance.mjs'
 import { testCatalog } from './e2e-catalog.mjs'
 import { testExplore } from './e2e-explore.mjs'
-import { fixture, logout, stopChild } from './e2e-lifecycle.mjs'
+import { connectDesktop, fixture, logout, stopChild } from './e2e-lifecycle.mjs'
 import { resolve, join } from 'node:path'
 import { chromium, _electron, expect } from '@playwright/test'
 import { unzipSync, strFromU8 } from 'fflate'
@@ -320,21 +320,9 @@ async function launch() {
       ],
       { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
     )
-    const portFile = join(dir, 'DevToolsActivePort')
-    let port
-    for (let i = 0; i < 180 && !port; i++) {
-      try {
-        port = Number(readFileSync(portFile, 'utf8').split('\n')[0])
-      } catch {
-        /* browser is writing */
-      }
-      if (!port) await new Promise((r) => setTimeout(r, 100))
-    }
-    if (!port) throw Error('Test application did not start')
-    browser = await chromium.connectOverCDP('http://127.0.0.1:' + port)
-    const context = browser.contexts()[0]
-    page = context.pages()[0] || (await context.waitForEvent('page', { timeout: 8000 }))
+    ;({ browser, page } = await connectDesktop(packaged, join(dir, 'DevToolsActivePort')))
     watch(page)
+    await page.locator('.grid-row').first().waitFor({ timeout: 90000 })
   } else if (desktop) {
     app = await _electron.launch({
       executablePath: installed || createRequire(import.meta.url)('electron'),
@@ -445,14 +433,31 @@ async function testDuckDB() {
   await snap('25-duckdb')
   await btn('创建并连接').click()
   await has(page.locator('.source-picker'), '分析库')
-  await typeSql("CREATE TABLE duck_orders AS SELECT 42 AS id, '库帆' AS name;")
-  await key('ControlOrMeta+Enter')
+  await typeSql(
+    "CREATE TABLE duck_orders AS SELECT 42 AS id, '库帆' AS name;\nCOMMENT ON COLUMN duck_orders.name IS '中文订单标记';",
+  )
+  await key('ControlOrMeta+Shift+Enter')
   await has(page.locator('.tree-scroll'), 'duck_orders')
   await page.locator('.tree-scroll').getByText('分析库', { exact: true }).click({ button: 'right' })
   await expect(page.locator('.pop-menu button').filter({ hasText: /打开其他数据库/ })).toHaveCount(0)
   await menu('断开连接').click()
   await btn('连接').click()
   await page.locator('.source-schema').waitFor()
+  stage('DuckDB 按字段备注定位，结构页按类型筛选')
+  await page.locator('.tree-object[title=duck_orders] .tree-title').dblclick()
+  await expect(cell(0)).toHaveText('42')
+  await cell(0).click()
+  await key('ControlOrMeta+g')
+  const findColumn = dialog().getByLabel('查找列', { exact: true })
+  await findColumn.fill('订单标记')
+  await expect(dialog().locator('.column-option mark')).toHaveText('订单标记')
+  await findColumn.press('Enter')
+  await expect(page.locator('.cell.selected')).toHaveText('库帆')
+  await key('F12')
+  await page.getByLabel('筛选列名、类型或备注').fill('varchar')
+  await expect(page.locator('.meta-table tbody tr')).toHaveCount(1)
+  await expect(page.locator('.meta-table .found-column b')).toHaveText('name')
+  await active().locator('.tab-close').click()
   await typeSql('SELECT name FROM duck_orders WHERE id = :id;')
   await key('ControlOrMeta+Enter')
   await dialog().getByLabel('参数 id').fill('42')
@@ -1147,6 +1152,14 @@ async function run() {
   await expect(cell(1)).toHaveText(customerName)
   await active().locator('.tab-close').click()
   await has(page.locator('.grid-head'), 'customer_no')
+  await cell(2).click()
+  await key('F12')
+  await expect(page.locator('.grid-head')).toContainText('customer_no')
+  await cell(1).click()
+  await key('F12')
+  await expect(page.locator('.found-column b')).toHaveText('name')
+  await active().locator('.tab-close').click()
+  await has(page.locator('.grid-head'), 'customer_no')
   await typeSql('DELETE FROM orders;')
   await key('ControlOrMeta+Enter')
   await has(dialog(), 'WHERE')
@@ -1437,6 +1450,15 @@ try {
   await launch()
   if (process.argv.includes('--appearance')) {
     await appearance({ page, app, desktop, stage, snap, row, cell, typeSql, key, dialog, mac })
+    assert.deepEqual(failures, [])
+  } else if (process.argv.includes('--grid-benchmark')) {
+    await has(row(), '林知夏')
+    const { gridBenchmark } = await import('./e2e-grid.mjs')
+    await gridBenchmark({ page, key, stage })
+    assert.deepEqual(failures, [])
+  } else if (process.argv.includes('--wide-grid')) {
+    const { wideGrid } = await import('./e2e-grid.mjs')
+    await wideGrid({ page, stage, snap, row, title, btn, typeSql, key, dialog, menu, compact })
     assert.deepEqual(failures, [])
   } else if (process.argv.includes('--productivity')) {
     await productivity({

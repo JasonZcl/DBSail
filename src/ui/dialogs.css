@@ -1526,6 +1526,85 @@
   box-shadow: inset 3px 0 var(--accent);
 }
 
+.column-picker .dialog-body {
+  padding: 16px 19px 13px;
+}
+.column-picker .input-icon {
+  height: 35px;
+}
+.column-picker-tools {
+  margin: 9px 0;
+  gap: 4px;
+}
+.column-list {
+  height: min(42vh, 354px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.column-list > div {
+  position: relative;
+}
+.column-empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+}
+.column-option {
+  position: absolute;
+  width: 100%;
+  padding-left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--subline);
+}
+.column-option > button {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) minmax(0, 33%) 16px;
+  gap: 8px;
+  align-items: center;
+  text-align: left;
+  padding-right: 12px;
+  height: 100%;
+  min-width: 0;
+  flex: 1;
+}
+.column-option > button > span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.column-option small,
+.column-option code,
+.column-option svg {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.column-option code {
+  text-align: right;
+}
+.column-option.current,
+.column-option:hover {
+  background: var(--focusbg);
+}
+.column-option.current svg,
+.column-option:hover svg,
+.column-option.current b {
+  color: var(--accent);
+}
+.column-option mark,
+.meta-table mark {
+  border-radius: 2px;
+  color: var(--accent-strong);
+  background: var(--selection);
+}
+.column-picker-hint {
+  font-size: 12px;
+  margin-top: 10px;
+}
+
 .table-usages .dialog-body {
   display: flex;
   flex-direction: column;
