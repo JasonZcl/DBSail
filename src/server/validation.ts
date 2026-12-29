@@ -1,3 +1,4 @@
+import { templateSize, triggerPattern } from '../shared/templates'
 import { tr } from '../shared/i18n'
 import { z } from 'zod'
 import { mongoQueryLimit, mongoPageLimit } from '../shared/mongo'
@@ -240,9 +241,26 @@ export const validators: Record<Method, z.ZodType> = {
   }),
   ddl: table,
   transaction: identity.extend({ action: z.enum(['begin', 'commit', 'rollback']) }),
+  templates: empty,
+  saveTemplate: z
+    .object({
+      id: id.optional(),
+      updated: z.number().int().positive().optional(),
+      name: z.string().trim().min(1).max(80),
+      trigger: z.string().trim().regex(triggerPattern),
+      sql: z
+        .string()
+        .max(templateSize)
+        .refine((s) => !!s.trim() && !s.includes('\0')),
+      engine: z.enum(engines).optional(),
+    })
+    .strict()
+    .refine((t) => !!t.id === !!t.updated),
+  deleteTemplate: identity.extend({ updated: z.number().int().positive() }).strict(),
   library: empty,
   history: empty,
   clearHistory: empty,
+  removeHistory: z.object({ ids: z.array(id).min(1).max(300) }),
   saveScript: z.object({
     id: id.optional(),
     name: z.string().trim().min(1).max(120),

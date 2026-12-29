@@ -1,4 +1,5 @@
 import { tr, shortcut, rowCount } from '../shared/i18n'
+import { ResultMenu, ResultPanel } from './ResultTools'
 import { PlanPane } from './PlanPane'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -289,6 +290,11 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
           },
           { text: tr('自动换行'), checked: get().prefs.wrap, run: () => prefs({ wrap: !get().prefs.wrap }) },
           null,
+          {
+            text: tr('个人 SQL 模板'),
+            icon: FileCode2,
+            run: () => set({ modal: { kind: 'templates', tab: tab.id } }),
+          },
           { text: tr('另存为脚本…'), icon: Save, run: () => saveScript(tab, true) },
           { text: tr('下载 .sql 文件'), icon: FileOutput, run: () => downloadScript(tab) },
           null,
@@ -552,6 +558,7 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
             </span>
           )
         )}
+        <ResultMenu tab={tab} p={p} data={data} />
         <IconButton
           small
           icon={mode === 'result' ? Minimize2 : Maximize2}
@@ -559,12 +566,14 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
           onClick={() => set({ mode: mode === 'result' ? 'split' : 'result' })}
         />
       </div>
-      {data?.notice && tab.show !== 'log' && (
+      {data?.notice && tab.show !== 'log' && tab.show !== 'snapshots' && (
         <div role="status" className="result-notice warning">
           {data.notice}
         </div>
       )}
-      {!data ? (
+      {tab.show === 'snapshots' || (data?.fields.length && (tab.show === 'diff' || tab.show === 'group')) ? (
+        <ResultPanel key={tab.time + '-' + tab.resultIndex} tab={tab} p={p} data={data} />
+      ) : !data ? (
         <Empty
           title={running ? tr('正在执行查询…') : tr('运行 SQL 查看结果')}
           icon={TableProperties}

@@ -431,6 +431,17 @@ function Help({ kind }: { kind: 'about' | 'shortcuts' | 'help' }) {
             '点击已连接的服务器库名，另开一个数据库或架构。点击“解释”查看估算执行计划。结果列有来源信息时，可以右键按主键定位原记录或查看同值记录。',
           )}
         </p>
+        <h3>{tr('复用与比对查询')}</h3>
+        <p>
+          {tr(
+            '选中一段 SQL，打开“编辑 → 个人 SQL 模板”。用缩写补全，按 Tab 切换占位符。历史面板可筛选失败或耗时较长的查询。',
+          )}
+        </p>
+        <p>
+          {tr(
+            '在“结果工具”中固定当前结果，重新查询后按同名列比对。分组统计可以按多个字段汇总，双击分组查看明细。仅分析已加载的行，关窗即清除快照。',
+          )}
+        </p>
         <h3>{tr('整理连接与查找')}</h3>
         <p>
           {tr(
@@ -497,10 +508,17 @@ function Help({ kind }: { kind: 'about' | 'shortcuts' | 'help' }) {
     </Modal>
   )
 }
+const Templates = lazy(() => import('./Templates'))
 export function Dialogs() {
   const modal = useApp((s) => s.modal)
   if (!modal) return null
   switch (modal.kind) {
+    case 'templates':
+      return (
+        <Suspense fallback={<Spinner />}>
+          <Templates id={modal.tab} />
+        </Suspense>
+      )
     case 'catalogTools':
       return (
         <Suspense fallback={<Spinner />}>

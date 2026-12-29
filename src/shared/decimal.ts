@@ -33,3 +33,38 @@ export function exactNumericToken(source: string, value: number) {
   if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))) return source
   return String(value) === source || compareDecimals(source, value) === 0 ? value : source
 }
+
+// Sum the decimal tokens the drivers returned. Bound both the significand and
+// the exponent before converting to BigInt (e.g. 1e99999999 in text data).
+export class DecimalTotal {
+  private units = 0n
+  private scale = 0
+  private count = 0
+  add(value: unknown) {
+    const d = decimal(value)
+    if (!d || d.digits.length > 1024 || Math.abs(d.order) > 1024) return false
+    const scale = d.digits.length - d.order
+    if (scale > this.scale) {
+      this.units *= 10n ** BigInt(scale - this.scale)
+      this.scale = scale
+    }
+    this.units += BigInt(d.sign) * BigInt(d.digits) * 10n ** BigInt(this.scale - scale)
+    this.count++
+    return true
+  }
+  value(average = false) {
+    if (!this.count) return null
+    const digits = average ? Math.max(6, this.scale) : this.scale
+    const n = average ? BigInt(this.count) : 1n
+    const abs = (this.units < 0n ? -this.units : this.units) * 10n ** BigInt(digits - this.scale)
+    // Round halves away from zero, with at least six fractional places for AVG.
+    const result = (abs + n / 2n) / n
+    const raw = result.toString().padStart(digits + 1, '0')
+    const decimalPart = digits ? raw.slice(-digits).replace(/0+$/, '') : ''
+    return (
+      (this.units < 0n && result !== 0n ? '-' : '') +
+      raw.slice(0, raw.length - digits) +
+      (decimalPart ? '.' + decimalPart : '')
+    )
+  }
+}

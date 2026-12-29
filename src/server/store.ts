@@ -2,7 +2,8 @@ import { tr } from '../shared/i18n'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { HistoryEntry, Profile, Script, Params } from '../shared/model'
+import { templateIssue } from '../shared/templates'
+import type { SqlTemplate, HistoryEntry, Profile, Script, Params } from '../shared/model'
 
 export interface Vault {
   available(): boolean
@@ -50,6 +51,13 @@ export class Store {
   clearHistory() {
     write(join(this.root, 'history.json'), [])
   }
+  removeHistory(ids: string[]) {
+    // Keep entries created on other pages after the user opened the confirmation dialog.
+    const remove = new Set(ids)
+    const kept = this.history().filter((item) => !remove.has(item.id))
+    write(join(this.root, 'history.json'), kept)
+    return kept
+  }
   record(entries: HistoryEntry[]) {
     const history = [...entries, ...this.history()].slice(0, 300)
     let size = 0
@@ -57,6 +65,33 @@ export class Store {
       join(this.root, 'history.json'),
       history.filter((e) => (size += e.sql.length) < 2500000),
     )
+  }
+  templates() {
+    return read<SqlTemplate[]>(join(this.root, 'templates.json'), [])
+  }
+  private currentTemplates(ref: { id?: string; updated?: number }) {
+    const entries = this.templates()
+    if (ref.id && !entries.some((t) => t.id === ref.id && t.updated === ref.updated))
+      throw new Error(tr('模板已被修改或删除，请刷新列表后重试'))
+    return entries.filter((t) => t.id !== ref.id)
+  }
+  saveTemplate(draft: Params<'saveTemplate'>) {
+    const entries = this.currentTemplates(draft)
+    const error = templateIssue(draft, entries)
+    if (error) throw Error(error)
+    const item = {
+      ...draft,
+      id: draft.id || randomUUID(),
+      updated: Math.max(Date.now(), (draft.updated ?? 0) + 1),
+    }
+    entries.unshift(item)
+    write(join(this.root, 'templates.json'), entries)
+    return entries
+  }
+  deleteTemplate(ref: Params<'deleteTemplate'>) {
+    const entries = this.currentTemplates(ref)
+    write(join(this.root, 'templates.json'), entries)
+    return entries
   }
   private path(shared: boolean) {
     return join(shared ? this.shared : this.root, 'scripts.json')

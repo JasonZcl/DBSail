@@ -1,0 +1,134 @@
+.results-menu.btn {
+  flex: none;
+  gap: 5px;
+}
+.results-menu b {
+  padding: 0 4px;
+  background: var(--accentbg);
+  color: var(--accent-strong);
+  border-radius: 5px;
+  font-size: 11px;
+}
+.analysis-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-width: 0;
+  padding: 5px 12px;
+  gap: 8px;
+  min-height: 36px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  color: var(--body);
+  font-size: 12px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  white-space: nowrap;
+}
+.analysis-bar > * {
+  flex: none;
+}
+.analysis-bar label,
+.diff-choices {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.analysis-bar select {
+  width: auto;
+  min-width: 82px;
+  max-width: 190px;
+  height: 26px;
+  padding-block: 0;
+  font-size: 12px;
+}
+.analysis-bar select.snapshot-select {
+  max-width: min(380px, 38cqw);
+  text-overflow: ellipsis;
+  width: 100%;
+}
+.analysis-bar .truncate {
+  max-width: 172px;
+}
+.analysis-bar .grow {
+  flex: 1;
+}
+.analysis-bar .icon-btn + .icon-btn {
+  margin-left: -6px;
+}
+.analysis-info {
+  color: var(--muted);
+  font-size: 11.8px;
+}
+.analysis-info.warning,
+.analysis-warning {
+  color: var(--orange);
+}
+.analysis-warning {
+  padding: 5px 14px;
+  background: var(--orange-bg);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.diff-choices {
+  color: var(--muted);
+  gap: 4px;
+}
+.diff-choices button {
+  color: inherit;
+  border-radius: 5px;
+  padding: 4px 7px;
+  font-size: 12px;
+}
+.diff-choices .added {
+  color: var(--green);
+}
+.diff-choices .removed {
+  color: var(--red);
+}
+.diff-choices .changed {
+  color: var(--orange);
+}
+.diff-choices button:hover {
+  background: var(--hover);
+}
+.diff-choices .chosen {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  font-weight: 600;
+}
+.diff-choices span {
+  padding-left: 5px;
+}
+.cell.diff-before:not(.selected) {
+  color: var(--red);
+  background: var(--red-bg);
+}
+.cell.diff-after:not(.selected) {
+  color: var(--green);
+  background: var(--green-bg);
+}
+@container (max-width:850px) {
+  .result-tabs {
+    gap: 8px;
+  }
+  :lang(en) .results-menu.btn > span {
+    display: none;
+  }
+  .analysis-bar .truncate {
+    max-width: 105px;
+  }
+  .analysis-bar select.snapshot-select {
+    max-width: 235px;
+  }
+}
+@container (max-width:660px) {
+  .results-menu.btn > span {
+    display: none;
+  }
+}
+@container (max-width:610px) {
+  .result-tabs .run-stat {
+    display: none;
+  }
+}

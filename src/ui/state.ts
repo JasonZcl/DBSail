@@ -1,3 +1,4 @@
+import type { Snapshot } from '../shared/results'
 import { startupTheme } from './appearance'
 import { tr } from '../shared/i18n'
 import type { SearchSelection } from '../shared/explore'
@@ -16,6 +17,7 @@ import type {
   Profile,
   QueryResult,
   Script,
+  SqlTemplate,
   Cell,
 } from '../shared/model'
 import { DEMO_ID } from '../shared/model'
@@ -35,7 +37,7 @@ export interface ScriptTab {
   script?: Script
   result?: QueryResult[]
   resultIndex: number
-  show: 'data' | 'log' | 'chart' | 'plan'
+  show: 'data' | 'log' | 'chart' | 'plan' | 'group' | 'diff' | 'snapshots'
   time?: number
   errorPos?: number
 }
@@ -81,6 +83,7 @@ export type Modal =
   | { kind: 'compare'; profile: string }
   | { kind: 'match'; profile: string; table?: string }
   | { kind: 'designer'; profile: string; table?: string }
+  | { kind: 'templates'; tab: string }
   | { kind: 'script'; tab: string; saveAs?: boolean }
   | {
       kind: 'export'
@@ -171,6 +174,8 @@ export interface State {
   tx: Record<string, boolean>
   jobs: Record<string, { start: number; action: string; tab?: string }>
   history: HistoryEntry[]
+  snapshots: Snapshot[]
+  templates: SqlTemplate[]
   library: Script[]
   favorites: string[]
   pane: Pane
@@ -197,6 +202,8 @@ export const useApp = create<State>(() => ({
   tx: {},
   jobs: {},
   history: [],
+  snapshots: [],
+  templates: [],
   library: [],
   favorites: [],
   pane: 'objects',

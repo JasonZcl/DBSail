@@ -143,20 +143,53 @@ async function exercise(file, seed) {
       await expect(editor()).toContainText('SELECT note FROM upgrade_fixture;')
       await key('Control+Enter')
       await expect(page.locator('.grid-row').first()).toContainText(note)
+      // Verify that the upgraded binary loads its new query tools as well.
+      await button('结果工具').click()
+      await page.getByRole('menuitem', { name: '固定当前结果' }).click()
+      await expect(page.locator('.results-menu b')).toHaveText('1')
+      await title('新建查询  Ctrl+T').click()
+      await type("SELECT '新版 SQL' AS note;")
+      await key('Control+Enter')
+      await expect(page.locator('.grid-row').first()).toContainText('新版 SQL')
+      await button('结果工具').click()
+      await page.getByRole('menuitem', { name: '与固定结果比对' }).click()
+      await expect(page.locator('.diff-choices')).toContainText('已变更 1')
+      await expect(page.locator('.grid-row').first()).toContainText(note)
+      await expect(page.locator('.grid-row').nth(1)).toContainText('新版 SQL')
       if (vault) {
         await page.locator('.tab').filter({ hasText: '旧版登录测试' }).click()
         await key('Control+Enter')
         await expect(page.locator('.grid-row').first()).toContainText('42002')
       }
     }
-    // The native window can close before CDP acknowledges the Enter keyup.
+    // Wait for the workbench to be idle. Another foreground application can
+    // take keyboard focus while an old packaged build is being exercised.
+    await expect(page.locator('.dialog,.loading-line')).toHaveCount(0)
     await title('退出')
-      .press('Enter')
+      .click()
       .catch((error) => {
         if (!page.isClosed()) throw error
       })
-    for (let i = 0; i < 65 && proc.exitCode === null; i++) await pause(90)
-    assert.equal(proc.exitCode, 0, 'Application must exit normally')
+    const deadline = Date.now() + 18000
+    while (proc.exitCode === null && proc.signalCode === null && Date.now() < deadline) {
+      if (
+        !page.isClosed() &&
+        (await page
+          .locator('.dialog')
+          .isVisible()
+          .catch(() => false))
+      ) {
+        throw Error(
+          'Unexpected exit prompt: ' +
+            (await page
+              .locator('.dialog')
+              .innerText()
+              .catch(() => '')),
+        )
+      }
+      await pause(150)
+    }
+    assert.equal(proc.exitCode, 0, (seed ? 'Prior' : 'Upgraded') + ' application must exit normally')
   } finally {
     if (proc.exitCode === null) proc.kill()
     await exited
@@ -175,6 +208,6 @@ try {
   await dispose()
 }
 console.log(
-  'PASS upgrade · connection, SQLite data, script, history, theme, unexecuted draft' +
+  'PASS upgrade · connection, SQLite data, script, history, theme, unexecuted draft and cross-tab result comparison' +
     (vault ? ', system-encrypted PostgreSQL credentials' : ''),
 )

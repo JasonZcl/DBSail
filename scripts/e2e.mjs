@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import { createRequire } from 'node:module'
 import { statSync, readFileSync, readdirSync } from 'node:fs'
+import { productivity } from './e2e-productivity.mjs'
 import { appearance } from './e2e-appearance.mjs'
 import { testCatalog } from './e2e-catalog.mjs'
 import { testExplore } from './e2e-explore.mjs'
@@ -1292,6 +1293,23 @@ try {
   await launch()
   if (process.argv.includes('--appearance')) {
     await appearance({ page, app, desktop, stage, snap, row, cell, typeSql, key, dialog, mac })
+    assert.deepEqual(failures, [])
+  } else if (process.argv.includes('--productivity')) {
+    await productivity({
+      page,
+      stage,
+      snap,
+      row,
+      cell,
+      typeSql,
+      key,
+      dialog,
+      menu,
+      title,
+      btn,
+      receiveGenerated,
+      compact,
+    })
     assert.deepEqual(failures, [])
   } else if (process.argv.includes('--tools')) {
     await has(row(), '林知夏')

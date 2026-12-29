@@ -10,6 +10,13 @@ Double-click a cell to edit a table with a primary key, then press Enter to stag
 
 See [macOS.md](macOS.md) for the Mac development packages and [使用指南.md](使用指南.md) for the full Chinese guide.
 
+## Work faster with SQL
+
+- Choose **Edit → Personal SQL templates** to turn selected SQL into a private template. Give it a shortcut, select an engine or all SQL engines and save. Type the shortcut and press Control+Space. Tab moves between `${name}` placeholders. Editing a name updates every linked occurrence. Inserting SQL never runs it.
+- Use **Result tools → Pin current result** before running a second query. Choose **Compare with pinned result** and select one or more unique, non-null key columns. Row-number matching follows the original query order. Only columns with matching names are compared. Duplicate names match by occurrence. Binary columns are skipped. Four results can be held in memory per window.
+- Open **Group and summarize** in Result tools, select grouping columns and a measure, and double-click a group to see its original rows. The tools work on the full set of rows already fetched, independently of grid search and pagination. For complete totals on a truncated query, use SQL aggregation.
+- In **Query history**, filter by connection, date, status and minimum duration. Search also matches error messages. Removing filtered entries leaves your database and saved scripts unchanged.
+
 ## Connect
 
 Choose **New connection → Fill from URL** to populate the form locally. DBSail supports single-host MySQL, MariaDB, PostgreSQL, MongoDB, Redis and Bolt URLs. JDBC URLs are supported for MySQL, MariaDB and PostgreSQL. Inspect the server, account, database and TLS settings before testing. This action replaces the server and authentication settings, clears the remember-password option and makes no network request. Avoid sharing URLs with embedded passwords.
@@ -31,6 +38,8 @@ Hover over a chart or use the arrow keys to inspect samples. Select a legend ent
 
 ## Platforms
 
-Windows users can extract the complete portable archive and launch `DBSail.exe`. On Apple silicon use the arm64 development build. Intel Macs use x64. Neither Mac build has an Apple Developer ID signature or notarization. See [macOS.md](macOS.md) for verification and local build instructions.
+Save your work, finish transactions and exit DBSail before upgrading. On 64-bit Windows, double-click `DBSail-0.7.0-windows-x64-setup.exe` and choose your language, folder and desktop shortcut. Updates reuse the registered folder. For the first upgrade from a 0.6.0 portable build, choose the folder containing `DBSail.exe` and `resources`. Removing DBSail in Windows Settings preserves the default workspace.
+
+For macOS 13 or newer, choose the `arm64.pkg` installer for Apple silicon or `x64.pkg` for Intel. The target is `/Applications/DBSail.app`. These builds lack publisher certificates and Apple notarization. The Mac packages have only been verified statically. See [macOS.md](macOS.md) for verification and local build instructions.
 
 For the standalone Web package, start `node web.cjs` inside `DBSail-Web` with Node.js 24.15 or a compatible newer version. To use DuckDB on platforms other than Windows x64, first run `npm ci --include=optional --ignore-scripts` in the extracted Web directory. Use the link printed in your terminal. Do not share the access key.

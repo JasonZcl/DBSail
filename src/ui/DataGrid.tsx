@@ -72,7 +72,8 @@ import {
   type TableTab,
 } from './state'
 import { loadTable, openTable, stage, runQuery, stageMany, undoGrid } from './workbench'
-import { filterCells, statusTone, uniqueNames, valText, visibleRows, widthFor } from './gridLogic'
+import { uniqueNames } from '../shared/results'
+import { filterCells, statusTone, valText, visibleRows, widthFor } from './gridLogic'
 import { rowRange, removeRows, bulkColumn } from './gridEdits'
 import { PasteModal } from './PasteModal'
 import { BatchUpdateModal, CommitModal, FilterModal, RowModal } from './GridModals'
@@ -116,8 +117,10 @@ interface Props {
   name: string
   schema?: string
   tab?: TableTab
+  drill?: (row: Cell[]) => void
+  cellTone?: (row: Cell[], column: number) => string
 }
-export default function DataGrid({ grid, profile, name, tab, schema: sourceSchema }: Props) {
+export default function DataGrid({ grid, profile, name, tab, drill, cellTone, schema: sourceSchema }: Props) {
   const p = profileBy(profile)!
   const schema = tab ? p.schema : sourceSchema
   const table = tab ? tableBy(profile, tab.table) : undefined
@@ -453,7 +456,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
       },
     ]
     const tables = get().catalogs[profile]?.tables ?? []
-    const source = !tab ? resultOrigin(tables, fields, r.cells, j) : undefined
+    const source = !tab && 'sql' in grid ? resultOrigin(tables, fields, r.cells, j) : undefined
     if (source) {
       const base = source.table.name
       entries.push(null)
@@ -700,13 +703,27 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
           </>
         )}
         <span className="grow" />
-        <IconButton
-          small
-          icon={RefreshCw}
-          title={tab ? tr('刷新数据') : tr('重新执行此结果的查询')}
-          disabled={busy}
-          onClick={() => refresh()}
-        />
+        {drill && (
+          <Button
+            small
+            tone="soft"
+            icon={Table2}
+            disabled={!active}
+            title={tr('选中一个分组后查看其原始行')}
+            onClick={() => active && drill(active.cells)}
+          >
+            {tr('查看明细')}
+          </Button>
+        )}
+        {(tab || 'sql' in grid) && (
+          <IconButton
+            small
+            icon={RefreshCw}
+            title={tab ? tr('刷新数据') : tr('重新执行此结果的查询')}
+            disabled={busy}
+            onClick={() => refresh()}
+          />
+        )}
         <MenuButton
           small
           tone="ghost"
@@ -896,6 +913,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
                         title={valText(value).slice(0, 600)}
                         className={cx(
                           'cell',
+                          cellTone?.(r.cells, j),
                           sel && 'selected',
                           isNumeric(f.type) && 'num',
                           modified && 'modified',
@@ -905,7 +923,7 @@ export default function DataGrid({ grid, profile, name, tab, schema: sourceSchem
                           if (!isEditing) choose(r, j, e)
                         }}
                         onContextMenu={(e) => cellMenu(e, r, j)}
-                        onDoubleClick={() => startEdit(r, j)}
+                        onDoubleClick={() => (drill ? drill(r.cells) : startEdit(r, j))}
                       >
                         {isEditing ? (
                           <input

@@ -164,6 +164,12 @@ export function menus(): Record<string, MenuEntry[]> {
         disabled: !view,
         run: formatSql,
       },
+      {
+        text: tr('个人 SQL 模板'),
+        icon: FileCode2,
+        disabled: !sql || !view || nonSql,
+        run: () => sql && openModal({ kind: 'templates', tab: sql.id }),
+      },
       { text: tr('跳转到表结构'), key: 'F12', icon: Table2, disabled: !view, run: jumpToTable },
     ],
     [tr('查询')]: [

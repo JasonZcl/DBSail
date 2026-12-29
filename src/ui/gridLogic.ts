@@ -46,17 +46,6 @@ export function filterCells(
     )
   return filtered
 }
-export function uniqueNames(fields: Field[]) {
-  const taken = new Set<string>()
-  return fields.map((f, index) => {
-    const base = f.name || 'column_' + (index + 1)
-    let name = base,
-      i = 2
-    while (taken.has(name)) name = base + '_' + i++
-    taken.add(name)
-    return name
-  })
-}
 export function widthFor(f: Field) {
   const min = Math.min(350, Math.max(90, f.name.replace(/[^\x00-\xff]/g, 'ww').length * 8 + 59))
   if (/date|time/i.test(f.type) || /^(created_at|updated_at)$/i.test(f.name)) return Math.max(min, 198)

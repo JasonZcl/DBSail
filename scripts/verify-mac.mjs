@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { posix, join, resolve } from 'node:path'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { posix, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readEntry as buffer } from './mac-archive.mjs'
+import { readArchive, readEntry as buffer } from './mac-archive.mjs'
 import { createHash } from 'node:crypto'
 import plist from 'plist'
-import { readArchive } from './mac-archive.mjs'
-import { name, version, target } from './package-common.mjs'
+import { inspectInstaller } from './macos/installer.mjs'
+import { name, version, target, work } from './package-common.mjs'
 
 // Static checks complement native codesign on macOS. They do not assert a
 // trusted developer identity, a resource seal, notarization or launchability.
@@ -180,6 +181,19 @@ export async function verifyMac(file, arch) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  for (const arch of ['arm64', 'x64'])
-    await verifyMac(join(target, name + '-' + version + '-macos-' + arch + '.zip'), arch)
+  await mkdir(work, { recursive: true })
+  for (const arch of ['arm64', 'x64']) {
+    const stage = await mkdtemp(join(work, 'verify-mac-'))
+    try {
+      await inspectInstaller(
+        stage,
+        join(target, name + '-' + version + '-macos-' + arch + '.pkg'),
+        arch,
+        verifyMac,
+      )
+    } finally {
+      if (stage.startsWith(work + sep + 'verify-mac-'))
+        await rm(stage, { recursive: true, force: true, maxRetries: 4 })
+    }
+  }
 }

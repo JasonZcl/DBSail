@@ -1,4 +1,5 @@
-import { language, tr, rowCount, columnCount } from '../shared/i18n'
+import { HistoryPanel } from './HistoryPanel'
+import { language, tr, columnCount } from '../shared/i18n'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowRightLeft,
@@ -12,7 +13,6 @@ import {
   ChevronRight,
   ChevronsDownUp,
   CircleHelp,
-  Clock3,
   Code2,
   Copy,
   Database,
@@ -67,7 +67,7 @@ import {
   type Table,
 } from '../shared/model'
 import { recipes } from '../shared/demo'
-import { call, native, prettyMs } from './api'
+import { call, native } from './api'
 import { quote, tableName } from '../shared/sql'
 import { Button, cx, drag, Empty, EngineIcon, IconButton } from './primitives'
 import {
@@ -717,58 +717,6 @@ function Detail() {
           })}
         </div>
       )}
-    </div>
-  )
-}
-function HistoryPanel({ q }: { q: string }) {
-  const entries = useApp((s) => s.history)
-  const rows = entries.filter((r) => r.sql.toLowerCase().includes(q) || r.name.toLowerCase().includes(q))
-  return (
-    <div className="pane-list">
-      {!rows.length && (
-        <Empty
-          icon={Clock3}
-          title={q ? tr('没有匹配项') : tr('暂无查询记录')}
-          description={tr('手动运行的 SQL 会记录在这里。')}
-        />
-      )}
-      {rows.map((h) => (
-        <button
-          className="log-card"
-          key={h.id}
-          title={h.sql}
-          onClick={() =>
-            openSql(h.sql, profileBy(h.profile) ? h.profile : get().connection, tr('历史查询.sql'))
-          }
-          onContextMenu={(e) =>
-            context(e, [
-              { text: tr('复制 SQL'), icon: Copy, run: () => copyText(h.sql) },
-              {
-                text: tr('在编辑器中打开'),
-                icon: FileCode2,
-                run: () => openSql(h.sql, profileBy(h.profile) ? h.profile : get().connection),
-              },
-            ])
-          }
-        >
-          <span>
-            <i className={cx('dot', h.error ? 'fail' : 'online')} />
-            <strong className="truncate">{h.name}</strong>
-            <time>
-              {new Date(h.time).toLocaleString(language(), {
-                month: '2-digit',
-                day: '2-digit',
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
-            </time>
-          </span>
-          <code>{h.sql}</code>
-          <small>
-            {h.error ? tr('执行失败') : rowCount(h.count)} · {prettyMs(h.duration)}
-          </small>
-        </button>
-      ))}
     </div>
   )
 }

@@ -2,14 +2,29 @@
 
 中英文数据库工作台，支持 MySQL、MariaDB、PostgreSQL、SQLite、TiDB、CockroachDB、ClickHouse、DuckDB、SQL Server、Oracle、OceanBase（MySQL 模式）、seekdb、Redis、MongoDB、Elasticsearch、OpenSearch、Neo4j、QuestDB、Firebird 和 Prometheus，共 20 种数据库与数据服务连接。桌面版基于 Electron，浏览器版通过 Node.js 连接数据库。应用首次启动会创建含 520 笔模拟订单的本地 SQLite 示例库，无需外部账号即可体验查询与表格编辑。
 
-**版本 0.6.0** · [English quick start](docs/Quickstart.md) · [macOS](docs/macOS.md) · [使用指南](docs/使用指南.md) · [Web 与团队部署](docs/团队部署.md) · [验收记录](docs/验收记录.md)
+**版本 0.7.0** · [功能对照与差距](docs/功能对照.md) · [English quick start](docs/Quickstart.md) · [macOS](docs/macOS.md) · [使用指南](docs/使用指南.md) · [Web 与团队部署](docs/团队部署.md) · [验收记录](docs/验收记录.md)
 
-## 0.6.0 使用入口
+## 安装与覆盖更新
+
+在 `release/0.7.0/` 选择一个安装包。请先保存工作、结束未提交的事务并退出老版本。程序文件与默认工作区分开保存。
+
+| 系统 | 文件 | 升级方式 |
+| --- | --- | --- |
+| Windows x64 | `DBSail-0.7.0-windows-x64-setup.exe` | 双击后按向导安装。已安装的版本沿用原目录。第一次从 0.6.0 便携版升级时，可选原来包含 `DBSail.exe` 和 `resources` 的文件夹。 |
+| Apple 芯片 Mac | `DBSail-0.7.0-macos-arm64.pkg` | 在 macOS 安装器中更新 `/Applications/DBSail.app`。 |
+| Intel Mac | `DBSail-0.7.0-macos-x64.pkg` | 安装位置与 Apple 芯片版相同。 |
+
+本地构建的安装包没有发行者证书，Mac 包也没有公证。安装前用同目录的 `DBSail-0.7.0-SHA256SUMS.txt` 校验文件。Mac 包经过静态校验，仍需在对应硬件上验收。详见[使用指南](docs/使用指南.md)和[macOS 指南](docs/macOS.md)。
+
+## 常用入口
 
 | 想做什么 | 从哪里开始 |
 | --- | --- |
+| 执行两次查询并核对变化 | 结果工具 → 固定当前结果。重新查询，选择“与固定结果比对”。 |
+| 从订单明细看分类汇总 | 结果工具 → 分组统计。选择分组列和统计列，双击一行查看明细。 |
+| 用缩写输入常用 SQL | 编辑 → 个人 SQL 模板。保存模板后输入缩写，用 `Ctrl + Space` 补全。 |
+| 找出失败或耗时较长的查询 | 查询历史 → 筛选，选择连接、执行时间、状态、耗时，再按时间或行数排序。 |
 | 切换中英文与深浅色 | 顶栏的 EN / 中文立即切换语言。偏好设置可选浅色、深色、跟随系统。 |
-| 在 Mac 上使用 | 根据芯片选择 arm64 或 x64 开发包。当前包没有 Apple Developer ID 签名或公证，详见 [macOS 指南](docs/macOS.md)。 |
 | 粘贴连接地址 | 新建连接 → 从 URL 填写。在本地解析单主机地址，核对服务器、账号和 TLS 后再连接。 |
 | 查看监控指标 | 新建 Prometheus 连接。选择指标或输入 PromQL，按标签筛选，在趋势图和数据表格间切换。 |
 | 管理 Firebird 表 | 指定 Firebird 4 / 5 服务器和库别名，可浏览、编辑、导入、解释 SQL 并管理事务。 |
@@ -48,7 +63,7 @@
 
 ## 快速启动
 
-Mac 开发包详见 [macOS 指南](docs/macOS.md)，Windows x64 便携版完整解压后运行 `DBSail.exe`。独立 Web 包在解压目录执行 `node web.cjs`，打开终端显示的本机链接。Windows 包与 Web 包均预装 Windows x64 版 DuckDB 驱动。Mac 包预装对应架构的驱动。其他系统运行 Web 包时，如要使用 DuckDB，请先在解压后的 `DBSail-Web` 中执行 `npm ci --include=optional --ignore-scripts`，只安装当前平台的本机绑定。桌面、从桌面启动的本机浏览器版、独立 Web 版各自使用独立数据目录。
+独立 Web 包在解压目录执行 `node web.cjs`，打开终端显示的本机链接。Windows 包与 Web 包均预装 Windows x64 版 DuckDB 驱动。Mac 包预装对应架构的驱动。其他系统运行 Web 包时，如要使用 DuckDB，请先在解压后的 `DBSail-Web` 中执行 `npm ci --include=optional --ignore-scripts`，只安装当前平台的本机绑定。桌面、从桌面启动的本机浏览器版、独立 Web 版各自使用独立数据目录。
 
 从源码运行需要 Node.js 24.15 或兼容的更新版本、npm，以及可下载 Electron 运行时的网络。DuckDB 依赖平台专用包，安装时请保留可选依赖。以下命令适用于 Windows PowerShell。
 
@@ -69,11 +84,16 @@ npm.cmd start
 | `npm.cmd run e2e:explore` | 仅运行 `DBSAIL_E2E_CONFIG` 中的 Elasticsearch、OpenSearch、Neo4j、QuestDB、Firebird 和 Prometheus 界面测试。 |
 | `npm.cmd run e2e:team` | 使用 Chrome、OpenSSL 和临时证书验证 HTTPS 团队流程。 |
 | `npm.cmd run e2e:upgrade` | 让旧版与已构建的新版程序顺序打开同一临时工作区。须设置 `DBSAIL_PRIOR_EXE`，可用 `DBSAIL_EXE` 指定新版程序。 |
-| `npm.cmd run package` | 在 Windows 构建便携版、Web 包、源码包和校验清单，输出到 `release/<版本号>`。 |
+| `npm.cmd run package` | 在 Windows 生成 x64 安装程序，在 Mac 生成两种芯片的安装包。附带 SHA-256 清单，完成后不安装或启动应用。 |
+| `npm.cmd run test:installer` | 在 `work` 的隔离目录及独立注册表项中检查安装、回滚、修复、升级和卸载。设置 `DBSAIL_PRIOR_EXE` 可指定旧便携版。 |
+| `npm.cmd run package:extras` | 按需生成 Web 和源码压缩包。 |
+| `npm.cmd run e2e:productivity` | 在 Chrome 小窗口和 Electron 中验证模板、快照、分组、差异导出和历史筛选。 |
 | `npm.cmd run e2e:appearance` | 验证浏览器和桌面版的中英文、系统主题、深色模式、URL 填写与编辑状态。 |
-| `npm run package:mac` | 生成 macOS 开发压缩包，在 Mac 上可指定 `-- arm64` 或 `-- x64`。跨平台构建方式见 [macOS 指南](docs/macOS.md)。 |
-| `npm run verify:mac` | 校验两个 Mac 开发包的目标架构、签名页、执行权限、框架链接、资源和应用完整性。 |
+| `npm run package:mac` | 生成 macOS 安装包，在 Mac 上可指定 `-- arm64` 或 `-- x64`。跨平台构建方式见 [macOS 指南](docs/macOS.md)。 |
+| `npm run verify:mac` | 校验两个 Mac 安装包的目标架构、签名页、执行权限、框架链接、资源和应用完整性。 |
 | `npm.cmd run format` | 使用项目配置格式化代码。 |
+
+Windows 安装器使用 NSIS 3.13。构建脚本会优先校验 `work/tools/nsis-3.13.zip`，缺失时从官方镜像下载并核对 SHA-256。也可通过 `DBSAIL_MAKENSIS` 指定本机可信的 `makensis.exe`。打包不会在系统中安装 NSIS。
 
 PowerShell 以外的终端可用 `npm` 替换 `npm.cmd`。首次下载 Electron 需要访问对应版本的二进制分发站。若已有匹配版本的官方运行时压缩包，打包阶段可将 `DBSAIL_ELECTRON_ZIPS` 设为压缩包所在目录。
 
@@ -118,7 +138,7 @@ npm.cmd run e2e
 npm.cmd run e2e:team
 ```
 
-构建后可用 `node scripts/e2e.mjs --engines` 单独验收连接、DuckDB 备份恢复、参数和执行计划，加 `--desktop` 验收 Electron，加 `--compact` 验收 1024 × 690 的浏览器深色界面。全套验证覆盖连接测试、参数化查询、长查询取消与重连、暂存变更、冲突回滚、复合外键、只读限制、跨库复制、Excel 往返、结构比对、团队权限与历史隔离。界面测试在 `work` 下创建独立的临时用户目录和截图。发布包复验时可设置 `DBSAIL_EXE`、`DBSAIL_WEB_ENTRY` 和 `DBSAIL_USER_TOOL` 指向解压后的对应程序。
+构建后可用 `node scripts/e2e.mjs --engines` 单独验收连接、DuckDB 备份恢复、参数和执行计划，加 `--desktop` 验收 Electron，加 `--compact` 验收 1024 × 690 的浏览器深色界面。全套验证覆盖连接测试、参数化查询、长查询取消与重连、暂存变更、冲突回滚、复合外键、只读限制、跨库复制、Excel 往返、结构比对、团队权限与历史隔离。界面测试在 `work` 下创建独立的临时用户目录和截图。发布包复验时可设置 `DBSAIL_EXE`、`DBSAIL_WEB_ENTRY` 和 `DBSAIL_USER_TOOL` 指向安装目录或 Web 解压目录中的对应程序。
 
 可选的大表验收会在临时 SQLite 工作区生成 100 万条记录，验证 JSONL 导出、分批导回新表并逐行比对。随后取其中的 120,003 行，依次复制到新建的 DuckDB 文件和配置的可写测试实例，每次复制后按主键复核。测试需要本地可用空间，预留 2 GiB 以上。SSH 测试仅使用临时的本机跳板服务和测试身份。
 
@@ -160,7 +180,7 @@ Remove-Item Env:DBSAIL_SCALE
 
 ## 当前边界
 
-桌面提供 Windows x64 便携包和 macOS arm64、x64 开发包，未配置发行者签名或在线升级。当前版本在 Windows 实机验收，Mac 包使用静态校验，仍需在 Mac 实机确认启动与交互。SQL 静态提示基于本地结构和词法规则。PostgreSQL、SQL Server、Firebird 与 Oracle 的表 DDL 为依据元数据重建的参考文本。可视化比对和数据复制不涵盖所有数据库特定对象及约束。
+桌面提供 Windows x64 和 macOS arm64、x64 安装包，未配置发行者签名或在线升级。当前版本在 Windows 实机验收，Mac 包使用静态校验，仍需在 Mac 实机确认启动与交互。SQL 静态提示基于本地结构和词法规则。PostgreSQL、SQL Server、Firebird 与 Oracle 的表 DDL 为依据元数据重建的参考文本。可视化比对和数据复制不涵盖所有数据库特定对象及约束。
 
 Redis 和 MongoDB 使用只读直连，不提供脚本执行、写入、SQL 表间传输、集群发现或 SSH 隧道。MongoDB 扩展 JSON 只支持导出，不能原样导回文档库。
 

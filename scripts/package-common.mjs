@@ -16,6 +16,7 @@ export const name = pkg.productName
 export const version = pkg.version
 export const target = resolve('release', version)
 export const work = resolve('work')
+export const guides = ['使用指南.md', '验收记录.md', 'Quickstart.md', 'macOS.md', '功能对照.md']
 export const run = promisify(execFile)
 
 export async function checksum(file) {
@@ -27,8 +28,14 @@ export async function checksum(file) {
 export async function writeManifest() {
   const base = name + '-' + version + '-'
   const entries = []
-  for (const suffix of ['windows-x64', 'macos-arm64', 'macos-x64', 'web', 'source']) {
-    const file = base + suffix + '.zip'
+  for (const suffix of [
+    'windows-x64-setup.exe',
+    'macos-arm64.pkg',
+    'macos-x64.pkg',
+    'web.zip',
+    'source.zip',
+  ]) {
+    const file = base + suffix
     if (existsSync(join(target, file))) entries.push((await checksum(join(target, file))) + '  ' + file)
   }
   await writeFile(join(target, base + 'SHA256SUMS.txt'), entries.join('\n') + '\n')

@@ -1,7 +1,7 @@
 // Build a developer .app from the official Electron distribution. The Mac
 // framework symlinks must survive even when the host cannot create symlinks.
 import { createHash } from 'node:crypto'
-import { createReadStream, createWriteStream } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync } from 'node:fs'
 import { chmod, cp, mkdir, readFile, readdir, stat, symlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -11,7 +11,16 @@ import { downloadArtifact } from '@electron/get'
 import plist from 'plist'
 import yauzl from 'yauzl'
 import yazl from 'yazl'
-import { electronVersion, name, version, sealElectron, run, checksum } from './package-common.mjs'
+import {
+  electronVersion,
+  name,
+  version,
+  sealElectron,
+  run,
+  checksum,
+  work,
+  guides,
+} from './package-common.mjs'
 
 // Stored (uncompressed) ZIP entries can be fd-slicer streams whose
 // async iterator does not release a final short read on Node 24.
@@ -27,14 +36,35 @@ export function readEntry(stream) {
 
 const bundleId = 'com.dbsail.workbench'
 const mac = process.platform === 'darwin'
-const signTool = process.env.DBSAIL_RCODESIGN
+const toolCache = join(work, 'tools')
+let signTool = process.env.DBSAIL_RCODESIGN
+async function signer() {
+  if (signTool) return signTool
+  if (process.platform === 'win32') {
+    const cached = join(toolCache, 'apple-codesign-0.29.0', 'rcodesign.exe')
+    if (
+      existsSync(cached) &&
+      (await checksum(cached)) === '4763d9e8a66a01a5cff91ad77071ec8a7032f2ebd103ba78fccddab397bb5dea'
+    ) {
+      return (signTool = cached)
+    }
+  }
+  throw Error('Cross-building for macOS requires DBSAIL_RCODESIGN pointing to rcodesign.')
+}
 const framework = 'Frameworks/Electron Framework.framework/Versions/A/Electron Framework'
 
 async function runtime(arch) {
   const archive = 'electron-v' + electronVersion + '-darwin-' + arch + '.zip'
   const file = process.env.DBSAIL_ELECTRON_ZIPS
     ? resolve(process.env.DBSAIL_ELECTRON_ZIPS, archive)
-    : await downloadArtifact({ version: electronVersion, artifactName: 'electron', platform: 'darwin', arch })
+    : existsSync(join(toolCache, archive))
+      ? join(toolCache, archive)
+      : await downloadArtifact({
+          version: electronVersion,
+          artifactName: 'electron',
+          platform: 'darwin',
+          arch,
+        })
   const checks = JSON.parse(await readFile('node_modules/electron/checksums.json', 'utf8'))
   if ((await checksum(file)) !== checks[archive]) throw Error('Electron archive integrity mismatch · ' + arch)
   return file
@@ -69,10 +99,13 @@ async function unpackRuntime(arch, folder) {
       !['LICENSE', 'LICENSES.chromium.html', 'version'].includes(key)
     )
       throw Error('Unexpected Electron entry ' + key)
-    const relative = key
-      .replace(/^Electron\.app\//, name + '.app/')
-      .replaceAll('Electron Helper', name + ' Helper')
-      .replace('Contents/MacOS/Electron', 'Contents/MacOS/' + name)
+    if (key === 'version') return
+    const relative = key.startsWith('Electron.app/')
+      ? key
+          .replace(/^Electron\.app\//, name + '.app/')
+          .replaceAll('Electron Helper', name + ' Helper')
+          .replace('Contents/MacOS/Electron', 'Contents/MacOS/' + name)
+      : name + '.app/Contents/Resources/' + key
     const file = resolve(folder, relative)
     if (!file.startsWith(folder + sep)) throw Error('Invalid output path')
     if (locale) {
@@ -132,9 +165,8 @@ async function signBinary(binary, identifier, metadata) {
   }
   // Cross builds ad-hoc sign the modified Mach-O images, equivalent to the
   // local developer runtime. Release signing and notarization require macOS.
-  if (!signTool) throw Error('Cross-building for macOS requires DBSAIL_RCODESIGN pointing to rcodesign.')
   await run(
-    signTool,
+    await signer(),
     [
       'sign',
       '--digest',
@@ -219,6 +251,8 @@ export async function createMacArchive(stage, arch, prepared, destination) {
     )
     if (!mac) await signBinary(helper.binary, helper.identifier, helper.file)
   }
+  await writeFile(join(resources, 'THIRD_PARTY_NOTICES.txt'), notices)
+  for (const file of guides) await cp(join('docs', file), join(resources, file))
   const engine = join(contents, framework)
   await sealFramework(engine, integrity)
   if (mac) {
@@ -244,8 +278,5 @@ export async function createMacArchive(stage, arch, prepared, destination) {
     await signBinary(engine, plist.parse(await readFile(metadata, 'utf8')).CFBundleIdentifier, metadata)
     await signBinary(main.binary, main.identifier, main.file)
   }
-  await writeFile(join(folder, 'THIRD_PARTY_NOTICES.txt'), notices)
-  for (const file of ['使用指南.md', 'Quickstart.md', 'macOS.md'])
-    await cp(join('docs', file), join(folder, file))
   await archiveFolder(folder, destination, runtimeFiles)
 }

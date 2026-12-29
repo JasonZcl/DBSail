@@ -330,6 +330,15 @@ export interface Change {
   original?: Cell[]
   values: Record<string, Cell>
 }
+export interface SqlTemplate {
+  id: string
+  name: string
+  trigger: string
+  sql: string
+  engine?: Engine
+  updated: number
+}
+export type TemplateDraft = Omit<SqlTemplate, 'id' | 'updated'> & Partial<Pick<SqlTemplate, 'id' | 'updated'>>
 export interface Script {
   id: string
   name: string
@@ -459,6 +468,9 @@ export interface Requests {
   restore: [{ profile: Profile; source?: string }, Profile]
   ddl: [Id & { table: string }, string]
   transaction: [Id & { action: TxOp }, boolean]
+  templates: [undefined, SqlTemplate[]]
+  saveTemplate: [TemplateDraft, SqlTemplate[]]
+  deleteTemplate: [Pick<SqlTemplate, 'id' | 'updated'>, SqlTemplate[]]
   library: [undefined, Script[]]
   saveScript: [
     { id?: string; name: string; sql: string; shared: boolean; profileId?: string; updated?: number },
@@ -467,6 +479,7 @@ export interface Requests {
   deleteScript: [Id & { shared: boolean }, void]
   history: [undefined, HistoryEntry[]]
   clearHistory: [undefined, void]
+  removeHistory: [{ ids: string[] }, HistoryEntry[]]
 }
 export type Method = keyof Requests
 export type Params<M extends Method> = Requests[M][0]

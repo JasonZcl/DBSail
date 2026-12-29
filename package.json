@@ -1,7 +1,7 @@
 {
   "name": "dbsail",
   "productName": "DBSail",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "description": "DBSail Database Workbench",
@@ -13,6 +13,7 @@
   "scripts": {
     "pretest": "node scripts/build.mjs --server-only",
     "e2e:appearance": "npm run build && node scripts/e2e.mjs --appearance && node scripts/e2e.mjs --appearance --desktop",
+    "e2e:productivity": "npm run build && node scripts/e2e.mjs --productivity --compact && node scripts/e2e.mjs --productivity --desktop",
     "e2e:tools": "npm run build && node scripts/e2e.mjs --tools --compact && node scripts/e2e.mjs --tools --desktop",
     "e2e:explore": "npm run build && node scripts/e2e.mjs --explore && node scripts/e2e.mjs --explore --desktop",
     "e2e:upgrade": "node scripts/e2e-upgrade.mjs",
@@ -27,6 +28,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
     "package": "npm run build && node scripts/package.mjs",
+    "package:extras": "npm run build && node scripts/package.mjs --extras",
+    "test:installer": "npm run build && node scripts/package.mjs --test-installer",
     "package:mac": "npm run build && node scripts/package-mac.mjs",
     "verify:mac": "node scripts/verify-mac.mjs",
     "check": "npm run typecheck && npm test && npm run build"
@@ -86,7 +89,6 @@
     "plist": "^3.1.1",
     "png-to-ico": "^3.0.2",
     "prettier": "^3.10.3",
-    "resedit": "^3.1.1",
     "sharp": "^0.35.6",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",

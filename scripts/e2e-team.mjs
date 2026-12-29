@@ -126,12 +126,29 @@ try {
   }
   await write(alice, '私人查询', false, 'SELECT 17 AS private_test;')
   await write(alice, '订单总数', true, 'SELECT COUNT(*) AS total FROM orders;')
+  async function templates(page) {
+    await page.getByTitle('更多编辑器操作', { exact: true }).click()
+    await page.getByRole('menuitem', { name: '个人 SQL 模板' }).click()
+    await expect(page.locator('.templates-list')).toBeVisible()
+  }
+  await templates(alice)
+  await alice.getByLabel('模板名称').fill('私人工作表')
+  await alice.getByLabel('补全缩写').fill('privatetpl')
+  await alice.getByLabel('模板内容').fill('SELECT ${field} FROM ${name};')
+  await alice.getByRole('button', { name: '保存模板' }).click()
+  await expect(alice.locator('.templates-list')).toContainText('privatetpl')
+  await alice.keyboard.press('Escape')
   const bob = await visit('bob', true)
   await expect(bob.locator('html')).toHaveAttribute('lang', 'en')
   await expect(bob.locator('html')).toHaveAttribute('data-theme', 'dark')
   await expect(alice.locator('html')).toHaveAttribute('lang', 'zh-CN')
   await bob.locator('.language-button').click()
   await expect(bob.locator('html')).toHaveAttribute('lang', 'zh-CN')
+  await templates(bob)
+  await bob.getByTitle('刷新模板列表', { exact: true }).click()
+  await expect(bob.getByTitle('刷新模板列表', { exact: true })).toBeEnabled()
+  await expect(bob.locator('.templates-list button')).toHaveCount(0)
+  await bob.keyboard.press('Escape')
   await bob.getByRole('button', { name: '脚本库', exact: true }).click()
   const entries = bob.locator('.pane-list .script-item')
   await expect(entries).toHaveCount(1)
@@ -252,5 +269,5 @@ try {
   await dispose()
 }
 console.log(
-  'PASS HTTPS · two accounts, shared scripts, personal copies, history isolation, logout cancellation, transaction takeover and rollback',
+  'PASS HTTPS · two accounts, shared scripts, personal copies, template and history isolation, logout cancellation, transaction takeover and rollback',
 )

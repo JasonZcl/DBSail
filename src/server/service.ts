@@ -816,7 +816,7 @@ export class Service {
       const id = usesProfile ? a.profile?.id : method === 'resetDemo' ? DEMO_ID : a?.id
       const usesPair = method === 'transfer' || method === 'compareRows'
       const web = this.opts.mode !== 'desktop'
-      if (web && method !== 'deleteScript' && method !== 'saveScript') {
+      if (web && !['deleteScript', 'saveScript', 'deleteTemplate', 'saveTemplate'].includes(method)) {
         const reconnect = method === 'connect' && a.password === undefined && a.sshSecret === undefined
         for (const key of usesPair ? [a.source, a.target] : [id]) {
           if (!key) continue
@@ -946,6 +946,12 @@ export class Service {
         return this.compareRows(a)
       case 'transfer':
         return this.transfer(a)
+      case 'templates':
+        return this.store.templates()
+      case 'saveTemplate':
+        return this.store.saveTemplate(a)
+      case 'deleteTemplate':
+        return this.store.deleteTemplate(a)
       case 'library':
         return this.store.library()
       case 'saveScript':
@@ -954,6 +960,8 @@ export class Service {
         return this.store.deleteScript(a)
       case 'history':
         return this.store.history()
+      case 'removeHistory':
+        return this.store.removeHistory(a.ids)
       case 'clearHistory':
         return this.store.clearHistory()
       case 'apply':

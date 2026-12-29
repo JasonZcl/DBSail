@@ -76,6 +76,9 @@ export async function boot() {
     const info = await call('init')
     const [history, library] = await Promise.all([call('history'), call('library')])
     set({ info, profiles: info.profiles, history, library })
+    void call('templates')
+      .then((templates) => set({ templates }))
+      .catch(report)
     const pref = loadPrefs()
     const cached =
       pref.restore && info.mode !== 'team' ? safeParse<Workspace | null>(ns('workspace'), null) : null
@@ -155,7 +158,7 @@ export async function requestClose() {
   if (native) return native.action('quit')
   // Confirm before invalidating the session. Do not present a second
   // beforeunload dialog once the user has deliberately signed out.
-  set({ signingOut: true })
+  set({ signingOut: true, snapshots: [], templates: [] })
   await logout()
 }
 export function hasRisk() {
@@ -660,6 +663,8 @@ export async function runQuery(
   const p = profileBy(tab.profile)
   if (!p) return
   const view = editor.tab === tab.id ? editor.current : undefined
+  if (!previous && mode !== 'all' && view && view.state.selection.ranges.length > 1)
+    return toast(tr('当前有多个选区，请保留一个选区后执行'), 'info')
   const text = view?.state.doc.toString() ?? tab.sql
   const sel = view?.state.selection.main
   const pos = sel?.head ?? 0

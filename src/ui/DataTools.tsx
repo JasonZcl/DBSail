@@ -33,7 +33,7 @@ import { call, download, message, readFile, saveGenerated, native } from './api'
 import { connect, disconnect, job, openTable, refresh, invalidatePages } from './workbench'
 import { BulkProgress } from './BulkProgress'
 import { MetaTable } from './TablePane'
-import { uniqueNames } from './gridLogic'
+import { uniqueNames } from '../shared/results'
 
 type BackupOpts = Extract<ModalType, { kind: 'backup' }>
 type DocumentExportOpts = Extract<ModalType, { kind: 'mongoExport' | 'indexExport' }>

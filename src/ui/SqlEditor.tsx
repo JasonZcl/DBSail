@@ -32,6 +32,7 @@ import {
   closeBracketsKeymap,
   completionKeymap,
   snippetCompletion,
+  snippet,
   type CompletionContext,
   type Completion,
 } from '@codemirror/autocomplete'
@@ -273,6 +274,23 @@ function language(engine: Engine, catalog?: Catalog): Extension {
       },
     ]),
   )
+  const builtins = [
+    snippetCompletion(limitSelect(engine, 'SELECT ${*} FROM ${table} WHERE ${condition}', 100) + ';', {
+      label: 'sel',
+      detail: tr('查询模板'),
+      type: 'snippet',
+    }),
+    snippetCompletion('INSERT INTO ${table} (${columns}) VALUES (${values});', {
+      label: 'ins',
+      detail: tr('插入模板'),
+      type: 'snippet',
+    }),
+    snippetCompletion('UPDATE ${table} SET ${column} = ${value} WHERE ${id} = ${key};', {
+      label: 'upd',
+      detail: tr('更新模板'),
+      type: 'snippet',
+    }),
+  ]
   const source = (ctx: CompletionContext) => {
     const word = ctx.matchBefore(/[\w$\u4e00-\u9fff]*/)
     if (!word) return null
@@ -280,24 +298,20 @@ function language(engine: Engine, catalog?: Catalog): Extension {
     if (word.from === word.to && !ctx.explicit && !/(?:\.|JOIN\s+)$/i.test(before)) return null
     const text = ctx.state.sliceDoc(Math.max(0, ctx.pos - 5000), ctx.pos + 2500)
     const options = schemaHints(text, before, tables, engine)
-    if (!before.endsWith('.'))
-      options.push(
-        snippetCompletion(limitSelect(engine, 'SELECT ${*} FROM ${table} WHERE ${condition}', 100) + ';', {
-          label: 'sel',
-          detail: tr('查询模板'),
+    if (!before.endsWith('.')) {
+      for (const t of get().templates) {
+        if (t.engine && engine !== t.engine) continue
+        // Parse the chosen template once, never the whole library while typing.
+        options.push({
+          label: t.trigger,
+          detail: t.name,
           type: 'snippet',
-        }),
-        snippetCompletion('INSERT INTO ${table} (${columns}) VALUES (${values});', {
-          label: 'ins',
-          detail: tr('插入模板'),
-          type: 'snippet',
-        }),
-        snippetCompletion('UPDATE ${table} SET ${column} = ${value} WHERE ${id} = ${key};', {
-          label: 'upd',
-          detail: tr('更新模板'),
-          type: 'snippet',
-        }),
-      )
+          boost: 18,
+          apply: (view, completion, from, to) => snippet(t.sql)(view, completion, from, to),
+        })
+      }
+      options.push(...builtins)
+    }
     return { from: word.from, options, validFor: /^[\w$\u4e00-\u9fff]*$/ }
   }
   return [
@@ -370,6 +384,7 @@ function extensions(tab: ScriptTab, engine: Engine, catalog?: Catalog): Extensio
   return [
     EditorState.phrases.of(phrases),
     EditorState.tabSize.of(2),
+    EditorState.allowMultipleSelections.of(true),
     indentUnit.of('  '),
     history(),
     lineNumbers(),
