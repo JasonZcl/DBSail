@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { spawnNode } from './bridge'
-import { startWeb } from './http'
+import { startWeb } from './web/http'
 
 const env = process.env
 async function run() {

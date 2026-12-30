@@ -637,6 +637,19 @@
   padding: 10px 25px 18px;
   text-align: center;
 }
+.support-info {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--body);
+  font-size: 12px;
+  padding: 10px;
+  line-height: 1.7;
+  width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 .about p {
   margin-top: 8px;
   color: var(--muted);
@@ -1635,9 +1648,25 @@
   flex-direction: column;
   gap: 12px;
 }
-.table-usages .dialog-body > input {
-  margin: 0;
+.usage-search {
+  display: flex;
+  gap: 10px;
+  align-items: center;
   flex: none;
+}
+.usage-search input {
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+}
+.usage-search .btn {
+  flex: none;
+}
+.usage-path {
+  color: var(--muted);
+}
+.view-usage:has(.usage-path) > svg {
+  color: var(--purple);
 }
 .table-usages footer small {
   margin-right: auto;
@@ -1714,4 +1743,73 @@
 .usage-empty {
   text-align: center;
   padding: 24px;
+}
+
+.production-check {
+  display: grid;
+  gap: 9px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--red) 32%, var(--line));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--red) 5%, var(--surface));
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.production-check label,
+.production-address,
+.production-address strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.production-address {
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  color: var(--body);
+  max-height: 66px;
+  overflow: auto;
+}
+.production-address strong {
+  color: var(--red);
+  gap: 5px;
+}
+.production-check bdi {
+  user-select: text;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.production-check label {
+  flex-wrap: wrap;
+}
+.production-check label bdi {
+  padding-left: 4px;
+  font-weight: 650;
+  color: var(--text);
+}
+.production-input {
+  position: relative;
+  flex: 1 1 165px;
+  min-width: 0;
+}
+.production-input input {
+  width: 100%;
+  padding-right: 28px;
+}
+.production-input svg {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--green);
+  pointer-events: none;
+}
+.review-dialog .production-check {
+  border-width: 0 0 1px;
+  border-radius: 0;
+  max-height: min(22vh, 170px);
+  flex: none;
+  overflow: auto;
+  padding: 8px 16px;
+  margin-top: 0;
 }

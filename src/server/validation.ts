@@ -1,10 +1,10 @@
-import { templateSize, triggerPattern } from '../shared/templates'
-import { validSessionId } from '../shared/connectionScope'
+import { templateSize, triggerPattern } from '../shared/sql/templates'
+import { validSessionId } from '../shared/connections/connectionScope'
 import { tr } from '../shared/i18n'
 import { z } from 'zod'
-import { mongoQueryLimit, mongoPageLimit } from '../shared/mongo'
-import { redisTypes } from '../shared/redis'
-import { validLabel, metricRanges } from '../shared/metrics'
+import { mongoQueryLimit, mongoPageLimit } from '../shared/explore/mongo'
+import { redisTypes } from '../shared/explore/redis'
+import { validLabel, metricRanges } from '../shared/explore/metrics'
 import {
   engines,
   MAX_BATCH,
@@ -21,6 +21,7 @@ const id = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/)
 const sourceOnly = z.object({ id })
 const sessionId = z.string().refine(validSessionId)
 const identity = z.object({ id: sessionId })
+const confirmedTarget = z.string().min(1).max(32768).optional()
 const cell = z.union([z.string(), z.number(), z.boolean(), z.null()])
 const nonempty = str.min(1)
 const file = z
@@ -74,10 +75,26 @@ const create = z
   .max(1000)
   .optional()
 const table = identity.extend({ table: nonempty })
+// Column names are data. Object-backed schema parsers can silently omit a
+// column named "__proto__". Validate name/value pairs and rebuild own fields.
+const keyValue = z.tuple([nonempty, cell])
+const distinctNames = (pairs: [string, unknown][]) =>
+  new Set(pairs.map(([name]) => name)).size === pairs.length
+const changeFields = z.preprocess(
+  (raw) => (raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.entries(raw) : raw),
+  z
+    .array(keyValue)
+    .refine(distinctNames)
+    .transform((items) => Object.fromEntries(items)),
+)
+const layout = z
+  .string()
+  .min(1)
+  .max(4 * 1024 * 1024)
 const changes = z.object({
   action: z.enum(['insert', 'update', 'delete']),
   original: z.array(cell).optional(),
-  values: z.record(str, cell),
+  values: changeFields,
 })
 const filter = z.object({ column: nonempty, op: z.enum(Object.keys(operators)), value: z.string().max(8192) })
 const sortColumn = z.object({ column: nonempty, desc: z.boolean() })
@@ -219,6 +236,7 @@ export const validators: Record<Method, z.ZodType> = {
     .strict(),
   resetDemo: empty,
   execute: identity.extend({
+    confirmedTarget,
     object: nonempty.optional(),
     sql: z.string().min(1).max(MAX_SQL),
     maxRows: z.number().int().min(1).max(MAX_QUERY),
@@ -234,9 +252,20 @@ export const validators: Record<Method, z.ZodType> = {
   cancel: identity.extend({ taskId: z.string().uuid().optional() }),
   progress: identity,
   browse,
-  apply: table.extend({ changes: z.array(changes).min(1).max(1000) }),
+  reviewRows: table
+    .extend({
+      keys: z.array(z.array(keyValue).min(1).max(512).refine(distinctNames)).min(1).max(1000),
+      layout,
+    })
+    .strict(),
+  apply: table.extend({
+    confirmedTarget,
+    changes: z.array(changes).min(1).max(1000),
+    layout: layout.optional(),
+  }),
   beginImport: table
     .extend({
+      confirmedTarget,
       create,
       columns: z.array(nonempty).min(1).max(1000),
       expected: z.number().int().min(1).max(MAX_TRANSFER),
@@ -254,6 +283,7 @@ export const validators: Record<Method, z.ZodType> = {
     .strict(),
   abortImport: identity.extend({ token: z.uuid() }).strict(),
   import: table.extend({
+    confirmedTarget,
     create,
     columns: z.array(nonempty).min(1),
     rows: z.array(z.array(cell)).min(1).max(MAX_BATCH),
@@ -273,6 +303,7 @@ export const validators: Record<Method, z.ZodType> = {
   }),
   compareRows: z.object({ source: sessionId, table: nonempty, target: sessionId, destination: nonempty }),
   transfer: z.object({
+    confirmedTarget,
     source: sessionId,
     table: nonempty,
     target: sessionId,
@@ -287,8 +318,14 @@ export const validators: Record<Method, z.ZodType> = {
     expected: z.number().int().min(1).max(MAX_TRANSFER).optional(),
   }),
   ddl: table,
-  viewUsage: table.extend({ table: nonempty.refine((name) => !name.includes('\0')) }).strict(),
-  transaction: identity.extend({ action: z.enum(['begin', 'commit', 'rollback']) }),
+  viewUsage: table
+    .extend({
+      table: catalogName,
+      trace: z.boolean().optional(),
+      schemas: z.array(catalogName).max(4096).optional(),
+    })
+    .strict(),
+  transaction: identity.extend({ confirmedTarget, action: z.enum(['begin', 'commit', 'rollback']) }),
   templates: empty,
   saveTemplate: z
     .object({

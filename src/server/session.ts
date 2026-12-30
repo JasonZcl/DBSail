@@ -1,12 +1,13 @@
 import { canSwitchDatabase, hasSchemas, type DatabaseDirectory } from '../shared/model'
-import { viewEvidence, type CatalogRead } from './viewUsage'
-import { findObjects } from './objectSearch'
-import { objectScope } from '../shared/sql'
+import { viewEvidence, type CatalogRead } from './catalog/viewUsage'
+import { findObjects } from './catalog/objectSearch'
+import { objectScope } from '../shared/sql/statements'
 import { tr } from '../shared/i18n'
+import { productionTarget } from '../shared/connections/production'
 import { randomBytes } from 'node:crypto'
-import { columnProblem, valueFields, valueScope, summarizeMatches } from '../shared/catalogTools'
-import { compareTables } from './match'
-import { copySql } from '../shared/copy'
+import { columnProblem, valueFields, valueScope, summarizeMatches } from '../shared/catalog/catalogTools'
+import { compareTables } from './data/match'
+import { copySql } from '../shared/data/copy'
 import {
   type Catalog,
   type Cell,
@@ -30,6 +31,9 @@ import {
 import {
   bindStatement,
   changeSql,
+  editLayout,
+  reviewGroupSize,
+  reviewRowsSql,
   findColumn,
   isDDL,
   isMysql,
@@ -42,24 +46,24 @@ import {
   verb,
   warning,
   isBinary,
-} from '../shared/sql'
+} from '../shared/sql/statements'
 import type { PullRows } from './bridge'
-import { Tunnel } from './ssh'
+import { Tunnel } from './connections/ssh'
 import { Driver, EMPTY, rowCost, cell } from './drivers/base'
-import { MyDriver } from './drivers/mysql'
-import { PgDriver } from './drivers/postgres'
-import { SqliteDriver } from './drivers/sqlite'
-import { DuckDriver } from './drivers/duckdb'
-import { OracleDriver } from './drivers/oracle'
-import { SqlServerDriver } from './drivers/sqlserver'
-import { ClickHouseDriver } from './drivers/clickhouse'
-import { SearchDriver } from './drivers/search'
-import { PrometheusDriver } from './drivers/prometheus'
-import { NeoDriver } from './drivers/neo4j'
-import { FirebirdDriver } from './drivers/firebird'
-import { QuestDriver } from './drivers/questdb'
-import { MongoDriver } from './drivers/mongodb'
-import { RedisDriver } from './drivers/redis'
+import { MyDriver } from './drivers/sql/mysql'
+import { PgDriver } from './drivers/sql/postgres'
+import { SqliteDriver } from './drivers/sql/sqlite'
+import { DuckDriver } from './drivers/sql/duckdb'
+import { OracleDriver } from './drivers/sql/oracle'
+import { SqlServerDriver } from './drivers/sql/sqlserver'
+import { ClickHouseDriver } from './drivers/sql/clickhouse'
+import { SearchDriver } from './drivers/explore/search'
+import { PrometheusDriver } from './drivers/explore/prometheus'
+import { NeoDriver } from './drivers/explore/neo4j'
+import { FirebirdDriver } from './drivers/sql/firebird'
+import { QuestDriver } from './drivers/sql/questdb'
+import { MongoDriver } from './drivers/explore/mongodb'
+import { RedisDriver } from './drivers/explore/redis'
 
 const drivers = {
   sqlite: SqliteDriver,
@@ -117,6 +121,15 @@ export function errorText(err: unknown) {
   if (text.includes('ENOTFOUND')) return tr('找不到主机，请检查主机地址。')
   if (/self.signed certificate/i.test(text)) return tr('服务器证书不受信任，请在连接设置里配置 CA 证书。')
   return text.slice(0, 3000)
+}
+export class ChangeError extends Error {
+  constructor(
+    message: string,
+    readonly index: number,
+    readonly conflict = false,
+  ) {
+    super(message)
+  }
 }
 export class Session {
   readonly db: Driver
@@ -189,7 +202,16 @@ export class Session {
       const schema = args.schema ?? ''
       if (hasSchemas(engine) && (!schema || !directory.schemaStats.some((s) => s.name === schema)))
         throw Error(tr('架构「{0}」不存在或当前账号没有使用权限。', schema))
-      return { directory, views: await viewEvidence(this.db, args.database, schema, args.viewTarget) }
+      const allowed = args.schemas && new Set(args.schemas)
+      const schemas =
+        engine === 'postgres' && args.trace
+          ? directory.schemaStats.map((s) => s.name).filter((name) => !allowed || allowed.has(name))
+          : undefined
+      if (schemas && !schemas.includes(schema)) throw Error(tr('当前架构未包含在所选范围中。'))
+      return {
+        directory,
+        views: await viewEvidence(this.db, args.database, schema, args.viewTarget, args.trace, schemas),
+      }
     }
     if (args.search) return { directory, matches: await findObjects(this.db, args.database, args.search) }
     if (!hasSchemas(engine)) {
@@ -263,6 +285,10 @@ export class Session {
   private assertWrite() {
     if (this.p.readOnly || queryOnly(this.p.engine)) throw new Error(tr('此连接为只读，不能写入数据'))
     if (this.failedTx) throw new Error(tr('当前事务已出错，请先回滚'))
+  }
+  private checkProduction(confirmedTarget?: string, table?: string) {
+    if (productionTarget(this.p, table) !== confirmedTarget)
+      throw Error(tr('生产环境目标未确认或已更改，本次未写入。请重新核对连接、数据库和架构。'))
   }
   private checkCanceled() {
     if (this.canceled) throw new Error(tr('操作已取消'))
@@ -409,8 +435,10 @@ export class Session {
         ].includes(cmd)
       )
         throw new Error(tr('此操作可能隐式提交事务，请先提交或回滚'))
-      if (!args.approved && !args.explain && warning(s, this.p.env === 'prod'))
-        throw new Error(tr('请确认高风险语句后再执行'))
+      if (!args.explain && warning(s, this.p.env === 'prod')) {
+        if (!args.approved) throw new Error(tr('请确认高风险语句后再执行'))
+        this.checkProduction(args.confirmedTarget, args.object)
+      }
     }
     const prepared = statements.map((s) => bindStatement(this.p.engine, s, args.parameters))
     const reply: QueryReply = { results: [], transaction: this.tx, schemaChanged: false }
@@ -459,7 +487,7 @@ export class Session {
     }
     return reply
   }
-  async transaction(action: TxOp) {
+  async transaction(action: TxOp, confirmedTarget?: string) {
     if (action === 'begin') {
       if (this.tx) throw new Error(tr('事务已开启'))
       this.assertWrite()
@@ -468,6 +496,7 @@ export class Session {
     } else {
       if (!this.tx) throw new Error(tr('没有正在进行的事务'))
       if (action === 'commit' && this.failedTx) throw new Error(tr('事务发生过错误，请回滚后重试'))
+      if (action === 'commit') this.checkProduction(confirmedTarget)
       try {
         if (action !== 'rollback' || !(this.db instanceof SqliteDriver) || this.db.inTransaction)
           await this.db.transaction(action)
@@ -544,22 +573,75 @@ export class Session {
       type: c.type,
       binary: !!grid.fields[i]?.binary || isBinary(c.type),
     }))
-    return { ...grid, count, sql: pageSql(this.p.engine, table, args, true).sql, duration: elapsed(start) }
+    return {
+      ...grid,
+      editLayout: editLayout(table),
+      count,
+      sql: pageSql(this.p.engine, table, args, true).sql,
+      duration: elapsed(start),
+    }
+  }
+  private editTable(name: string, layout?: string) {
+    const table = this.table(name)
+    if (layout !== undefined && editLayout(table) !== layout)
+      throw new Error(tr('表结构已变化，无法继续处理原来的暂存记录。'))
+    return table
+  }
+  private async reviewRows(args: Params<'reviewRows'>) {
+    const table = this.editTable(args.table, args.layout)
+    const pk = table.columns.flatMap((c, i) => (c.pk ? [i] : []))
+    const width = reviewGroupSize(pk.length)
+    const ids = args.keys.map((key) => JSON.stringify(key.map(([, v]) => v)))
+    if (new Set(ids).size !== ids.length) throw Error(tr('请勿重复核对同一主键。'))
+    const result: (Cell[] | null)[] = []
+    let bytes = 0
+    for (let start = 0; start < args.keys.length; start += width) {
+      this.checkCanceled()
+      const keys = args.keys.slice(start, start + width)
+      const { sql, params } = reviewRowsSql(this.p.engine, table, keys)
+      const grid = await this.readInSession(() => this.db.query(sql, params, keys.length + 1))
+      if (grid.more) throw Error(tr('核对结果过大，请逐行核对。'))
+      const order = ids.slice(start, start + width)
+      const needed = new Set(order)
+      const rows = new Map<string, Cell[]>()
+      // Servers may reorder rows or match different keys via collation and
+      // implicit casts. Never replace a baseline with an inexact match.
+      for (const row of grid.rows) {
+        const identity = JSON.stringify(pk.map((i) => row[i]))
+        if (row.length !== table.columns.length || !needed.has(identity))
+          throw Error(tr('返回的主键与原值不同，无法合并。'))
+        if (rows.has(identity)) throw Error(tr('主键未能定位到唯一记录，无法合并。'))
+        bytes += rowCost(row)
+        if (bytes > MAX_BYTES) throw Error(tr('核对结果过大，请逐行核对。'))
+        rows.set(identity, row)
+      }
+      for (const id of order) result.push(rows.get(id) ?? null)
+    }
+    return result
   }
   async apply(args: Params<'apply'>) {
     this.assertWrite()
-    const table = this.table(args.table)
+    this.checkProduction(args.confirmedTarget, args.table)
+    const table = this.editTable(args.table, args.layout)
     if (table.transactional === false) throw new Error(tr('目标表不支持事务，无法安全提交表格变更'))
     if (!args.changes.length || args.changes.length > 1000) throw new Error(tr('每次可提交 1 至 1000 条变更'))
     return this.atomic(async () => {
       for (const [i, change] of args.changes.entries()) {
         this.checkCanceled()
-        const { sql, params } = changeSql(this.p.engine, table, change)
-        const result = await this.db.query(sql, params)
-        if (result.warningCount)
-          throw new Error(tr('数据库报告写入警告，已停止以避免数据截断。请检查字段定义。'))
-        if (result.affected !== 1)
-          throw new Error(tr('第 {0} 项没有匹配到唯一的原始记录，可能已被修改。请刷新后重试。', i + 1))
+        try {
+          const { sql, params } = changeSql(this.p.engine, table, change)
+          const result = await this.db.query(sql, params)
+          if (result.warningCount)
+            throw new Error(tr('数据库报告写入警告，已停止以避免数据截断。请检查字段定义。'))
+          if (result.affected !== 1) {
+            if (change.action !== 'insert' && result.affected === 0)
+              throw new ChangeError(tr('第 {0} 项没有匹配到原始记录，可能已被修改或删除。', i + 1), i, true)
+            throw new ChangeError(tr('第 {0} 项影响的记录数异常，已停止写入。', i + 1), i)
+          }
+        } catch (error) {
+          if (error instanceof ChangeError) throw error
+          throw new ChangeError(tr('第 {0} 项写入失败。{1}', i + 1, errorText(error)), i)
+        }
       }
       return args.changes.length
     })
@@ -635,15 +717,21 @@ export class Session {
           true,
         )
       : undefined
-    return this.writeRows({ table: args.destination, columns, create: args.create }, pull, args, local)
+    return this.writeRows(
+      { table: args.destination, columns, create: args.create, confirmedTarget: args.confirmedTarget },
+      pull,
+      args,
+      local,
+    )
   }
   private async writeRows(
-    args: Pick<Params<'import'>, 'table' | 'columns' | 'create'>,
+    args: Pick<Params<'import'>, 'table' | 'columns' | 'create' | 'confirmedTarget'>,
     pull: PullRows,
     transfer?: Pick<Transfer, 'limit' | 'expected'>,
     local?: { sql: string; params: Cell[] },
   ) {
     this.assertWrite()
+    this.checkProduction(args.confirmedTarget, args.table)
     const e = this.p.engine
     const { columns, create } = args
     const scope = objectScope(this.p, this.schema)
@@ -817,7 +905,7 @@ export class Session {
     }
     if (this.db instanceof MyDriver) {
       const targets = new Set<string>()
-      if (['ddl', 'browse', 'findValue', 'apply', 'startRead', 'describe'].includes(method))
+      if (['ddl', 'browse', 'findValue', 'reviewRows', 'apply', 'startRead', 'describe'].includes(method))
         targets.add(args.table)
       if (method === 'execute' && args.object) targets.add(args.object)
       if (method === 'receive' && args.source === args.target) targets.add(args.table)
@@ -842,7 +930,7 @@ export class Session {
       case 'execute':
         return this.execute(args)
       case 'transaction':
-        return this.transaction(args.action)
+        return this.transaction(args.action, args.confirmedTarget)
       case 'findValue':
         return this.findValue(args)
       case 'browse':
@@ -853,6 +941,8 @@ export class Session {
         return this.readInSession(() => viewEvidence(this.db, this.p.database, 'main', args.table))
       case 'ddl':
         return this.readInSession(() => this.ddl(args.table))
+      case 'reviewRows':
+        return this.reviewRows(args)
       case 'apply':
         return this.apply(args)
       case 'restore':

@@ -1,7 +1,8 @@
-import { objectScope } from '../shared/sql'
-import { sourceId, rebaseTarget, targetLabel } from '../shared/connectionScope'
-import { mergeSourceTree } from './catalogTree'
+import { objectScope } from '../shared/sql/statements'
+import { sourceId, rebaseTarget, targetLabel } from '../shared/connections/connectionScope'
+import { mergeSourceTree } from './catalog/catalogTree'
 import { tr } from '../shared/i18n'
+import { productionTarget, productionNotice } from '../shared/connections/production'
 import { call, message, native, logout, readFile, RequestError, safeParse, uid, download } from './api'
 import {
   activeTab,
@@ -28,6 +29,7 @@ import {
   tabWithChanges,
   toast,
   type ScriptTab,
+  type State,
   type Tab,
   type TableSection,
   type TableTab,
@@ -47,10 +49,10 @@ import {
   type Script,
   type TxOp,
 } from '../shared/model'
-import { nextEdits, stepEdits, type Edits } from './gridEdits'
+import { nextEdits, stepEdits, type Edits } from './grid/edit/gridEdits'
 import { sampleQuery } from '../shared/demo'
-import { currentStatement, isRead, tableName, limitSelect, splitSql, warning } from '../shared/sql'
-import { editor } from './editorBridge'
+import { currentStatement, isRead, tableName, limitSelect, splitSql, warning } from '../shared/sql/statements'
+import { editor } from './query/editorBridge'
 
 export { invalidatePages } from './state'
 type Draft = {
@@ -66,7 +68,7 @@ type Workspace = { drafts: Draft[]; active: number }
 export function saveWorkspace() {
   const { prefs, info, tabs, active } = get()
   if (!info || !prefs.restore || info.mode === 'team') return
-  const queries = tabs.filter((t): t is ScriptTab => t.kind === 'sql')
+  const queries = tabs.filter((t): t is ScriptTab => t.kind === 'sql' && !t.temporary)
   const drafts = queries.map((t) => ({
     profile: savedKey(t.profile),
     title: tabTitle(t),
@@ -78,6 +80,34 @@ export function saveWorkspace() {
   }))
   return storeItem('workspace', { drafts, active: queries.findIndex((t) => t.id === active) })
 }
+async function loadCollections() {
+  const storageWarnings: State['storageWarnings'] = {}
+  const failed = (collection: keyof State['storageWarnings']) => (e: unknown) => {
+    // Only isolate an unreadable local collection. Authentication and
+    // transport failures still prevent opening an incomplete session.
+    if (!(e instanceof RequestError) || e.code !== 'WORKSPACE_FILE') throw e
+    storageWarnings[collection] = message(e)
+    return []
+  }
+  const [history, library, templates] = await Promise.all([
+    call('history').catch(failed('history')),
+    call('library').catch(failed('library')),
+    call('templates').catch(failed('templates')),
+  ])
+  return { history, library, templates, storageWarnings }
+}
+export async function retryCollections() {
+  try {
+    const next = await loadCollections()
+    set(next)
+    if (!Object.keys(next.storageWarnings).length) toast(tr('工作区文件已重新加载'))
+  } catch (e) {
+    report(e)
+  }
+}
+export function openDataDirectory() {
+  return native?.action('open-data-directory').catch(report)
+}
 let booting = false
 export async function boot() {
   if (booting) return
@@ -85,11 +115,9 @@ export async function boot() {
   try {
     set({ auth: false, startupError: undefined })
     const info = await call('init')
-    const [history, library] = await Promise.all([call('history'), call('library')])
-    set({ info, profiles: info.profiles, history, library })
-    void call('templates')
-      .then((templates) => set({ templates }))
-      .catch(report)
+    const collections = await loadCollections()
+    const { library } = collections
+    set({ info, profiles: info.profiles, ...collections })
     const pref = loadPrefs()
     const cached =
       pref.restore && info.mode !== 'team' ? safeParse<Workspace | null>(ns('workspace'), null) : null
@@ -103,7 +131,7 @@ export async function boot() {
           library.find((s) => s.id === d.scriptId),
         ),
         autoTitle: d.autoTitle,
-        saved: d.saved ?? d.sql,
+        saved: typeof d.saved === 'string' ? d.saved : d.sql,
         pinned: !!d.pinned,
       }))
     const demo = sqlTab(DEMO_ID, tr('订单查询.sql'), sampleQuery)
@@ -147,6 +175,12 @@ function exitWarnings(written?: boolean) {
     s.tabs.some((t) => t.kind === 'sql' && tabWithChanges(t))
   )
     effects.push(tr('未保存的 SQL 草稿会丢失。'))
+  if (
+    s.prefs.restore &&
+    s.info?.mode !== 'team' &&
+    s.tabs.some((t) => t.kind === 'sql' && t.temporary && tabWithChanges(t))
+  )
+    effects.push(tr('临时查询中未保存的 SQL 会丢失。'))
   if (s.tabs.some((t) => t.kind === 'table' && tabWithChanges(t)))
     effects.push(tr('表格中暂存的更改会丢失。'))
   if (Object.values(s.tx).some(Boolean)) effects.push(tr('未提交的事务将回滚。'))
@@ -523,7 +557,12 @@ async function closeTabs(targets: Tab[], force = false) {
           : tr('关闭「{0}」？', tabTitle(targets[0])),
       description: [
         changed.some((t) => t.kind === 'table') ? tr('已暂存的表格修改将丢失。') : '',
-        changed.some((t) => t.kind === 'sql') ? tr('包含未保存的 SQL，关闭后仅能在本次会话中恢复。') : '',
+        changed.some((t) => t.kind === 'sql' && !t.temporary)
+          ? tr('包含未保存的 SQL，关闭后仅能在本次会话中恢复。')
+          : '',
+        changed.some((t) => t.kind === 'sql' && t.temporary)
+          ? tr('临时查询关闭后无法恢复，未保存的 SQL 会丢失。')
+          : '',
         working ? tr('关闭标签不会停止正在执行的查询。') : '',
       ].join(''),
       danger: true,
@@ -541,6 +580,7 @@ async function closeTabs(targets: Tab[], force = false) {
     ? live.recent
     : [
         ...list
+          .filter((t) => t.kind !== 'sql' || !t.temporary)
           .map(reopenable)
           .filter((t) => t.id !== active)
           .reverse(),
@@ -548,7 +588,7 @@ async function closeTabs(targets: Tab[], force = false) {
       ]
   if (!force && ids.has(active)) {
     const current = list.find((t) => t.id === active)
-    if (current) recent.unshift(reopenable(current))
+    if (current && (current.kind !== 'sql' || !current.temporary)) recent.unshift(reopenable(current))
   }
   set({ tabs: remaining, recent: recent.slice(0, 20) })
   for (const t of list) editor.states.delete(t.id)
@@ -593,7 +633,17 @@ export function openInspector(profile: string) {
             p.database,
     })
 }
-export function openSql(sql = '', profile = get().connection, title?: string, script?: Script) {
+export function openTemporary(profile = activeTab()?.profile ?? get().connection) {
+  if (isNonSql(profileBy(profile)?.engine)) return
+  openSql('', profile, undefined, undefined, 'manual')
+}
+export function openSql(
+  sql = '',
+  profile = get().connection,
+  title?: string,
+  script?: Script,
+  temporary?: ScriptTab['temporary'],
+) {
   profile = sessionKey(profile)
   if (isNonSql(profileBy(profile)?.engine)) {
     if (!sql && !script && !title) return openInspector(profile)
@@ -607,6 +657,8 @@ export function openSql(sql = '', profile = get().connection, title?: string, sc
   }
   const count = get().tabs.filter((t) => t.kind === 'sql').length + 1
   const query = sqlTab(profile, title || tr('查询 ') + count + '.sql', sql, script)
+  query.temporary ??= temporary
+  if (query.temporary && !script && sql) query.saved = ''
   query.reveal = 'focus'
   if (!title && !script) query.autoTitle = count
   addTab(query)
@@ -822,12 +874,14 @@ export async function runQuery(
   const offset = mode === 'all' ? 0 : selected ? sel.from : (current?.from ?? 0)
   const statements = splitSql(sql, p.engine)
   if (!statements.length) return toast(tr('请输入或选择要执行的 SQL'), 'info')
+  if (p.readOnly && statements.some((s) => !isRead(s))) return toast(tr('此连接为只读，仅支持查询'), 'error')
   const risk = statements.map((s) => warning(s, p.env === 'prod')).find(Boolean)
   if (
     mode !== 'explain' &&
     risk &&
     !(await ask({
       title: tr('确认执行 SQL？'),
+      production: productionNotice(p),
       description: targetLabel(p) + ' · ' + risk,
       code: sql,
       danger: true,
@@ -858,6 +912,7 @@ export async function runQuery(
     return
   if (!previous && currentTab.sql !== text) return toast(tr('等待连接期间 SQL 已修改，本次未执行。'), 'info')
   const { prefs } = get()
+  const record = !demo && prefs.keepHistory && !currentTab.temporary && !get().storageWarnings.history
   try {
     patchTab(tab.id, { errorPos: undefined })
     const reply = await job(
@@ -869,10 +924,11 @@ export async function runQuery(
           sql,
           parameters,
           approved: !!risk,
+          confirmedTarget: risk && mode !== 'explain' ? productionTarget(p) : undefined,
           explain: mode === 'explain',
           maxRows: prefs.rowLimit,
           timeout: prefs.timeout,
-          history: !demo && prefs.keepHistory,
+          history: record,
         }),
       tab.id,
     )
@@ -907,7 +963,7 @@ export async function runQuery(
     )
       invalidatePages(p.id)
     if (reply.schemaChanged) await refresh(p.id, true)
-    if (!demo && prefs.keepHistory)
+    if (record)
       void call('history')
         .then((history) => set({ history }))
         .catch(report)
@@ -921,18 +977,38 @@ export async function runQuery(
   }
 }
 export async function transaction(id: string, action: TxOp) {
+  const p = profileBy(id)
+  if (!p) return
+  if (
+    action === 'commit' &&
+    p.env === 'prod' &&
+    !(await ask({
+      title: tr('提交生产环境的当前事务？'),
+      description: targetLabel(p) + ' · ' + tr('提交后，当前事务的变更将生效，无法再回滚。'),
+      accept: tr('提交事务'),
+      production: productionNotice(p),
+      danger: true,
+    }))
+  )
+    return
   if (
     action === 'rollback' &&
     !(await ask({
       title: tr('回滚当前事务？'),
-      description: tr('将撤销当前事务内所有未提交的变更。'),
+      description: targetLabel(p) + ' · ' + tr('将撤销当前事务内所有未提交的变更。'),
       accept: tr('回滚'),
       danger: true,
     }))
   )
     return
   try {
-    const value = await job(id, tr('处理事务'), () => call('transaction', { id, action }))
+    const value = await job(id, tr('处理事务'), () =>
+      call('transaction', {
+        id,
+        action,
+        confirmedTarget: action === 'commit' ? productionTarget(p) : undefined,
+      }),
+    )
     set((s) => ({ tx: { ...s.tx, [id]: value } }))
     toast(
       action === 'begin' ? tr('已开启手动事务') : action === 'commit' ? tr('事务已提交') : tr('事务已回滚'),
@@ -949,6 +1025,19 @@ export const cancel = (id: string) => call('cancel', { id }).catch(report)
 export async function saveScript(tab: ScriptTab, saveAs = false) {
   if (tab.switchingTo) return toast(tr('正在切换查询目标，请稍候。'), 'info')
   if (!tab.sql.trim()) return toast(tr('请输入 SQL 后再保存'), 'info')
+  if (
+    tab.temporary &&
+    !(await ask({
+      title: tr('将临时查询保存到脚本库？'),
+      description:
+        tab.script?.shared && !saveAs
+          ? tr('保存后，其他成员可以查看完整 SQL。请先删除密码和敏感数据。')
+          : tr('保存的脚本会保留完整 SQL。请先删除密码和敏感数据。'),
+      danger: true,
+      accept: tr('继续保存'),
+    }))
+  )
+    return
   if (!saveAs && tab.script && tab.script.owner === get().info?.user) {
     try {
       const saved = await call('saveScript', {

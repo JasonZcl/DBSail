@@ -1,9 +1,9 @@
 import manifest from '../../package.json' with { type: 'json' }
 import { tr } from './i18n'
-import type { MetricList, MetricQuery, MetricResult } from './metrics'
-import type { GraphCatalog, GraphResult, SearchPage, SearchSelection, SearchSchema } from './explore'
-import type { MongoCollection, MongoPage, MongoQuery, MongoSelection } from './mongo'
-import type { RedisScan, RedisType, RedisDetail } from './redis'
+import type { MetricList, MetricQuery, MetricResult } from './explore/metrics'
+import type { GraphCatalog, GraphResult, SearchPage, SearchSelection, SearchSchema } from './explore/types'
+import type { MongoCollection, MongoPage, MongoQuery, MongoSelection } from './explore/mongo'
+import type { RedisScan, RedisType, RedisDetail } from './explore/redis'
 export const engines = [
   'mysql',
   'mariadb',
@@ -271,9 +271,14 @@ export interface ObjectHit {
 }
 export const supportsViewUsage = (engine: Engine) =>
   ['sqlite', 'duckdb', 'postgres', 'mysql', 'mariadb'].includes(engine)
+export interface ViewNode {
+  name: string
+  schema: string
+  materialized?: boolean
+}
 export interface ViewEvidence {
   mode: 'catalog' | 'sql'
-  items: { name: string; sql?: string }[]
+  items: { name: string; sql?: string; path?: ViewNode[] }[]
   partial: boolean
 }
 export interface ObjectMatches {
@@ -378,10 +383,12 @@ export interface Browse {
 export const sortColumns = (sort: Browse['sort']): SortColumn[] =>
   !sort ? [] : Array.isArray(sort) ? sort : [sort]
 export interface Page extends Grid {
+  editLayout?: string
   count: number
   duration: number
   sql: string
 }
+export type RowKey = [string, Cell][]
 export interface Change {
   action: 'insert' | 'delete' | 'update'
   original?: Cell[]
@@ -416,6 +423,7 @@ export interface HistoryEntry {
   count: number
 }
 export interface Info {
+  desktop?: { system: string; arch: string; release: string; electron: string; node: string }
   profiles: Profile[]
   canSavePassword: boolean
   mode: 'desktop' | 'local' | 'team'
@@ -427,7 +435,10 @@ export interface ParamValue {
   name: string
   value: Cell
 }
-export interface ExecArgs {
+export interface WriteConfirmation {
+  confirmedTarget?: string
+}
+export interface ExecArgs extends WriteConfirmation {
   object?: string
   parameters?: ParamValue[]
   sql: string
@@ -443,7 +454,7 @@ export interface CopyColumn {
   primary: boolean
   required: boolean
 }
-export interface Transfer {
+export interface Transfer extends WriteConfirmation {
   create?: CopyColumn[]
   expected?: number
   source: string
@@ -490,7 +501,7 @@ export interface Requests {
   connect: [Id & { password?: string; sshSecret?: string; resume?: string }, Catalog]
   disconnect: [Id, void]
   catalog: [Id, Catalog]
-  viewUsage: [Id & { table: string }, ViewEvidence]
+  viewUsage: [Id & { table: string; trace?: boolean; schemas?: string[] }, ViewEvidence]
   indexSchema: [Id & { index: string }, SearchSchema]
   indexSearch: [Id & SearchSelection & { size: number; cursor?: string }, SearchPage]
   indexExport: [Id & SearchSelection & { expected: number; name: string }, SavedFile | null]
@@ -507,17 +518,24 @@ export interface Requests {
   execute: [Id & ExecArgs, QueryReply]
   cancel: [Id & { taskId?: string }, void]
   progress: [Id, TaskProgress | null]
-  findValue: [Id & { table: string; text: string; column?: string }, import('./catalogTools').ValueMatch]
+  findValue: [
+    Id & { table: string; text: string; column?: string },
+    import('./catalog/catalogTools').ValueMatch,
+  ]
   browse: [Id & Browse, Page]
-  apply: [Id & { table: string; changes: Change[] }, number]
+  reviewRows: [Id & { table: string; keys: RowKey[]; layout: string }, (Cell[] | null)[]]
+  apply: [Id & WriteConfirmation & { table: string; changes: Change[]; layout?: string }, number]
   beginImport: [
-    Id & { table: string; columns: string[]; create?: CopyColumn[]; expected: number },
+    Id & WriteConfirmation & { table: string; columns: string[]; create?: CopyColumn[]; expected: number },
     { token: string },
   ]
   importBatch: [Id & { token: string; offset: number; rows: Cell[][] }, number]
   finishImport: [Id & { token: string; offset: number }, number]
   abortImport: [Id & { token: string }, void]
-  import: [Id & { table: string; columns: string[]; rows: Cell[][]; create?: CopyColumn[] }, number]
+  import: [
+    Id & WriteConfirmation & { table: string; columns: string[]; rows: Cell[][]; create?: CopyColumn[] },
+    number,
+  ]
   transfer: [Transfer, number]
   compareRows: [RowMatch, MatchSummary]
   exportTable: [
@@ -534,7 +552,7 @@ export interface Requests {
   backup: [Id, SavedFile | null]
   restore: [{ profile: Profile; source?: string }, Profile]
   ddl: [Id & { table: string }, string]
-  transaction: [Id & { action: TxOp }, boolean]
+  transaction: [Id & WriteConfirmation & { action: TxOp }, boolean]
   templates: [undefined, SqlTemplate[]]
   saveTemplate: [TemplateDraft, SqlTemplate[]]
   deleteTemplate: [Pick<SqlTemplate, 'id' | 'updated'>, SqlTemplate[]]
@@ -552,6 +570,7 @@ export type Method = keyof Requests
 export type Params<M extends Method> = Requests[M][0]
 export type Output<M extends Method> = Requests[M][1]
 export interface ResponsePacket {
+  changeIndex?: number
   versions?: Record<string, string>
   ok: boolean
   data?: unknown
@@ -571,6 +590,7 @@ export type NativeAction =
   | 'choose-key'
   | 'create-file'
   | 'open-web'
+  | 'open-data-directory'
   | 'quit'
 export interface Native {
   request(method: Method, payload: unknown, language: import('./i18n').Language): Promise<ResponsePacket>

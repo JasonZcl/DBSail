@@ -9,6 +9,9 @@ SetCompressor zlib
 !include x64.nsh
 !include Sections.nsh
 !include "${Manifest}"
+!ifdef FinalizeNode
+  !uninstfinalize '"${FinalizeNode}" "scripts\windows\finish-uninstall.mjs" ${FinalizeMode} "%1"' = 0
+!endif
 
 !ifdef TestRoot
   !define Key "Software\DBSail.SetupTests.${TestId}"

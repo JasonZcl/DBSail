@@ -1870,6 +1870,22 @@ button.source-schema:hover {
   scroll-margin-block: 60px 100px;
 }
 
+.temporary-notice {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 7px;
+  background: var(--accentbg);
+  color: var(--body);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 7px 12px;
+}
+.temporary-notice strong,
+.temporary-notice svg {
+  color: var(--accent);
+}
 .schema-notice {
   padding: 6px 14px;
   background: var(--accentbg);
@@ -1889,4 +1905,34 @@ button.source-schema:hover {
 }
 button.directory-note.link {
   color: var(--accent);
+}
+
+.storage-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 8px 15px;
+  background: color-mix(in srgb, var(--red) 6%, var(--surface));
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.storage-banner svg,
+.storage-banner strong {
+  color: var(--red);
+}
+.storage-banner .grow {
+  display: flex;
+  gap: 2px 10px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  user-select: text;
+}
+.storage-banner small {
+  font-size: 12px;
+  color: var(--body);
+}
+.storage-banner .btn,
+.storage-banner > svg {
+  flex: none;
 }

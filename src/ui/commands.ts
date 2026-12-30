@@ -1,5 +1,5 @@
 import { tr, shortcut } from '../shared/i18n'
-import { sourceId } from '../shared/connectionScope'
+import { sourceId } from '../shared/connections/connectionScope'
 import {
   AlignLeft,
   ArrowRightLeft,
@@ -11,6 +11,7 @@ import {
   Database,
   Download,
   FileCode2,
+  EyeOff,
   FilePlus2,
   FolderOpen,
   FolderCog,
@@ -50,17 +51,18 @@ import {
   reloadTable,
   openER,
   openSql,
+  openTemporary,
   refresh,
   requestClose,
   runQuery,
   saveScript,
 } from './workbench'
-import { formatSql, jumpToTable, showUsages } from './SqlEditor'
-import { editor } from './editorBridge'
-import { backupTitle, hasNativeDump } from '../shared/backup'
+import { formatSql, jumpToTable, showUsages } from './query/SqlEditor'
+import { editor } from './query/editorBridge'
+import { backupTitle, hasNativeDump } from '../shared/data/backup'
 import { isFileEngine, isNonSql, inspectorNames, canSwitchDatabase, isSearch } from '../shared/model'
 import { native } from './api'
-import { changePane } from './Navigator'
+import { changePane } from './catalog/Navigator'
 
 export function toggleTheme() {
   const dark = document.documentElement.dataset.theme === 'dark'
@@ -94,6 +96,7 @@ export function menus(): Record<string, MenuEntry[]> {
         icon: FilePlus2,
         run: () => openSql(),
       },
+      { text: tr('新建临时查询'), icon: EyeOff, disabled: nonSql, run: () => openTemporary(id) },
       { text: tr('打开 SQL 文件…'), key: shortcut('Ctrl O'), icon: FolderOpen, run: importScript },
       null,
       {
@@ -372,7 +375,9 @@ export function handleKeys(e: KeyboardEvent) {
   // The grid and its inspector are siblings. Route Find to the visible value
   // or record without moving focus into an unrelated SQL editor.
   if (m && k === 'f' && !e.altKey && !e.shiftKey && e.target instanceof Element) {
+    if (e.target.closest('.grid-find, .grid-find-excerpt, .grid-scroll .editing')) return
     const workspace = e.target.closest('.grid-workspace')
+    if (e.target.closest('.grid-scroll') && workspace?.parentElement?.querySelector('.grid-find')) return
     const find = workspace?.querySelector<HTMLElement>('[data-inspector-find]')
     if (find) {
       e.preventDefault()
@@ -383,6 +388,7 @@ export function handleKeys(e: KeyboardEvent) {
       } else find.click()
       return
     }
+    if (e.target.closest('.grid-scroll')) return
   }
   const tree = e.target instanceof Element ? e.target.closest<HTMLElement>('.tree-group') : null
   if (tree && (k === 'f5' || k === 'f12' || (e.altKey && k === 'f7'))) {

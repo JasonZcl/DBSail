@@ -1,5 +1,5 @@
 import { changeLanguage, useLanguage } from './appearance'
-import { tr, shortcut } from '../shared/i18n'
+import { tr, shortcut, language } from '../shared/i18n'
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CircleHelp,
@@ -21,16 +21,16 @@ import {
 import { formatJson } from '../shared/jsonText'
 import { engineNames, engines } from '../shared/model'
 import { call, message, native } from './api'
-import Parameters from './Parameters'
-import { ConnectionManager } from './ConnectionManager'
-import { ConnectionDialog } from './ConnectionDialog'
-import { TableUsagesDialog } from './TableUsages'
-import { ObjectSearchDialog } from './ObjectSearch'
-import { SessionListDialog } from './SessionList'
-import { TargetDialog, VisibilityDialog } from './TargetDialogs'
-import { targetProfiles } from './catalogTree'
+import Parameters from './query/Parameters'
+import { ConnectionManager } from './connections/ConnectionManager'
+import { ConnectionDialog } from './connections/ConnectionDialog'
+import { TableUsagesDialog } from './catalog/TableUsages'
+import { ObjectSearchDialog } from './catalog/ObjectSearch'
+import { SessionListDialog } from './connections/SessionList'
+import { TargetDialog, VisibilityDialog } from './connections/TargetDialogs'
+import { targetProfiles } from './catalog/catalogTree'
 import { menus } from './commands'
-import { scriptClick } from './Navigator'
+import { scriptClick } from './catalog/Navigator'
 import { Button, cx, Empty, Field, Logo, Modal, Spinner, Toggle } from './primitives'
 import {
   copyText,
@@ -48,13 +48,13 @@ import {
   toast,
   useApp,
 } from './state'
-import { openTable, resetDemo } from './workbench'
-const Builder = lazy(() => import('./Builder'))
-const Match = lazy(() => import('./Match'))
-const Compare = lazy(() => import('./Compare'))
-const Designer = lazy(() => import('./Designer'))
-const CatalogTools = lazy(() => import('./CatalogTools'))
-const DataTools = lazy(() => import('./DataTools'))
+import { openTable, resetDemo, openDataDirectory } from './workbench'
+const Builder = lazy(() => import('./query/Builder'))
+const Match = lazy(() => import('./data/Match'))
+const Compare = lazy(() => import('./schema/Compare'))
+const Designer = lazy(() => import('./schema/Designer'))
+const CatalogTools = lazy(() => import('./catalog/CatalogTools'))
+const DataTools = lazy(() => import('./data/DataTools'))
 
 function ScriptDialog({ id }: { id: string }) {
   const t = get().tabs.find((t) => t.id === id)
@@ -368,6 +368,9 @@ const keys = () => [
   [tr('关闭标签'), shortcut('Ctrl + W')],
   [tr('恢复关闭的标签'), shortcut('Ctrl + Shift + T')],
   [tr('定位与显示列'), shortcut('Ctrl + G')],
+  [tr('比较单元格'), shortcut('Ctrl + Shift + D')],
+  [tr('克隆行'), shortcut('Ctrl + D')],
+  [tr('上一个或下一个匹配'), shortcut('Shift + F3 / F3')],
   [tr('表格多选 / 连选'), tr('点击行号 / Shift + 点击')],
   [tr('扩展单元格选区'), tr('拖动 / Shift + 点击或方向键')],
   [tr('复制聚合结果'), shortcut('Ctrl + Shift + C')],
@@ -384,23 +387,44 @@ const keys = () => [
   [tr('跳转到表结构'), tr('F12 / Ctrl + 单击')],
   [tr('搜索数据库对象'), shortcut('Ctrl + Shift + O')],
   [tr('查找表引用'), shortcut('Alt + F7')],
-  [tr('查找与替换'), shortcut('Ctrl + F')],
+  [tr('SQL 查找替换 / 表格页内查找'), shortcut('Ctrl + F')],
   [tr('搜索工作区'), shortcut('Ctrl + K')],
   [tr('切换侧边栏'), shortcut('Ctrl + B')],
   [tr('刷新当前对象'), 'F5'],
   [tr('偏好设置'), shortcut('Ctrl + ,')],
 ]
 function Help({ kind }: { kind: 'about' | 'shortcuts' | 'help' }) {
-  if (kind === 'about')
+  if (kind === 'about') {
+    const info = get().info!
+    const os = info.desktop
+    // Only copy the exact lines visible in the dialog, never a state dump.
+    const details = [
+      'DBSail ' + info.version + ' · ' + info.mode,
+      ...(os
+        ? [
+            os.system + ' ' + os.release + ' · ' + os.arch,
+            'Electron ' + os.electron + ' · Node.js ' + os.node,
+          ]
+        : []),
+      language() + ' · ' + get().prefs.theme,
+    ].join('\n')
     return (
-      <Modal title={tr('关于 DBSail')} width={420}>
+      <Modal
+        title={tr('关于 DBSail')}
+        width={480}
+        footer={
+          <>
+            {native && <Button onClick={openDataDirectory}>{tr('打开数据目录')}</Button>}
+            <Button icon={Copy} onClick={() => copyText(details, tr('已复制环境信息'))}>
+              {tr('复制环境信息')}
+            </Button>
+          </>
+        }
+      >
         <div className="about">
           <Logo size={58} />
           <h2>{tr('DBSail · 库帆')}</h2>
-          <span>
-            {tr('版本 ')}
-            {get().info?.version}
-          </span>
+          <pre className="support-info">{details}</pre>
           <p>
             {tr('支持 ')}
             {engines.map((e) => engineNames[e]).join(tr('、'))} {tr('的数据库工作台。')}
@@ -408,6 +432,7 @@ function Help({ kind }: { kind: 'about' | 'shortcuts' | 'help' }) {
         </div>
       </Modal>
     )
+  }
   if (kind === 'shortcuts')
     return (
       <Modal title={tr('键盘快捷键')} icon={Keyboard} width={490}>
@@ -457,6 +482,11 @@ function Help({ kind }: { kind: 'about' | 'shortcuts' | 'help' }) {
         <p>
           {tr(
             '在表格中按 Ctrl + G 查找列，输入 #320 可定位到第 320 列。右键列头可以固定一列。选中单元格按 F12 查看字段定义。',
+          )}
+        </p>
+        <p>
+          {tr(
+            '表格中按 Ctrl + F 在当前页查找。右键列头按值筛选，或从“表格工具”转置查看。选择两个单元格按 Ctrl + Shift + D 比较，按 Ctrl + D 克隆所选行。克隆后需确认提交才会写入。',
           )}
         </p>
         <h3>{tr('复用与比对查询')}</h3>
@@ -552,7 +582,7 @@ function Help({ kind }: { kind: 'about' | 'shortcuts' | 'help' }) {
     </Modal>
   )
 }
-const Templates = lazy(() => import('./Templates'))
+const Templates = lazy(() => import('./query/Templates'))
 export function Dialogs() {
   const modal = useApp((s) => s.modal)
   if (!modal) return null

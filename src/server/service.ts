@@ -1,8 +1,11 @@
-import { objectScope, scopeOf } from '../shared/sql'
-import { metricPrefix } from '../shared/metrics'
+import { objectScope, scopeOf } from '../shared/sql/statements'
+import { metricPrefix } from '../shared/explore/metrics'
 import { tr } from '../shared/i18n'
+import { containsCredentials } from '../shared/sql/queryPrivacy'
+import { productionTarget } from '../shared/connections/production'
 import { randomUUID, createHash } from 'node:crypto'
 import { isIP } from 'node:net'
+import { release } from 'node:os'
 import {
   databaseKey,
   targetId,
@@ -11,14 +14,14 @@ import {
   sourceId,
   storedTarget,
   targetLabel,
-} from '../shared/connectionScope'
+} from '../shared/connections/connectionScope'
 import { DuckChannels } from './duckChannels'
-import type { CatalogRead, CatalogReply } from './viewUsage'
-import { CatalogReaders } from './catalogReaders'
-import { unpackConnections, profileKey } from '../shared/connections'
-import { indexName } from './drivers/searchQuery'
-import { validateMongoProfile } from './mongoProfile'
-import { validRedisDatabase } from '../shared/redis'
+import type { CatalogRead, CatalogReply } from './catalog/viewUsage'
+import { CatalogReaders } from './catalog/catalogReaders'
+import { unpackConnections, profileKey } from '../shared/connections/portable'
+import { indexName } from './drivers/explore/searchQuery'
+import { validateMongoProfile } from './connections/mongoProfile'
+import { validRedisDatabase } from '../shared/explore/redis'
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
 import { join, isAbsolute, basename, dirname } from 'node:path'
 import {
@@ -47,17 +50,17 @@ import {
   type MatchSummary,
   type TaskProgress,
 } from '../shared/model'
-import { matchPlan } from '../shared/match'
-import { dumps, dumpIssue, hasNativeDump } from '../shared/backup'
+import { matchPlan } from '../shared/data/match'
+import { dumps, dumpIssue, hasNativeDump } from '../shared/data/backup'
 import type { Probe } from './drivers/base'
-import { runNativeDump, validateClient, clientName, type ChooseDump } from './nativeDump'
-import { FileStore, MAX_FILE_BYTES, restoreCopy, writeExport, type SavePath } from './files'
-import { ImportJobs } from './importJobs'
-import { BulkJobs, ensureRunning, readBatches, cursorBatches } from './bulk'
+import { runNativeDump, validateClient, clientName, type ChooseDump } from './data/nativeDump'
+import { FileStore, MAX_FILE_BYTES, restoreCopy, writeExport, type SavePath } from './data/files'
+import { ImportJobs } from './data/importJobs'
+import { BulkJobs, ensureRunning, readBatches, cursorBatches } from './data/bulk'
 import { AppError, Bridge, type Spawn } from './bridge'
 import { Store, type Saved, type Vault } from './store'
 import { validate } from './validation'
-import { WebTransactions, type PageTransactions } from './webTransactions'
+import { WebTransactions, type PageTransactions } from './web/webTransactions'
 import { seedDemo } from './demo'
 
 export interface Options {
@@ -161,6 +164,20 @@ export class Service {
       user,
       canSavePassword: vault?.available() ?? false,
       version: VERSION,
+      ...(mode === 'desktop' && {
+        desktop: {
+          system:
+            process.platform === 'win32'
+              ? 'Windows'
+              : process.platform === 'darwin'
+                ? 'macOS (Darwin)'
+                : process.platform,
+          release: release(),
+          arch: process.arch,
+          electron: process.versions.electron ?? '',
+          node: process.versions.node,
+        },
+      }),
       namespace: createHash('sha256').update(root).digest('hex').slice(0, 12),
       profiles: [this.public(this.demo), ...this.store.profiles.map((x) => this.public(x.profile, x.secret))],
     }
@@ -691,7 +708,7 @@ export class Service {
       undefined,
       (args.timeout || 60) * 1000,
     )
-    if (args.history !== false) {
+    if (args.history !== false && !containsCredentials(args.sql, profile.engine)) {
       const list: HistoryEntry[] = data.results.map((r) => ({
         id: randomUUID(),
         profile: storedTarget(profile),
@@ -995,6 +1012,10 @@ export class Service {
         source?: string
         target?: string
         action?: string
+        confirmedTarget?: string
+        table?: string
+        destination?: string
+        object?: string
         resume?: string
         password?: string
         sshSecret?: string
@@ -1016,6 +1037,18 @@ export class Service {
               error: tr('此数据源已在其他页面更改或移除。本次操作未执行，请先保存草稿，再刷新页面。'),
             }
           }
+        }
+      }
+      // Browser clients only see the workspace-relative file name. Verify
+      // that name before translating it to the private worker's absolute path.
+      const destination = method === 'transfer' ? a.target : id
+      if (web && destination && a?.confirmedTarget) {
+        const p = this.saved(destination).profile
+        if (isFileEngine(p.engine)) {
+          const table = method === 'transfer' ? a.destination : method === 'execute' ? a.object : a.table
+          if (a.confirmedTarget !== productionTarget(this.public(p), table))
+            throw Error(tr('生产环境目标未确认或已更改，本次未写入。请重新核对连接、数据库和架构。'))
+          a.confirmedTarget = productionTarget(p, table)
         }
       }
       const cascade = id && sourceId(id) === id && ['save', 'remove', 'disconnect'].includes(method)
@@ -1106,6 +1139,9 @@ export class Service {
         ok: false,
         error: error instanceof Error ? error.message : tr('请求未完成'),
         code: (error as AppError)?.code,
+        ...(error instanceof AppError && error.changeIndex !== undefined
+          ? { changeIndex: error.changeIndex }
+          : {}),
         ...(error instanceof AppError && error.connection ? { connection: error.connection } : {}),
       }
     }
@@ -1150,6 +1186,8 @@ export class Service {
           database: p.database,
           schema: hasSchemas(p.engine) ? p.schema : undefined,
           viewTarget: a.table,
+          trace: a.trace,
+          schemas: a.schemas,
         })
         if (!result.views) throw Error(tr('对象不存在，请刷新数据库结构'))
         return result.views
@@ -1225,6 +1263,7 @@ export class Service {
         return this.store.removeHistory(a.ids)
       case 'clearHistory':
         return this.store.clearHistory()
+      case 'reviewRows':
       case 'apply':
       case 'import':
       case 'catalog':

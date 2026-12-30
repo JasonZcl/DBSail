@@ -4,11 +4,11 @@ import { spawn } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import { createRequire } from 'node:module'
 import { statSync, readFileSync, readdirSync, mkdtempSync } from 'node:fs'
-import { productivity } from './e2e-productivity.mjs'
-import { appearance } from './e2e-appearance.mjs'
-import { testCatalog } from './e2e-catalog.mjs'
-import { testExplore } from './e2e-explore.mjs'
-import { connectDesktop, fixture, logout, stopChild } from './e2e-lifecycle.mjs'
+import { productivity } from './e2e/ui/productivity.mjs'
+import { appearance } from './e2e/ui/appearance.mjs'
+import { testCatalog } from './e2e/ui/catalog.mjs'
+import { testExplore } from './e2e/engines/explore.mjs'
+import { connectDesktop, fixture, logout, stopChild } from './e2e/lifecycle.mjs'
 import { resolve, join } from 'node:path'
 import { chromium, _electron, expect } from '@playwright/test'
 import { unzipSync, strFromU8 } from 'fflate'
@@ -721,7 +721,7 @@ async function testServerConnections() {
     configs.find(({ profile }) => profile.host === '127.0.0.1' && profile.engine === 'postgres') ??
     configs.find(({ profile }) => profile.host === '127.0.0.1' && profile.engine === 'sqlserver')
   if (desktop && viaJump) {
-    const { localJump } = await import('../tests/sshLab.ts')
+    const { localJump } = await import('../tests/fixtures/sshLab.ts')
     jump = await localJump([viaJump.profile.port])
     configs.push({ ...viaJump, ssh: jump.profile })
   }
@@ -935,6 +935,29 @@ async function testServerConnections() {
       await key('ControlOrMeta+Enter')
       await has(page.locator('.log-entry.has-warning'), '数据库返回 1 条警告或提示')
       await has(page.locator('.run-stat'), '执行有警告')
+    }
+    if (
+      !ssh &&
+      process.env.DBSAIL_GRID_FIXTURES === '1' &&
+      p.host === '127.0.0.1' &&
+      p.database === 'sail_lab' &&
+      ['postgres', 'mysql', 'mariadb'].includes(p.engine)
+    ) {
+      stage(label + ' 本页筛选、克隆、自增键与高精度回读')
+      const { driverGridTools } = await import('./e2e/ui/grid-tools.mjs')
+      await driverGridTools({
+        page,
+        desktop,
+        engine: p.engine,
+        key,
+        btn,
+        title,
+        menu,
+        typeSql,
+        dialog,
+        cell,
+        snap,
+      })
     }
     if (desktop && !ssh && ['postgres', 'mysql', 'mariadb'].includes(p.engine)) {
       stage(label + ' 原生备份入口')
@@ -1451,13 +1474,51 @@ try {
   if (process.argv.includes('--appearance')) {
     await appearance({ page, app, desktop, stage, snap, row, cell, typeSql, key, dialog, mac })
     assert.deepEqual(failures, [])
+  } else if (process.argv.includes('--recovery')) {
+    await has(row(), '林知夏')
+    const { testRecovery } = await import('./e2e/ui/recovery.mjs')
+    await testRecovery({ page, desktop, dir, stage, typeSql, key, cell, snap })
+    assert.deepEqual(failures, [])
+  } else if (process.argv.includes('--production')) {
+    await has(row(), '林知夏')
+    const { testProduction } = await import('./e2e/ui/production.mjs')
+    await testProduction({ page, stage, snap, cell, btn, menu, title, typeSql, key, dialog, desktop, dir })
+    assert.deepEqual(failures, [])
   } else if (process.argv.includes('--grid-benchmark')) {
     await has(row(), '林知夏')
-    const { gridBenchmark } = await import('./e2e-grid.mjs')
+    const { gridBenchmark } = await import('./e2e/ui/grid.mjs')
     await gridBenchmark({ page, key, stage })
     assert.deepEqual(failures, [])
+  } else if (process.argv.includes('--review') || process.argv.includes('--grid-tools')) {
+    await has(row(), '林知夏')
+    const testGrid = process.argv.includes('--grid-tools')
+      ? (await import('./e2e/ui/grid-tools.mjs')).testGridTools
+      : (await import('./e2e/ui/review.mjs')).testChanges
+    const demoRoot = desktop ? join(dir, 'workspace') : join(dir, 'users', readdirSync(join(dir, 'users'))[0])
+    const writer = new DatabaseSync(join(demoRoot, 'sail-demo.db'))
+    try {
+      await testGrid({
+        page,
+        stage,
+        snap,
+        row,
+        cell,
+        btn,
+        menu,
+        title,
+        typeSql,
+        key,
+        dialog,
+        compact,
+        receiveGenerated,
+        writer,
+      })
+    } finally {
+      writer.close()
+    }
+    assert.deepEqual(failures, [])
   } else if (process.argv.includes('--selection')) {
-    const { gridSelection } = await import('./e2e-selection.mjs')
+    const { gridSelection } = await import('./e2e/ui/selection.mjs')
     await gridSelection({
       page,
       stage,
@@ -1474,7 +1535,7 @@ try {
     })
     assert.deepEqual(failures, [])
   } else if (process.argv.includes('--wide-grid')) {
-    const { wideGrid } = await import('./e2e-grid.mjs')
+    const { wideGrid } = await import('./e2e/ui/grid.mjs')
     await wideGrid({ page, stage, snap, row, title, btn, typeSql, key, dialog, menu, compact })
     assert.deepEqual(failures, [])
   } else if (process.argv.includes('--productivity')) {
@@ -1497,12 +1558,12 @@ try {
   } else if (process.argv.includes('--enterprise-fixture')) {
     assert.equal(desktop, false)
     await has(row(), '林知夏')
-    const { enterpriseCatalog } = await import('./e2e-enterprise.mjs')
+    const { enterpriseCatalog } = await import('./e2e/engines/enterprise.mjs')
     await enterpriseCatalog({ page, stage, snap, key, dialog, typeSql })
     assert.deepEqual(failures, [])
   } else if (process.argv.includes('--pg-directory')) {
     await has(row(), '林知夏')
-    const { postgresDirectory } = await import('./e2e-postgres.mjs')
+    const { postgresDirectory } = await import('./e2e/engines/postgres.mjs')
     await postgresDirectory({
       page,
       dialog,

@@ -44,6 +44,7 @@ export class AppError extends Error {
     message: string,
     readonly code?: string,
     readonly connection?: string,
+    readonly changeIndex?: number,
   ) {
     super(message)
   }
@@ -101,7 +102,10 @@ export class Bridge {
         if (task.cancel)
           task.reject(new AppError(task.cancel + tr('。已完成的语句可能已生效，请核对结果。'), packet.code))
         else if (packet.ok) task.resolve(packet.data)
-        else task.reject(new AppError(packet.error || tr('数据库操作失败'), packet.code))
+        else
+          task.reject(
+            new AppError(packet.error || tr('数据库操作失败'), packet.code, undefined, packet.changeIndex),
+          )
       }),
     )
     this.exited = new Promise((resolve) =>

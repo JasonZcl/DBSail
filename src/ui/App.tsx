@@ -1,7 +1,17 @@
 import { canSwitchDatabase } from '../shared/model'
-import { sourceId, targetPath } from '../shared/connectionScope'
+import { sourceId, targetPath } from '../shared/connections/connectionScope'
 import { tr, shortcut, asTheme, columnCount } from '../shared/i18n'
-import { Activity, Component, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  Activity,
+  Component,
+  Suspense,
+  lazy,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   ChevronDown,
   CircleAlert,
@@ -9,6 +19,7 @@ import {
   Copy,
   Database,
   FileCode2,
+  EyeOff,
   FilePlus2,
   Globe,
   Languages,
@@ -37,9 +48,9 @@ import { engineNames, inspectorNames } from '../shared/model'
 import { changeLanguage, useAppearance, useLanguage } from './appearance'
 import { isMac, native, setToken } from './api'
 import { handleKeys, menus, newConn, palette, toggleSide, toggleTheme } from './commands'
-import { Navigator, Rail } from './Navigator'
-import { QueryPane } from './QueryPane'
-import { TablePane } from './TablePane'
+import { Navigator, Rail } from './catalog/Navigator'
+import { QueryPane } from './query/QueryPane'
+import { TablePane } from './grid/TablePane'
 import {
   activeTab,
   context,
@@ -64,16 +75,18 @@ import {
   hasRisk,
   openSql,
   requestClose,
+  retryCollections,
+  openDataDirectory,
   saveWorkspace,
 } from './workbench'
 import { Button, cx, Elapsed, Empty, IconButton, Logo, Overlays, Spinner } from './primitives'
 import { Dialogs } from './Dialogs'
-const MetricsPane = lazy(() => import('./MetricsPane'))
-const GraphPane = lazy(() => import('./GraphPane'))
-const SearchPane = lazy(() => import('./SearchPane'))
-const MongoPane = lazy(() => import('./MongoPane'))
-const RedisPane = lazy(() => import('./RedisPane'))
-const RelationPane = lazy(() => import('./RelationPane'))
+const MetricsPane = lazy(() => import('./explore/metrics/MetricsPane'))
+const GraphPane = lazy(() => import('./explore/GraphPane'))
+const SearchPane = lazy(() => import('./explore/SearchPane'))
+const MongoPane = lazy(() => import('./explore/MongoPane'))
+const RedisPane = lazy(() => import('./explore/RedisPane'))
+const RelationPane = lazy(() => import('./schema/RelationPane'))
 
 function LanguageButton() {
   const lang = useLanguage()
@@ -151,7 +164,9 @@ function TabItem({ tab, active, detail }: { tab: Tab; active: boolean; detail?: 
   const Icon = pending
     ? LoaderCircle
     : tab.kind === 'sql'
-      ? FileCode2
+      ? tab.temporary
+        ? EyeOff
+        : FileCode2
       : tab.kind === 'erd'
         ? Network
         : tab.kind === 'redis'
@@ -241,7 +256,13 @@ function TabItem({ tab, active, detail }: { tab: Tab; active: boolean; detail?: 
                   text: tr('复制为新查询'),
                   icon: Copy,
                   run: () =>
-                    openSql(tab.sql, tab.profile, tabTitle(tab).replace(/\.sql$/i, '') + tr(' 副本.sql')),
+                    openSql(
+                      tab.sql,
+                      tab.profile,
+                      tabTitle(tab).replace(/\.sql$/i, '') + tr(' 副本.sql'),
+                      undefined,
+                      tab.temporary,
+                    ),
                 },
               ]
             : []),
@@ -339,6 +360,13 @@ function StatusBar() {
     p = profileBy(id)
   const cat = useApp((s) => s.catalogs[id]),
     job = useApp((s) => s.jobs[id])
+  // A retained page may describe the previous schema while edits are being
+  // recovered. Only the live catalog can supply the current column count.
+  const tableName = t?.kind === 'table' ? t.table : undefined
+  const table = useMemo(
+    () => (tableName === undefined ? undefined : cat?.tables.find((obj) => obj.name === tableName)),
+    [cat, tableName],
+  )
   const line = useApp((s) => s.line),
     col = useApp((s) => s.column),
     sel = useApp((s) => s.selection),
@@ -389,10 +417,46 @@ function StatusBar() {
       )}
       {t?.kind === 'table' && (
         <span>
-          {t.table} · {columnCount(t.page?.fields.length || 0)}
+          {t.table}
+          {table && !table.columnError && ' · ' + columnCount(table.columns.length)}
         </span>
       )}
     </footer>
+  )
+}
+function StorageBanner() {
+  const warnings = useApp((s) => s.storageWarnings)
+  const [busy, wait] = useState(false)
+  if (!Object.keys(warnings).length) return null
+  return (
+    <div className="storage-banner" role="alert">
+      <CircleAlert size={16} />
+      <div className="grow">
+        <strong>{tr('部分工作区文件暂不可用')}</strong>
+        <span>{Object.values(warnings).join(' · ')}</span>
+        <small>{tr('可继续使用其他功能。请从备份恢复异常文件后重试，当前标签不会关闭。')}</small>
+      </div>
+      {native && (
+        <Button small onClick={openDataDirectory}>
+          {tr('打开数据目录')}
+        </Button>
+      )}
+      <Button
+        small
+        busy={busy}
+        disabled={busy}
+        onClick={async () => {
+          wait(true)
+          try {
+            await retryCollections()
+          } finally {
+            wait(false)
+          }
+        }}
+      >
+        {tr('重试')}
+      </Button>
+    </div>
   )
 }
 function Workspace({ dark }: { dark: boolean }) {
@@ -402,6 +466,7 @@ function Workspace({ dark }: { dark: boolean }) {
   return (
     <>
       <Titlebar dark={dark} />
+      <StorageBanner />
       <div className="app-main">
         <Rail />
         {!hidden && <Navigator />}
@@ -505,6 +570,7 @@ function Gate() {
       ) : error ? (
         <>
           <p className="inline-error">{error}</p>
+          {native && <Button onClick={openDataDirectory}>{tr('打开数据目录')}</Button>}
           <Button onClick={boot}>{tr('重试')}</Button>
         </>
       ) : (

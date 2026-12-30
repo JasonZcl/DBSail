@@ -17,7 +17,7 @@ import { inLanguage } from '../server/locale'
 import { asLanguage, asTheme, type Language } from '../shared/i18n'
 import { Service } from '../server/service'
 import type { Spawn } from '../server/bridge'
-import { startWeb } from '../server/http'
+import { startWeb } from '../server/web/http'
 import type { Method, NativeAction } from '../shared/model'
 
 app.setName('DBSail')
@@ -179,6 +179,12 @@ async function ready() {
           await service.close()
           app.quit()
           break
+        case 'open-data-directory': {
+          // The renderer can only ask for this application's own data directory.
+          const error = await shell.openPath(root)
+          if (error) throw Error(tr('无法打开应用数据目录，请检查系统权限。'))
+          break
+        }
         case 'open-web': {
           web ??= startWeb({ root: join(root, 'browser'), spawn })
           try {

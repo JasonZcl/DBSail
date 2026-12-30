@@ -46,7 +46,7 @@ The tree shows 100 databases per page, keeping the entry and active databases vi
 
 Right-click a table and choose **Find table usages** (Alt+F7 or Option+F7). Review bound scripts, open SQL tabs and foreign keys in the current schema before editing the table. Selecting a reference navigates to it without executing SQL. Only the first 300 SQL references are shown. Long scripts above 100,000 characters, dynamic SQL and stored code may be missed.
 
-Direct view references are checked within the same schema. PostgreSQL and MySQL with `VIEW_TABLE_USAGE` use catalog dependencies. SQLite, DuckDB, MariaDB and older MySQL servers use SQL analysis of accessible definitions. Checks skip active transactions. The limit is 300 results. SQL analysis checks up to 300 definitions of at most 65,536 characters each, with a combined budget of 524,288 characters. Check permissions and indirect dependencies separately.
+View results show one shortest path to each dependent. Filter for indirect references or search by an intermediate view name, then open its DDL. PostgreSQL checks views and materialized views across visible schemas in the current database. MySQL with `VIEW_TABLE_USAGE` checks the current database. SQLite, DuckDB, MariaDB and older MySQL servers use accessible view definitions within the current scope. Checks skip active transactions. Results stop at eight layers, 300 dependents or 4,096 catalog edges per layer. SQL analysis reads up to 300 definitions of 65,536 characters each, with a combined budget of 524,288 characters. Review hidden schemas, other databases, dynamic SQL and external callers separately.
 
 If a broken view shows **Columns unavailable**, choose **View DDL**. Repair the dependency or check permissions and press F5. For an unpopulated PostgreSQL materialized view, **Generate refresh SQL** opens a qualified command in the editor. Check the target, privileges and workload before running it.
 
@@ -71,6 +71,24 @@ Tab-separated row copies and pastes follow the visible column order. Full-row JS
 - Copy a rectangle with Ctrl+C, right-click for headers or JSON, or choose **Export selection**. Only visible fields inside the rectangle are included. Pasting over a rectangle requires matching height and width. Review the preview before staging. NULL and DEFAULT in copied tab-separated text are literal words.
 - Press Shift+Enter for the value editor. Switch between **Value**, **Record** and **Aggregates**. Search the record by name, type or value. Copy the raw value or read formatted JSON. Ctrl+F searches the displayed value literally, with case sensitivity. Use Enter and Shift+Enter to cycle through matches. In Record view the same shortcut focuses the column and value search. Use the pencil to edit multiline values in writable table cells and stage with Ctrl+Enter. Review SQL before applying. Shift+Esc closes the panel.
 - Click a header, then Shift-click others for additional sort keys. Shift-click again to reverse a key, then remove it. Use **Sort by multiple columns** to change priority or clear keys. Tables sort on the server with remaining primary key columns as tie breakers. Query results sort locally across loaded rows without running more SQL. For untyped expressions with mixed values, numbers precede text in ascending order. Use Command in place of Ctrl on macOS.
+
+## Find, filter, compare and clone
+
+Open **Grid Tools** next to the search field, or right-click a cell. Use ⌘ in place of Ctrl on a Mac.
+
+- **Ctrl+F** finds cells on the current page in display order, including staged edits. Start with a rectangle or selected row numbers to narrow the scope. Enter or F3 advances, Shift reverses direction, and Esc returns to the grid. Text, NULL, blank strings and unassigned DEFAULT values are distinct. If the value inspector is open, use **Grid Tools → Find on Page**.
+- Hover over a column header and click the funnel. Check several values, then apply. Within a column, any checked value matches. Across columns, all filters apply. Filters operate only on this page and clear on paging, refresh or sort. **Export page** includes matching rows with all columns, including hidden ones. Export a rectangle to limit the fields. Pending edits hidden by a filter are included in the commit review.
+- **Ctrl+Shift+D** compares two cells. Pick a row and column on each side, display whitespace or indent JSON. The arrows navigate differences. Copying returns the original value.
+- Select row numbers and choose **Transpose View** to show records side by side. Click a record number to change the baseline. Use **Differences only** to hide equal fields. Double-click to return to the original cell. This view is read-only. Binary previews are excluded from comparisons.
+- **Ctrl+D** opens **Clone Rows** in a writable table. Review each source row, including hidden columns, edits, manual keys and unique indexes. Auto-increment, computed and binary fields use database defaults. A required binary field without a default prevents cloning. The whole batch is staged as inserts and can be undone with Ctrl+Z. Only a confirmed commit writes the changes.
+
+## Review pending changes
+
+1. Select **Apply** to preview the target, statements and changed fields. Search by key, field or value. Revert individual fields or a whole row. Show all changes before copying the full script or applying the batch.
+2. Choose **Check database** for one row or **Check 2 rows** for a batch of two. Checks use original keys and skip inserts. In a manual transaction you see the values available to that transaction.
+3. Use **Unresolved** to move between conflicts. For each column edited on both sides, choose **Use database** or **Keep pending**. **Merge locally** updates the pending changes and replaces that row’s old undo history. Unrelated database changes are preserved.
+4. Confirm the revised SQL. DBSail checks comparable original values again when writing. If a record changed or disappeared, the batch rolls back and you can review the affected row. Binary previews cannot establish full binary equality. Writes in a manual transaction still require a commit.
+5. Use **Export pending changes** to save a JSON copy of the original rows and pending values. After a schema change, cancel the discard prompt and choose **Export a copy** before reloading. Keep this file private. It is for manual recovery and contains only previews for binary cells.
 
 ## Work faster with SQL
 
@@ -98,9 +116,19 @@ Start with `up` to check scrape targets, or run `sum by (job) (up)` to group the
 
 Hover over a chart or use the arrow keys to inspect samples. Select a legend entry to focus on a single series. Auto refresh keeps the same series selected by its labels, even if the result order changes. Open **Table** for exact value strings, native histogram JSON and UTC timestamps. Export applies to the returned data. A response is limited to 100 series and 25,000 samples. The chart plots up to 12 numeric series at a time.
 
+## Working with production data
+
+Set the connection environment to **Production**. Keep read-only on for browsing and use a database account with limited permissions. For intentional writes, check the server or file, then type the destination shown in the dialog. This can be a database, a name such as `orders / public` or `PROD` for names that cannot fit in the field. The same check applies when committing a manual transaction. You can still roll back without typing a name. Check qualified names and routines in your SQL separately. The dialog shows the session target and SQL detection covers common patterns only.
+
+Choose **File → New temporary query** before typing sensitive SQL. A temporary tab skips automatic drafts, query history and the list of recently closed tabs. You cannot reopen it. DBSail also recognizes some common password statements and connection strings. Explicitly saved scripts, exports, earlier history and database logs are outside this feature.
+
+If a workspace file cannot be loaded, back it up and restore a known good copy or correct its permissions. Select **Retry**. On desktop, **Open data folder** opens the application data directory. To report a problem, choose **About DBSail → Copy environment info** and include steps to reproduce. Avoid sharing your workspace, credentials or query results.
+
 ## Platforms
 
-Save your work, finish transactions and exit DBSail before upgrading. To install a package built on 64-bit Windows, double-click `DBSail-0.7.7-windows-x64-setup.exe` and choose your language, folder and desktop shortcut. Updates reuse the registered folder. For the first upgrade from a 0.6.0 portable build, choose the folder containing `DBSail.exe` and `resources`. Removing DBSail in Windows Settings preserves the default workspace.
+Download the installer and its matching `.sha256` file from the same release. Keep both in one folder. On Windows, compare the hash from `Get-FileHash -Algorithm SHA256 .\DBSail-0.7.11-windows-x64-setup.exe` with the first field in the checksum file, ignoring case. On macOS, run the [command for your chip](macOS.md) and look for `OK`. If verification fails, stop before installing.
+
+Save your work, finish transactions and exit DBSail before upgrading. For a signed Windows release, verify the publisher in the file’s Digital Signatures tab. Local test packages are unsigned. To install a package built on 64-bit Windows, double-click `DBSail-0.7.11-windows-x64-setup.exe` and choose your language, folder and desktop shortcut. Updates reuse the registered folder. For the first upgrade from a 0.6.0 portable build, choose the folder containing `DBSail.exe` and `resources`. Removing DBSail in Windows Settings preserves the default workspace.
 
 For macOS 13 or newer, choose the `arm64.pkg` installer for Apple silicon or `x64.pkg` for Intel. The target is `/Applications/DBSail.app`. These builds lack publisher certificates and Apple notarization. See [macOS.md](macOS.md) for verification and local build instructions.
 

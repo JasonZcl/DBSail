@@ -1,10 +1,10 @@
-import { canSwitchDatabase } from '../shared/model'
-import { storedTarget, targetLabel } from '../shared/connectionScope'
+import { canSwitchDatabase, engines } from '../shared/model'
+import { storedTarget, targetLabel } from '../shared/connections/connectionScope'
 import { tr } from '../shared/i18n'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { templateIssue } from '../shared/templates'
+import { templateIssue } from '../shared/sql/templates'
 import type { SqlTemplate, HistoryEntry, Profile, Script, Params } from '../shared/model'
 
 export interface Vault {
@@ -16,13 +16,24 @@ export interface Saved {
   profile: Profile
   secret?: string
 }
-export function read<T>(path: string, defaultValue: T): T {
-  if (!existsSync(path)) return defaultValue
+class WorkspaceFileError extends Error {
+  readonly code = 'WORKSPACE_FILE'
+}
+// An absent collection is empty. A malformed or inaccessible one must never
+// be passed to a read-modify-write operation as if it were an empty array.
+function readList<T>(path: string, valid: (item: T) => boolean, shared = false): T[] {
   try {
-    return JSON.parse(readFileSync(path, 'utf8'))
-  } catch {
-    throw new Error(tr('无法读取配置文件 ') + path.split(/[\\/]/).at(-1) + tr('，已保留原文件'))
+    const data: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    if (
+      Array.isArray(data) &&
+      data.every((item) => item && typeof item === 'object' && !Array.isArray(item) && valid(item))
+    )
+      return data
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
   }
+  const filename = (shared ? 'shared/' : '') + path.split(/[\\/]/).at(-1)
+  throw new WorkspaceFileError(tr('无法读取配置文件 ') + filename + tr('，已保留原文件'))
 }
 function write(path: string, value: unknown) {
   const tmp = path + '.' + randomUUID() + '.tmp'
@@ -42,7 +53,20 @@ export class Store {
     for (const dir of [root, shared]) mkdirSync(dir, { recursive: true, mode: 0o700 })
   }
   get profiles() {
-    return read<Saved[]>(join(this.root, 'connections.json'), [])
+    return readList<Saved>(
+      join(this.root, 'connections.json'),
+      ({ profile: p, secret }) =>
+        !!p &&
+        typeof p.id === 'string' &&
+        typeof p.name === 'string' &&
+        ['prod', 'local', 'dev', 'test'].includes(p.env) &&
+        typeof p.readOnly === 'boolean' &&
+        engines.includes(p.engine) &&
+        typeof p.file === 'string' &&
+        typeof p.database === 'string' &&
+        typeof p.schema === 'string' &&
+        (secret === undefined || typeof secret === 'string'),
+    )
   }
   put(entries: Saved[]) {
     write(join(this.root, 'connections.json'), entries)
@@ -75,9 +99,18 @@ export class Store {
       )
   }
   history() {
-    return read<HistoryEntry[]>(join(this.root, 'history.json'), [])
+    return readList<HistoryEntry>(
+      join(this.root, 'history.json'),
+      (e) =>
+        typeof e.id === 'string' &&
+        typeof e.sql === 'string' &&
+        typeof e.name === 'string' &&
+        typeof e.profile === 'string' &&
+        Number.isFinite(e.time),
+    )
   }
   clearHistory() {
+    this.history()
     write(join(this.root, 'history.json'), [])
   }
   removeHistory(ids: string[]) {
@@ -96,7 +129,14 @@ export class Store {
     )
   }
   templates() {
-    return read<SqlTemplate[]>(join(this.root, 'templates.json'), [])
+    return readList<SqlTemplate>(
+      join(this.root, 'templates.json'),
+      (t) =>
+        typeof t.id === 'string' &&
+        typeof t.name === 'string' &&
+        typeof t.trigger === 'string' &&
+        typeof t.sql === 'string',
+    )
   }
   private currentTemplates(ref: { id?: string; updated?: number }) {
     const entries = this.templates()
@@ -126,7 +166,15 @@ export class Store {
     return join(shared ? this.shared : this.root, 'scripts.json')
   }
   private scripts(shared: boolean) {
-    return read<Script[]>(this.path(shared), [])
+    return readList<Script>(
+      this.path(shared),
+      (s) =>
+        typeof s.id === 'string' &&
+        typeof s.owner === 'string' &&
+        typeof s.name === 'string' &&
+        typeof s.sql === 'string',
+      shared,
+    )
   }
   library() {
     return [...this.scripts(false), ...this.scripts(true)].sort((a, b) => b.updated - a.updated)

@@ -1,12 +1,14 @@
-import type { SqlScope } from '../shared/sql'
-import { sourceId, resolveTarget, storedTarget, liveTarget } from '../shared/connectionScope'
-import type { SourceTree } from './catalogTree'
-import type { TableLayout } from './gridColumns'
-import type { Snapshot } from '../shared/results'
+import type { SqlScope } from '../shared/sql/statements'
+import type { ProductionNotice } from '../shared/connections/production'
+import { containsCredentials } from '../shared/sql/queryPrivacy'
+import { sourceId, resolveTarget, storedTarget, liveTarget } from '../shared/connections/connectionScope'
+import type { SourceTree } from './catalog/catalogTree'
+import type { TableLayout } from './grid/gridColumns'
+import type { Snapshot } from '../shared/sql/results'
 import { startupTheme } from './appearance'
 import { tr } from '../shared/i18n'
-import type { SearchSelection } from '../shared/explore'
-import type { MongoSelection } from '../shared/mongo'
+import type { SearchSelection } from '../shared/explore/types'
+import type { MongoSelection } from '../shared/explore/mongo'
 import { create } from 'zustand'
 import type { LucideIcon } from 'lucide-react'
 import type {
@@ -30,6 +32,7 @@ import { message, safeParse, uid } from './api'
 export type Pane = 'objects' | 'history' | 'library' | 'favorites'
 export type TableSection = 'rows' | 'columns' | 'indexes' | 'relations' | 'ddl'
 export interface ScriptTab {
+  temporary?: 'manual' | 'credentials'
   reveal?: 'focus' | { from: number; to: number }
   switchingTo?: string
   autoTitle?: 'demo' | number
@@ -135,6 +138,7 @@ export interface Popup {
   align?: 'right' | 'left'
 }
 interface Prompt {
+  production?: ProductionNotice
   title: string
   description?: string
   code?: string
@@ -178,6 +182,7 @@ export interface State {
   info?: Info
   signingOut?: boolean
   startupError?: string
+  storageWarnings: Partial<Record<'history' | 'library' | 'templates', string>>
   auth?: boolean
   tip?: string
   profiles: Profile[]
@@ -216,6 +221,7 @@ export const useApp = create<State>(() => ({
   tx: {},
   jobs: {},
   history: [],
+  storageWarnings: {},
   snapshots: [],
   templates: [],
   library: [],
@@ -257,6 +263,7 @@ export function catalogBy(id: string, s: State = get()) {
 export const tableBy = (id: string, name: string) => get().catalogs[id]?.tables.find((t) => t.name === name)
 export const sqlTab = (profile: string, title: string, sql = '', script?: Script): ScriptTab => ({
   kind: 'sql',
+  temporary: containsCredentials(sql, profileBy(profile)?.engine ?? 'sqlite') ? 'credentials' : undefined,
   id: uid(),
   profile,
   title,
@@ -272,14 +279,28 @@ export function tabTitle(t: Tab) {
   if (t.kind === 'erd') return tr('关系图')
   if (t.kind === 'sql' && !t.script) {
     if (t.autoTitle === 'demo' && t.profile === DEMO_ID) return tr('订单查询.sql')
-    if (typeof t.autoTitle === 'number') return tr('查询 ') + t.autoTitle + '.sql'
+    if (typeof t.autoTitle === 'number')
+      return (t.temporary ? tr('临时查询 ') : tr('查询 ')) + t.autoTitle + '.sql'
   }
   return t.title
 }
 export const tabWithChanges = (t: Tab) =>
   t.kind === 'table' ? Object.keys(t.edits).length > 0 : t.kind === 'sql' && t.sql !== t.saved
 export function patchTab(id: string, patch: Partial<ScriptTab> | Partial<TableTab> | Partial<ERTab>) {
-  set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? ({ ...t, ...patch } as Tab) : t)) }))
+  set((s) => ({
+    tabs: s.tabs.map((t) => {
+      if (t.id !== id) return t
+      const next = { ...t, ...patch } as Tab
+      if (
+        next.kind === 'sql' &&
+        !next.temporary &&
+        'sql' in patch &&
+        containsCredentials(next.sql, profileBy(next.profile, s)?.engine ?? 'sqlite')
+      )
+        next.temporary = 'credentials'
+      return next
+    }),
+  }))
 }
 export const ns = (suffix: string) => 'sail.' + (get().info?.namespace || '') + '.' + suffix
 export function storeItem(key: string, value: unknown) {
@@ -319,7 +340,11 @@ export function context(
   set({ menu: { items, x: e.clientX, y: e.clientY } })
 }
 export const ask = (opts: Omit<Prompt, 'resolve'>) =>
-  new Promise<string | undefined>((resolve) => set({ menu: undefined, prompt: { ...opts, resolve } }))
+  new Promise<string | undefined>((resolve) => {
+    // Never replace an active confirmation or reuse its input for another action.
+    if (get().prompt) return resolve(undefined)
+    set({ menu: undefined, prompt: { ...opts, resolve } })
+  })
 export function respond(val?: string) {
   const p = get().prompt
   set({ prompt: undefined })

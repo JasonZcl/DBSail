@@ -1,5 +1,5 @@
 import { tr } from '../../shared/i18n'
-import type { Tunnel } from '../ssh'
+import type { Tunnel } from '../connections/ssh'
 import type {
   Cell,
   Grid,
@@ -12,7 +12,7 @@ import type {
   DatabaseDirectory,
 } from '../../shared/model'
 import { MAX_BYTES, isMysql } from '../../shared/model'
-import { quote, Binder, columnValue } from '../../shared/sql'
+import { quote, Binder, columnValue } from '../../shared/sql/statements'
 
 export type Probe = Output<'test'>
 export type TransactionOp = TxOp | 'save' | 'rollbackTo' | 'release'

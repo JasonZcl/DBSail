@@ -6,6 +6,9 @@ artifacts/
 work/
 *.log
 *.tsbuildinfo
+*.pfx
+*.p12
+*.key
 .env*
 !.env.example
 *.sqlite*

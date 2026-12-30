@@ -3,11 +3,11 @@ import { mkdir, readFile, readdir, writeFile, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { unzipSync } from 'fflate'
-import { checksum, run, version, name, work } from '../package-common.mjs'
+import { checksum, run, version, work } from '../package-common.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const archiveHash = 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8'
-export const setupName = name + '-' + version + '-windows-x64-setup.exe'
+export { setupName } from './signing.mjs'
 export const uninstaller = 'Uninstall DBSail.exe'
 
 async function compiler(stage) {
@@ -90,12 +90,16 @@ async function fileList(app, stage) {
   return path
 }
 
-export async function buildSetup({ app, stage, output, test }) {
+export async function buildSetup({ app, stage, output, test, sign = false }) {
   if (process.platform !== 'win32') throw Error('Windows installer requires a Windows build host.')
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('Expected a numeric release version')
   if (test && (!test.root.startsWith(work + sep + 'setup-test-') || !/^[a-f0-9]{24}$/.test(test.id)))
     throw Error('Invalid test sandbox')
+  if (sign && test) throw Error('Sandbox installers cannot be signed.')
+  if ((test || sign) && /["'%!$\r\n]/.test(process.execPath))
+    throw Error('Unexpected Node.js executable path.')
   const defs = {
+    ...(test || sign ? { FinalizeNode: process.execPath, FinalizeMode: sign ? '--sign' : '--test' } : {}),
     AppSource: app,
     AppVersion: version,
     Output: output,
@@ -106,8 +110,10 @@ export async function buildSetup({ app, stage, output, test }) {
   const tool = await compiler(stage)
   const options = { windowsHide: true, maxBuffer: 1024 * 1024 * 3, env: { ...process.env } }
   delete options.env.NSISDIR
+  options.env.DBSAIL_NSIS_STAGE = stage
   const args = [
     '/V2',
+    '/NOCD',
     '/WX',
     '/INPUTCHARSET',
     'UTF8',

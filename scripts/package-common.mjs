@@ -1,9 +1,10 @@
 import { flipFuses, FuseVersion, FuseV1Options } from '@electron/fuses'
 import { listPackage } from '@electron/asar'
+import { downloadArtifact } from '@electron/get'
 import { existsSync, createReadStream } from 'node:fs'
-import { readFile, writeFile, mkdir, cp, readdir } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
-import { createHash } from 'node:crypto'
+import { readFile, writeFile, mkdir, cp, readdir, lstat, rename, rm } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
@@ -15,6 +16,10 @@ export const electronVersion = JSON.parse(
 export const name = pkg.productName
 export const version = pkg.version
 export const target = resolve('release', version)
+export const extras = resolve('release', 'extras', version)
+export const desktopInstallers = ['windows-x64-setup.exe', 'macos-arm64.pkg', 'macos-x64.pkg'].map(
+  (suffix) => name + '-' + version + '-' + suffix,
+)
 export const work = resolve('work')
 export const guides = ['使用指南.md', '验收记录.md', 'Quickstart.md', 'macOS.md', '功能对照.md']
 export const run = promisify(execFile)
@@ -25,20 +30,67 @@ export async function checksum(file) {
   return hash.digest('hex')
 }
 
-export async function writeManifest() {
-  const base = name + '-' + version + '-'
-  const entries = []
-  for (const suffix of [
-    'windows-x64-setup.exe',
-    'macos-arm64.pkg',
-    'macos-x64.pkg',
-    'web.zip',
-    'source.zip',
-  ]) {
-    const file = base + suffix
-    if (existsSync(join(target, file))) entries.push((await checksum(join(target, file))) + '  ' + file)
+// Use the checksums shipped with the installed Electron npm dependency.
+// @electron/get would otherwise make a fresh network request for SHASUMS
+// even when the exact runtime is already in its local cache.
+export async function electronArchive(platform, arch) {
+  const file = `electron-v${electronVersion}-${platform}-${arch}.zip`
+  const checksums = JSON.parse(await readFile('node_modules/electron/checksums.json', 'utf8'))
+  if (!/^[a-f0-9]{64}$/.test(checksums[file] ?? '')) throw Error('Unknown Electron archive · ' + file)
+  const cached = join(work, 'tools', file)
+  const path = process.env.DBSAIL_ELECTRON_ZIPS
+    ? resolve(process.env.DBSAIL_ELECTRON_ZIPS, file)
+    : existsSync(cached)
+      ? cached
+      : await downloadArtifact({
+          version: electronVersion,
+          artifactName: 'electron',
+          platform,
+          arch,
+          checksums,
+        })
+  if ((await checksum(path)) !== checksums[file]) throw Error('Electron archive integrity mismatch · ' + file)
+  return path
+}
+
+// One sha256sum-compatible line, relative to the user's download directory.
+async function checksumLine(file) {
+  const info = await lstat(file)
+  if (!info.isFile() || !info.size) throw Error('Missing or empty release file: ' + basename(file))
+  return (await checksum(file)) + '  ' + basename(file)
+}
+
+// Only refresh the checksum of the artifact this build produced.
+export async function writeChecksum(file) {
+  const line = await checksumLine(file)
+  const output = file + '.sha256'
+  const temp = output + '.' + randomUUID() + '.tmp'
+  try {
+    await writeFile(temp, line + '\n', { flag: 'wx' })
+    await rename(temp, output)
+  } finally {
+    await rm(temp, { force: true })
   }
-  await writeFile(join(target, base + 'SHA256SUMS.txt'), entries.join('\n') + '\n')
+  return line
+}
+
+// Never regenerate checksums while verifying a release. A missing or stale
+// checksum must be visible even when the other platforms still match.
+export async function verifyReleaseChecksums(folder, files) {
+  if (!(await lstat(folder)).isDirectory()) throw Error('Expected a release directory: ' + folder)
+  const expected = files.flatMap((file) => [file, file + '.sha256'])
+  const entries = await readdir(folder, { withFileTypes: true })
+  if (entries.length !== expected.length || entries.some((e) => !e.isFile() || !expected.includes(e.name)))
+    throw Error('Expected only these release files in ' + folder + ': ' + expected.join(', '))
+  const lines = []
+  for (const file of files) {
+    const path = join(folder, file)
+    const line = await checksumLine(path)
+    const saved = await readFile(path + '.sha256', 'utf8')
+    if (saved !== line + '\n' && saved !== line + '\r\n') throw Error('SHA-256 mismatch: ' + file + '.sha256')
+    lines.push(line)
+  }
+  return lines
 }
 
 export async function sealElectron(binary) {
@@ -51,6 +103,42 @@ export async function sealElectron(binary) {
     [FuseV1Options.OnlyLoadAppFromAsar]: true,
     [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,
   })
+}
+// Only generated renderer assets, the runtime entry points and DuckDB's
+// selected native binding belong in an installer. In particular, files copied
+// through Vite's public directory must not smuggle a workspace into a release.
+export function validateDesktopEntries(items, platform, native, nativeFiles) {
+  const required = [
+    '/child.cjs',
+    '/main.cjs',
+    '/preload.cjs',
+    '/package.json',
+    '/sail.png',
+    ...(platform === 'win32' ? ['/sail.ico'] : []),
+    '/ui/index.html',
+    '/ui/assets/appearance.js',
+    ...nativeFiles.map((f) => '/' + native + '/' + f),
+  ]
+  const allowed = new Set([
+    ...required,
+    '/ui',
+    '/ui/assets',
+    '/node_modules',
+    '/node_modules/@duckdb',
+    '/' + native,
+  ])
+  const index = new Set(items)
+  const missing = required.find((f) => !index.has(f))
+  if (missing) throw Error('Missing required application file: ' + missing)
+  const unexpected = items.find(
+    (f) => !allowed.has(f) && !/^\/ui\/assets\/[a-zA-Z0-9_-]+-[a-zA-Z0-9_-]{8}\.(?:css|js|svg)$/.test(f),
+  )
+  if (unexpected) throw Error('Unexpected application file: ' + unexpected)
+  if (
+    !items.some((f) => f.startsWith('/ui/assets/index-') && f.endsWith('.js')) ||
+    !items.some((f) => f.startsWith('/ui/assets/index-') && f.endsWith('.css'))
+  )
+    throw Error('Missing renderer code or styles')
 }
 export async function prepareDesktop(stage, platform, arch) {
   const native = 'node_modules/@duckdb/node-bindings-' + platform + '-' + arch
@@ -91,7 +179,14 @@ export async function prepareDesktop(stage, platform, arch) {
       // the target. npm may filter out non-host optional packages even with --os.
       const { version, integrity } = lock.packages[native]
       const spec = native.slice('node_modules/'.length)
-      const npm = process.env.npm_execpath
+      // Windows ships npm.cmd, which cannot be spawned with execFile.
+      // Direct node invocations have no npm_execpath. Use the bundled CLI.
+      const bundled = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
+      const npm =
+        process.env.npm_execpath ||
+        (process.platform === 'win32' && existsSync(bundled) ? bundled : undefined)
+      if (!npm && process.platform === 'win32')
+        throw Error('Run npm run package:mac so npm_execpath is available.')
       const args = ['pack', spec + '@' + version, '--ignore-scripts', '--prefer-offline', '--silent']
       const { stdout } = await run(npm ? process.execPath : 'npm', npm ? [npm, ...args] : args, {
         cwd: folder,
@@ -172,17 +267,9 @@ export async function prepareDesktop(stage, platform, arch) {
 
   function verifyAsar(resources) {
     const items = listPackage(join(resources, 'app.asar')).map((s) => s.replaceAll('\\', '/'))
-    const allowed = new Set([
-      '/node_modules/@duckdb',
-      '/' + native,
-      ...nativeFiles.map((f) => '/' + native + '/' + f),
-    ])
-    if (
-      !items.includes('/child.cjs') ||
-      items.some((f) => f.includes('work/') || (f.includes('node_modules/') && !allowed.has(f))) ||
-      nativeFiles.some((file) => !existsSync(join(resources, 'app.asar.unpacked', native, file)))
-    )
-      throw Error('Unexpected application bundle')
+    validateDesktopEntries(items, platform, native, nativeFiles)
+    if (nativeFiles.some((file) => !existsSync(join(resources, 'app.asar.unpacked', native, file))))
+      throw Error('Missing unpacked database driver')
   }
   return {
     input,

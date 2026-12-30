@@ -1,4 +1,4 @@
-import { sourceId } from '../shared/connectionScope'
+import { sourceId } from '../shared/connections/connectionScope'
 import { tr } from '../shared/i18n'
 import { language } from '../shared/i18n'
 import type { Method, Native, Output, Params, ResponsePacket, SavedFile, Profile } from '../shared/model'
@@ -36,6 +36,7 @@ export class RequestError extends Error {
     readonly code?: string,
     readonly connection?: string,
     readonly resume?: string,
+    readonly changeIndex?: number,
   ) {
     super(message)
   }
@@ -83,15 +84,26 @@ async function webRequest(method: string, payload?: unknown, signal?: AbortSigna
   }
   return packet
 }
+function changePayload(args: Params<'apply'>) {
+  return { ...args, changes: args.changes.map((c) => ({ ...c, values: Object.entries(c.values) })) }
+}
 export async function call<M extends Method>(
   method: M,
   ...args: undefined extends Params<M> ? [] | [undefined] : [Params<M>]
 ): Promise<Output<M>> {
+  // Use pairs over both bridges so even reserved JS property names arrive intact.
+  const payload = method === 'apply' ? changePayload(args[0] as Params<'apply'>) : args[0]
   const packet = native
-    ? await native.request(method, args[0], language())
-    : await webRequest(method, args[0])
+    ? await native.request(method, payload, language())
+    : await webRequest(method, payload)
   if (!packet.ok)
-    throw new RequestError(packet.error || tr('操作失败'), packet.code, packet.connection, packet.resume)
+    throw new RequestError(
+      packet.error || tr('操作失败'),
+      packet.code,
+      packet.connection,
+      packet.resume,
+      packet.changeIndex,
+    )
   return packet.data as Output<M>
 }
 export async function logout() {

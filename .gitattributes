@@ -1,0 +1,10 @@
+# Keep code consistent with .editorconfig and Prettier on Windows and macOS.
+*.ts text eol=lf
+*.tsx text eol=lf
+*.mjs text eol=lf
+*.nsi text eol=lf
+*.css text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf

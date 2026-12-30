@@ -23,6 +23,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import type { Engine } from '../shared/model'
+import type { ProductionNotice } from '../shared/connections/production'
 import { engineNames } from '../shared/model'
 import { dismiss, get, popup, report, respond, set, useApp, type MenuEntry } from './state'
 import sail from '../../assets/sail.svg'
@@ -401,22 +402,76 @@ export function Modal({
     </div>
   )
 }
+export function ProductionCheck({
+  notice,
+  value,
+  onChange,
+  disabled,
+  focus,
+}: {
+  notice: ProductionNotice
+  value: string
+  onChange: (text: string) => void
+  disabled?: boolean
+  focus?: boolean
+}) {
+  const ready = value === notice.phrase
+  return (
+    <div className="production-check">
+      <div className="production-address">
+        <strong>
+          <CircleAlert size={14} />
+          {tr('生产环境')}
+        </strong>
+        <bdi>{notice.location}</bdi>
+        {notice.scope !== notice.phrase && <bdi>{notice.scope}</bdi>}
+      </div>
+      <label>
+        <span>
+          {tr('请输入以下内容确认目标')} <bdi>{notice.phrase}</bdi>
+        </span>
+        <span className="production-input">
+          <input
+            type="text"
+            autoComplete="off"
+            spellCheck={false}
+            autoCapitalize="none"
+            autoFocus={focus}
+            disabled={disabled}
+            aria-label={tr('确认生产目标')}
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+          />
+          {ready && <Check size={16} aria-label={tr('目标已匹配')} />}
+        </span>
+      </label>
+    </div>
+  )
+}
 function Decision() {
   const p = useApp((s) => s.prompt)!
   const [value, setValue] = useState('')
-  const ok = () => respond(p.placeholder ? value : 'yes')
+  const ready = !p.production || value === p.production.phrase
+  const ok = () => {
+    if (ready && get().prompt === p) respond(p.placeholder ? value : 'yes')
+  }
   return (
     <Modal
       title={p.title}
       icon={p.danger ? CircleAlert : CircleHelp}
-      width={p.code ? 570 : 425}
+      width={p.code || p.production ? 570 : 425}
       prompt
       onClose={() => respond()}
       css={p.danger ? 'danger-dialog' : ''}
       footer={
         <>
           <Button onClick={() => respond()}>{tr('取消')}</Button>
-          <Button autoFocus={!p.danger && !p.placeholder} tone={p.danger ? 'danger' : 'primary'} onClick={ok}>
+          <Button
+            disabled={!ready}
+            autoFocus={!p.danger && !p.placeholder && !p.production}
+            tone={p.danger ? 'danger' : 'primary'}
+            onClick={ok}
+          >
             {p.accept || tr('确定')}
           </Button>
         </>
@@ -424,6 +479,7 @@ function Decision() {
     >
       {p.description && <p className="explain">{p.description}</p>}
       {p.code && <pre className="preview">{p.code}</pre>}
+      {p.production && <ProductionCheck notice={p.production} value={value} onChange={setValue} focus />}
       {p.placeholder && (
         <input
           type={p.password ? 'password' : 'text'}

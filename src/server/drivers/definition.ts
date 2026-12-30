@@ -1,6 +1,6 @@
 import type { Table } from '../../shared/model'
-import { quote, tableName } from '../../shared/sql'
-import { relations } from '../../shared/joins'
+import { quote, tableName } from '../../shared/sql/statements'
+import { relations } from '../../shared/sql/joins'
 
 // Structure reference assembled from the same visible metadata as the
 // designer. Avoid requiring Oracle XDB or elevated metadata privileges.

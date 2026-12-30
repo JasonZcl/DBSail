@@ -50,7 +50,7 @@ export async function testInstaller(app, stage) {
   const marker = join(folder, '保留资料.sql')
   const links = ['links', 'desktop'].map((n) => join(root, n, 'DBSail.lnk'))
   const markerSQL = "select 'keep';"
-  const previous = process.env.DBSAIL_PRIOR_EXE || resolve('release/0.6.0/DBSail-win32-x64/DBSail.exe')
+  const previous = process.env.DBSAIL_PRIOR_EXE
   const registered = async () =>
     run(reg, ['query', key, '/v', 'DisplayVersion', '/reg:64'], hidden)
       .then((r) => r.stdout.trim().split(/\s+/).at(-1))
@@ -65,6 +65,7 @@ export async function testInstaller(app, stage) {
     for (const rel of files)
       assert.equal(await checksum(join(folder, rel)), await checksum(join(app, rel)), rel)
     assert.ok(existsSync(uninstall))
+    assert.equal(await checksum(uninstall), await checksum(join(stage, 'generated-uninstaller.exe')))
     assert.equal(await readFile(marker, 'utf8'), markerSQL)
     assert.ok(existsSync(links[0]))
     assert.equal(existsSync(links[1]), desktop)
@@ -82,6 +83,14 @@ export async function testInstaller(app, stage) {
     await writeFile(marker, markerSQL)
     await checkInstalled()
     console.log('PASS clean install, shortcuts, registration and all', files.length, 'files')
+    for (const suite of ['--production', '--recovery']) {
+      await run(process.execPath, ['scripts/e2e.mjs', '--desktop', suite], {
+        ...hidden,
+        env: { ...process.env, DBSAIL_EXE: exe, DBSAIL_E2E_CONFIG: '' },
+        timeout: 180000,
+      })
+      console.log('PASS installed desktop', suite)
+    }
     await whileLocked(exe, denied)
     await checkInstalled()
     await run(
@@ -161,7 +170,7 @@ export async function testInstaller(app, stage) {
       assert.equal(await registered(), oldPackage.version)
       await install()
       await checkInstalled(false)
-      await run(process.execPath, ['scripts/e2e-upgrade.mjs'], {
+      await run(process.execPath, ['scripts/e2e/upgrade.mjs'], {
         ...hidden,
         env: {
           ...process.env,
@@ -179,8 +188,9 @@ export async function testInstaller(app, stage) {
       )
     }
     await remove()
-    if (existsSync(previous)) {
-      const old = dirname(previous)
+    if (previous) {
+      assert.ok(existsSync(previous), 'DBSAIL_PRIOR_EXE must point to the prior portable application')
+      const old = dirname(resolve(previous))
       for (const rel of files) {
         if (!existsSync(join(old, rel))) continue
         await mkdir(dirname(join(folder, rel)), { recursive: true })
@@ -189,7 +199,7 @@ export async function testInstaller(app, stage) {
       await install()
       await checkInstalled()
       console.log('PASS upgrade from a portable application')
-      await run(process.execPath, ['scripts/e2e-upgrade.mjs'], {
+      await run(process.execPath, ['scripts/e2e/upgrade.mjs'], {
         ...hidden,
         env: { ...process.env, DBSAIL_EXE: exe, DBSAIL_PRIOR_EXE: previous, DBSAIL_E2E_CONFIG: '' },
       })

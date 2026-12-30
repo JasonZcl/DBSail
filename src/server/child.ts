@@ -1,7 +1,7 @@
-import { DuckFile, DuckDriver } from './drivers/duckdb'
+import { DuckFile, DuckDriver } from './drivers/sql/duckdb'
 import { tr } from '../shared/i18n'
 import { inLanguage } from './locale'
-import { Session, errorText } from './session'
+import { Session, errorText, ChangeError } from './session'
 import type { Cell, Profile, ResponsePacket } from '../shared/model'
 
 interface Work {
@@ -71,6 +71,10 @@ function createSlot(slot: number) {
       response = { ok: true, data: await db.dispatch(job.method, job.args, pull, report) }
     } catch (e) {
       response = { ok: false, error: errorText(e) }
+      if (e instanceof ChangeError) {
+        response.code = e.conflict ? 'ROW_CONFLICT' : 'CHANGE_FAILED'
+        response.changeIndex = e.index
+      }
     }
     if (active.cancel) await active.cancel
     if (!job.config && db?.disconnected) {
