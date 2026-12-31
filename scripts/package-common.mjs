@@ -21,7 +21,14 @@ export const desktopInstallers = ['windows-x64-setup.exe', 'macos-arm64.pkg', 'm
   (suffix) => name + '-' + version + '-' + suffix,
 )
 export const work = resolve('work')
-export const guides = ['使用指南.md', '验收记录.md', 'Quickstart.md', 'macOS.md', '功能对照.md']
+export const guides = [
+  '使用指南.md',
+  '浏览器工作区.md',
+  '验收记录.md',
+  'Quickstart.md',
+  'macOS.md',
+  '功能对照.md',
+]
 export const run = promisify(execFile)
 
 export async function checksum(file) {

@@ -17,6 +17,7 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ArrowRightLeft,
+  LayoutDashboard,
   Pin,
   PinOff,
   FolderCog,
@@ -204,10 +205,21 @@ export function Rail() {
       >
         <ArrowRightLeft />
       </button>
+      <button
+        title={tr('报表仪表板')}
+        aria-label={tr('报表仪表板')}
+        onClick={() => openModal({ kind: 'dashboard' })}
+      >
+        <LayoutDashboard />
+      </button>
       <span className="grow" />
       {native && (
         <button
-          title={tr('打开独立浏览器工作区')}
+          title={tr('打开浏览器工作区')}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            openModal({ kind: 'webService' })
+          }}
           aria-label={tr('打开浏览器工作区')}
           onClick={() => native?.action('open-web').catch(report)}
         >
@@ -347,39 +359,46 @@ function sqlProfileActions(p: Profile): MenuEntry[] {
 }
 function profileSettings(p: Profile): MenuEntry[] {
   return [
-    ...(!p.demo
+    ...(p.managed
       ? [
-          null,
           {
-            text: p.pinned ? tr('取消置顶') : tr('置顶连接'),
-            icon: p.pinned ? PinOff : Pin,
-            run: () => pinProfile(p),
+            text: p.managed === 'desktop' ? tr('请在桌面端管理 SSH 连接。') : tr('由团队管理员管理'),
+            disabled: true,
           },
-          {
-            text: tr('整理连接分组…'),
-            icon: FolderCog,
-            run: () => openModal({ kind: 'manageConnections', profile: p.id }),
-          },
-          { text: tr('编辑连接…'), icon: Pencil, run: () => openModal({ kind: 'connection', p }) },
-          {
-            text: tr('复制连接…'),
-            icon: Copy,
-            run: () =>
-              openModal({
-                kind: 'connection',
-                p: {
-                  ...p,
-                  pinned: false,
-                  id: '',
-                  name: p.name + tr(' 副本'),
-                  hasPassword: false,
-                  remembered: false,
-                },
-              }),
-          },
-          { text: tr('移除连接'), icon: Trash2, danger: true, run: () => disconnect(p.id, true) },
         ]
-      : []),
+      : !p.demo
+        ? [
+            null,
+            {
+              text: p.pinned ? tr('取消置顶') : tr('置顶连接'),
+              icon: p.pinned ? PinOff : Pin,
+              run: () => pinProfile(p),
+            },
+            {
+              text: tr('整理连接分组…'),
+              icon: FolderCog,
+              run: () => openModal({ kind: 'manageConnections', profile: p.id }),
+            },
+            { text: tr('编辑连接…'), icon: Pencil, run: () => openModal({ kind: 'connection', p }) },
+            {
+              text: tr('复制连接…'),
+              icon: Copy,
+              run: () =>
+                openModal({
+                  kind: 'connection',
+                  p: {
+                    ...p,
+                    pinned: false,
+                    id: '',
+                    name: p.name + tr(' 副本'),
+                    hasPassword: false,
+                    remembered: false,
+                  },
+                }),
+            },
+            { text: tr('移除连接'), icon: Trash2, danger: true, run: () => disconnect(p.id, true) },
+          ]
+        : []),
   ]
 }
 export function objectMenu(p: Profile, t: Table): MenuEntry[] {
@@ -1126,6 +1145,7 @@ function ConnectionTree({ profiles, query, fold }: { profiles: Profile[]; query:
   )
 }
 export function Navigator() {
+  const viewer = useApp((s) => s.info?.membership?.role === 'viewer')
   const pane = useApp((s) => s.pane),
     width = useApp((s) => s.prefs.width),
     profiles = useApp((s) => s.profiles)
@@ -1198,6 +1218,7 @@ export function Navigator() {
               icon={Plus}
               tone="primary"
               title={tr('新建连接')}
+              disabled={viewer}
               size={17}
               onClick={() => openModal({ kind: 'connection' })}
             />
@@ -1285,7 +1306,11 @@ export function Navigator() {
           <div className="tree-scroll">
             <ConnectionTree profiles={shown} query={q} fold={fold} />
             {(q || status !== 'all') && <div className="tree-empty">{tr('没有匹配的对象')}</div>}
-            <button className="add-profile" onClick={() => openModal({ kind: 'connection' })}>
+            <button
+              disabled={viewer}
+              className="add-profile"
+              onClick={() => openModal({ kind: 'connection' })}
+            >
               <Plus size={15} />
               {tr('添加连接')}
             </button>

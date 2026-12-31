@@ -15,7 +15,8 @@ import {
   storedTarget,
   targetLabel,
 } from '../shared/connections/connectionScope'
-import { DuckChannels } from './duckChannels'
+import { mergeLegacy } from './connections/legacy'
+import { ConnectionDirectory } from './connections/directory'
 import type { CatalogRead, CatalogReply } from './catalog/viewUsage'
 import { CatalogReaders } from './catalog/catalogReaders'
 import { unpackConnections, profileKey } from '../shared/connections/portable'
@@ -62,6 +63,9 @@ import { Store, type Saved, type Vault } from './store'
 import { validate } from './validation'
 import { WebTransactions, type PageTransactions } from './web/webTransactions'
 import { seedDemo } from './demo'
+import type { Team } from './web/team/team'
+import { enforce } from './web/team/policy'
+import { ReportBook } from './web/reports'
 
 export interface Options {
   mode: Info['mode']
@@ -71,6 +75,9 @@ export interface Options {
   vault?: Vault
   spawn: Spawn
   allowedHosts?: string[]
+  directory?: ConnectionDirectory
+  team?: Team
+  reports?: ReportBook
   saveFile?: SavePath
   chooseDump?: ChooseDump
 }
@@ -79,12 +86,83 @@ export class Service {
   private bulk = new BulkJobs()
   private imports = new ImportJobs(this.bulk)
   private files: FileStore
+  private readonly sessionId = randomUUID()
   private sessions = new Map<string, Bridge>()
   private browsers = new CatalogReaders()
   private browsing = new Set<string>()
   private opening = new Map<string, Promise<unknown>>()
   private transactions = new WebTransactions()
-  private versions = new Map<string, string>()
+  private readonly directory: ConnectionDirectory
+  private detach: () => void
+  private manual = new Set<string>()
+  private personalReports?: ReportBook
+  private get reports() {
+    return this.opts.reports ?? (this.personalReports ??= new ReportBook(this.opts.root, false))
+  }
+  private get versions() {
+    return this.directory.versions
+  }
+  private get passwords() {
+    return this.directory.passwords
+  }
+  private get sshSecrets() {
+    return this.directory.sshSecrets
+  }
+  private get personal() {
+    return this.directory.store.profiles
+  }
+  private get records() {
+    const { team, user } = this.opts
+    return team ? team.visible(user, this.personal) : this.personal
+  }
+  sourceChanged(id: string, changedPolicy: Set<string>) {
+    void this.directory.invalidate(id)
+    // A production label also protects other connections to the same server.
+    // Retire any client whose previous access policy is no longer current.
+    const { team, user } = this.opts
+    if (!changedPolicy.size || !team) return
+    try {
+      for (const { profile } of team.policyPeers(user, this.personal, changedPolicy)) {
+        if (profile.id !== id) {
+          team.reviews.revokeSource(profile.id)
+          void this.directory.invalidate(profile.id)
+        }
+      }
+    } catch {
+      // A corrupt profile file must not prevent revocation in other services.
+      for (const key of [...this.versions.keys()]) void this.directory.invalidate(key)
+    }
+  }
+  mergeBrowser(legacy: Store) {
+    const directory = this.localDirectory()
+    const report = mergeLegacy(legacy, directory.store, (input) => this.normalize(input))
+    if (report.added) directory.notify()
+    return report
+  }
+  localDirectory() {
+    this.assertOpen()
+    if (this.opts.mode !== 'desktop') throw Error(tr('非法来源'))
+    return this.directory
+  }
+  private idle(id: string) {
+    return (
+      ![...this.browsing, ...this.configuring, ...this.manual].some((k) => sourceId(k) === id) &&
+      !this.family(id).some((k) => this.bulk.busy(k) || this.sessions.get(k)?.busy)
+    )
+  }
+  activity() {
+    return {
+      connected: this.sessions.size,
+      transactions: this.manual.size,
+      busy: !!(
+        this.configuring.size ||
+        this.browsing.size ||
+        this.pending.size ||
+        this.restoring ||
+        [...this.sessions].some(([k, s]) => s.busy || this.bulk.busy(k))
+      ),
+    }
+  }
   private sourceVersion(id: string) {
     let current = this.versions.get(id)
     if (!current) {
@@ -99,17 +177,14 @@ export class Service {
   private assertOpen() {
     if (this.disposed) throw new Error(tr('工作区已经关闭'))
   }
-  private readonly ducks: DuckChannels
   private createWorker(engine: Profile['engine'], onClose: () => void, source?: string) {
     this.assertOpen()
-    const spawn = source && engine === 'duckdb' ? () => this.ducks.open(source) : this.opts.spawn
+    const spawn = source && engine === 'duckdb' ? () => this.directory.ducks.open(source) : this.opts.spawn
     const bridge = new Bridge(spawn, engine, onClose)
     this.workers.add(bridge)
     void bridge.exited.then(() => this.workers.delete(bridge))
     return bridge
   }
-  private passwords = new Map<string, string>()
-  private sshSecrets = new Map<string, string>()
   private pending = new Set<Bridge>()
   private store: Store
   private demo: Profile
@@ -119,7 +194,6 @@ export class Service {
   private restoring = false
   constructor(opts: Options) {
     this.opts = opts
-    this.ducks = new DuckChannels(opts.spawn)
     this.store = new Store(opts.root, opts.shared, opts.user)
     this.files = new FileStore(opts.root, opts.saveFile)
     this.databaseRoot = join(opts.root, 'databases')
@@ -136,19 +210,29 @@ export class Service {
       color: '#0ca681',
     }
     seedDemo(this.demo.file)
+    if (opts.directory && opts.mode !== 'local') throw Error(tr('非法来源'))
+    this.directory = opts.directory ?? new ConnectionDirectory(this.store, opts.spawn, opts.vault)
+    this.detach = this.directory.attach({
+      store: this.store,
+      idle: (id) => this.idle(id),
+      disconnect: (id) => this.closeSessions(id),
+    })
   }
   private public(p: Profile, secret?: string) {
     return {
       ...p,
       file: this.opts.mode === 'desktop' ? p.file : basename(p.file),
+      ...(this.opts.directory && p.ssh
+        ? { ssh: undefined, managed: 'desktop' as const, managedSSH: p.ssh.auth }
+        : {}),
       remembered: !!secret,
       hasPassword: !!secret || this.passwords.has(p.id),
     }
   }
   private saved(id: string): Saved {
-    if (id === DEMO_ID) return { profile: this.demo }
+    if (id === DEMO_ID) return { profile: this.demoProfile() }
     const root = sourceId(id)
-    const record = this.store.profiles.find((x) => x.profile.id === root)
+    const record = this.records.find((x) => x.profile.id === root)
     const profile = record && resolveTarget(record.profile, id)
     if (!record || !profile) throw new AppError(tr('找不到这个连接，请刷新连接列表'))
     // The default entry has a single live key, including when restored from a draft.
@@ -157,12 +241,23 @@ export class Service {
       throw new AppError(tr('该目标已是默认库和架构，请重新选择查询目标。'), 'DISCONNECTED', id)
     return { ...record, profile }
   }
+  private demoProfile() {
+    return this.opts.team?.membership(this.opts.user).role === 'viewer'
+      ? { ...this.demo, readOnly: true }
+      : this.demo
+  }
   private init(): Info {
-    const { mode, user, vault, root } = this.opts
+    const { mode, user, root } = this.opts
+    const vault = this.directory.vault
     return {
       mode,
       user,
       canSavePassword: vault?.available() ?? false,
+      linked: !!this.opts.directory,
+      membership: this.opts.team?.membership(user),
+      publicShares: this.opts.reports?.publicShares,
+      revision: this.directory.revision,
+      sessionId: this.sessionId,
       version: VERSION,
       ...(mode === 'desktop' && {
         desktop: {
@@ -179,7 +274,10 @@ export class Service {
         },
       }),
       namespace: createHash('sha256').update(root).digest('hex').slice(0, 12),
-      profiles: [this.public(this.demo), ...this.store.profiles.map((x) => this.public(x.profile, x.secret))],
+      profiles: [
+        this.public(this.demoProfile()),
+        ...this.records.map((x) => this.public(x.profile, x.secret)),
+      ],
     }
   }
   private sameTunnel(a: Profile, b: Profile) {
@@ -242,7 +340,11 @@ export class Service {
     }
     if (p.ssh) {
       const ssh = p.ssh
-      if (this.opts.mode !== 'desktop') throw new Error(tr('仅桌面版支持 SSH 隧道。'))
+      if (
+        this.opts.mode !== 'desktop' &&
+        (!this.opts.directory || !p.id || !this.sameTunnel(this.saved(p.id).profile, p))
+      )
+        throw new Error(tr('仅桌面版支持 SSH 隧道。'))
       if (!ssh.host || /[\/\\\s\0]/.test(ssh.host) || !ssh.port || !ssh.user.trim())
         throw new Error(tr('请填写 SSH 地址、端口和用户名。'))
       if (!/^SHA256:[a-zA-Z0-9+/]{43}$/.test(ssh.fingerprint))
@@ -299,7 +401,14 @@ export class Service {
     if (realpathSync(file) === realpathSync(this.demo.file)) throw new Error(tr('请直接使用内置的示例连接'))
     return file
   }
+  private pairedFile(p: Profile) {
+    if (!existsSync(p.file) || !lstatSync(p.file).isFile())
+      throw Error(tr('找不到数据库文件，请选择已有文件或新建数据库'))
+    return p.file
+  }
   private duckFile(profile: Profile) {
+    if (this.opts.directory && profile.id && this.saved(profile.id).profile.file === profile.file)
+      return this.pairedFile(profile)
     const file = this.databaseFile(this.public(profile).file, 'duckdb', false)
     if (file !== profile.file) throw new Error(tr('工作区路径已更改，请重新选择 DuckDB 文件'))
     return file
@@ -307,7 +416,8 @@ export class Service {
   private normalize(input: Credentials, test = false) {
     const p = { ...input.profile }
     if (p.id === DEMO_ID) throw new Error(tr('示例连接不能更改'))
-    if (p.id) this.saved(p.id)
+    const previous = p.id ? this.saved(p.id).profile : undefined
+    if (this.opts.directory && (p.ssh || previous?.ssh)) throw Error(tr('请在桌面端管理 SSH 连接。'))
     p.host = p.host.trim()
     p.database = p.database.trim()
     p.schema = p.schema.trim()
@@ -329,7 +439,11 @@ export class Service {
       if (p.ssh) throw new Error(engineNames[p.engine] + tr(' 不支持 SSH 隧道。'))
       if (input.create && p.readOnly) throw new Error(tr('无法以只读方式新建数据库'))
       if (!p.file.trim()) throw new Error(tr('请选择数据库文件'))
-      p.file = this.databaseFile(p.file.trim(), p.engine, !!input.create && !test)
+      if (this.opts.directory && previous && isFileEngine(previous.engine)) {
+        if (input.create || previous.engine !== p.engine || basename(previous.file) !== p.file)
+          throw Error(tr('请在桌面端更换数据库文件。'))
+        p.file = this.pairedFile(previous)
+      } else p.file = this.databaseFile(p.file.trim(), p.engine, !!input.create && !test)
       p.database = basename(p.file)
       p.host = ''
       p.port = 0
@@ -358,16 +472,17 @@ export class Service {
     return p
   }
   private organize(args: Params<'organize'>) {
-    const all = this.store.profiles
+    const all = this.personal
     const saved = all.find((x) => x.profile.id === args.id)
     if (!saved) throw new Error(tr('只能整理已保存的连接。'))
     if (args.group !== undefined) saved.profile.group = args.group
     if (args.pinned !== undefined) saved.profile.pinned = args.pinned
-    this.store.put(all)
+    this.directory.store.put(all)
+    this.directory.notify()
     return this.public(saved.profile, saved.secret)
   }
   private importProfiles(file: string) {
-    const all = this.store.profiles
+    const all = this.personal
     const names = new Set([this.demo.name, ...all.map((x) => x.profile.name)].map(profileKey))
     const added: Profile[] = []
     for (const item of unpackConnections(file)) {
@@ -378,7 +493,8 @@ export class Service {
       added.push(profile)
     }
     if (!added.length) throw new Error(tr('连接均已存在，未覆盖原有配置。'))
-    this.store.put([...all, ...added.map((profile) => ({ profile }))])
+    this.directory.store.put([...all, ...added.map((profile) => ({ profile }))])
+    this.directory.notify()
     return added.map((p) => this.public(p))
   }
   private async password(p: Profile, provided?: string) {
@@ -403,9 +519,9 @@ export class Service {
       return ''
     const owner = sourceId(p.id)
     if (this.passwords.has(owner)) return this.passwords.get(owner)!
-    if (saved.secret && this.opts.vault?.available()) {
+    if (saved.secret && this.directory.vault?.available()) {
       try {
-        return await this.opts.vault.decrypt(saved.secret)
+        return await this.directory.vault.decrypt(saved.secret)
       } catch {
         throw new AppError(tr('无法解密已保存的密码，请重新输入'), 'PASSWORD')
       }
@@ -454,19 +570,38 @@ export class Service {
     if (p.engine === 'duckdb' && input.create) await this.temporaryWorker(p, '', 'createDuckFile')
     p.id ||= randomUUID()
     let secret: string | undefined
-    if (pwd && input.remember && this.opts.vault?.available()) secret = await this.opts.vault.encrypt(pwd)
+    if (pwd && input.remember && this.directory.vault?.available())
+      secret = await this.directory.vault.encrypt(pwd)
     this.assertOpen()
-    const entries = this.store.profiles
+    const entries = this.personal
     const index = entries.findIndex((x) => x.profile.id === p.id)
     if (index >= 0) {
-      this.store.pinSourceReferences(entries[index].profile, p)
+      const old = entries[index].profile
+      this.directory.pin(old, p)
+      // Opaque identity for drafts. Two paths may have the same browser-visible
+      // basename, and a changed endpoint must never inherit a runnable draft.
+      if (
+        old.engine !== p.engine ||
+        old.host !== p.host ||
+        old.port !== p.port ||
+        old.file !== p.file ||
+        old.user !== p.user ||
+        old.env !== p.env ||
+        old.authDatabase !== p.authDatabase ||
+        old.tls !== p.tls ||
+        old.ca !== p.ca ||
+        (old.serverKey ?? '') !== (p.serverKey ?? '') ||
+        !this.sameTunnel(old, p) ||
+        (p.engine === 'oracle' && old.database !== p.database) ||
+        (!canSwitchDatabase(p.engine) && (old.database !== p.database || old.schema !== p.schema))
+      )
+        p.binding = randomUUID()
+      else if (old.binding) p.binding = old.binding
       entries[index] = { profile: p, secret }
     } else entries.push({ profile: p, secret })
-    this.store.put(entries)
-    this.versions.delete(p.id)
-    await this.closeSessions(p.id)
-    this.passwords.delete(p.id)
-    this.sshSecrets.delete(p.id)
+    if (index >= 0) this.opts.team?.reviews.revokeSource(p.id)
+    this.directory.store.put(entries)
+    await this.directory.invalidate(p.id)
     if (sshSecret !== undefined) this.sshSecrets.set(p.id, sshSecret)
     if (pwd && !secret) this.passwords.set(p.id, pwd)
     return this.public(p, secret)
@@ -531,6 +666,7 @@ export class Service {
           if (current !== worker) continue
           this.sessions.delete(key)
           this.transactions.clear(key)
+          this.manual.delete(key)
         }
       },
       owner,
@@ -641,6 +777,7 @@ export class Service {
     const id = p.id
     if (!isFileEngine(p.engine)) this.checkHost(p)
     else if (p.engine === 'duckdb') this.duckFile(p)
+    else if (this.opts.directory) this.pairedFile(p)
     const existing = this.sessions.get(id)
     if (existing && password === undefined && secret === undefined)
       return existing.request<Catalog>('catalog', {})
@@ -667,7 +804,10 @@ export class Service {
       )
       this.assertOpen()
       if (sshSecret !== undefined) this.sshSecrets.set(owner, sshSecret)
-      if (password !== undefined) this.passwords.set(owner, password)
+      if (password !== undefined) {
+        this.passwords.set(owner, password)
+        this.directory.notify()
+      }
       return data
     } catch (err) {
       bridge.close()
@@ -775,6 +915,7 @@ export class Service {
     try {
       if (this.opts.mode === 'desktop' || this.disposed) throw new Error(tr('当前工作区无法上传文件。'))
       const data = validate('restore', raw) as Params<'restore'>
+      if (this.opts.team) enforce(this.opts.team, this.opts.user, 'restore', data)
       if (data.source !== undefined) throw new Error(tr('请上传本地备份文件。'))
       const saved = await this.restore(data, upload)
       return { ok: true, data: saved, versions: { [saved.id]: this.sourceVersion(saved.id) } }
@@ -1003,6 +1144,25 @@ export class Service {
     page?: PageTransactions,
     versions?: Record<string, string>,
   ): Promise<ResponsePacket> {
+    let log: ((result: ResponsePacket) => void) | undefined
+    const result = await this.dispatch(method, payload, page, versions, (fn) => {
+      log = fn
+    })
+    // Audit storage failures cannot turn completed writes into apparent SQL failures.
+    try {
+      log?.(result)
+    } catch {
+      console.error('DBSail: audit record unavailable')
+    }
+    return result
+  }
+  private async dispatch(
+    method: Method,
+    payload: unknown,
+    page: PageTransactions,
+    versions: Record<string, string> | undefined,
+    audit: (record: ((result: ResponsePacket) => void) | undefined) => void,
+  ): Promise<ResponsePacket> {
     try {
       this.assertOpen()
       const args = validate(method, payload)
@@ -1025,9 +1185,40 @@ export class Service {
       const id = usesProfile ? a.profile?.id : method === 'resetDemo' ? DEMO_ID : a?.id
       const usesPair = method === 'transfer' || method === 'compareRows'
       const web = this.opts.mode !== 'desktop'
+      const { team, user } = this.opts
+      let policyTarget: Profile | undefined
+      if (team) {
+        const key = usesPair ? a.target : id
+        if (
+          key &&
+          ![
+            'saveScript',
+            'deleteScript',
+            'deleteTemplate',
+            'saveTemplate',
+            'teamReview',
+            'teamRevoke',
+          ].includes(method)
+        ) {
+          try {
+            policyTarget = this.saved(key).profile
+          } catch {
+            /* The owning route supplies the precise error. */
+          }
+        }
+        audit(team.audit.begin(user, method, args, policyTarget))
+        // Writes may never skip policy checks because of an unknown target.
+        if (
+          !policyTarget &&
+          ['execute', 'transfer', 'apply', 'import', 'beginImport', 'importBatch', 'finishImport'].includes(
+            method,
+          )
+        )
+          throw new AppError(tr('找不到这个连接，请刷新连接列表'), 'FORBIDDEN')
+      }
       // A second page may still label a SQL tab with the previous database
       // after this user changed a saved endpoint in the first page.
-      if (web && versions) {
+      if (versions) {
         for (const [key, version] of Object.entries(versions)) {
           if (this.versions.get(key) !== version) {
             return {
@@ -1039,12 +1230,12 @@ export class Service {
           }
         }
       }
-      // Browser clients only see the workspace-relative file name. Verify
-      // that name before translating it to the private worker's absolute path.
+      // Paired clients confirm a basename or a desktop-managed SSH destination.
+      // Verify the visible target before substituting private worker details.
       const destination = method === 'transfer' ? a.target : id
       if (web && destination && a?.confirmedTarget) {
         const p = this.saved(destination).profile
-        if (isFileEngine(p.engine)) {
+        if (isFileEngine(p.engine) || (this.opts.directory && p.ssh)) {
           const table = method === 'transfer' ? a.destination : method === 'execute' ? a.object : a.table
           if (a.confirmedTarget !== productionTarget(this.public(p), table))
             throw Error(tr('生产环境目标未确认或已更改，本次未写入。请重新核对连接、数据库和架构。'))
@@ -1090,12 +1281,24 @@ export class Service {
       const beginning = web && id && method === 'transaction' && a.action === 'begin'
       // Register the claim before BEGIN so logout from another page
       // cannot close the connection between BEGIN and its reply.
-      if (beginning) this.transactions.claim(id, page)
-      if (reserve) this.configuring.add(id)
+      const modifying = method === 'save' || method === 'remove'
+      const keys = usesPair ? [a.source, a.target] : [method === 'test' ? a.profile?.id : id]
+      const release = this.opts.directory || !web ? this.directory.reserve(keys, modifying) : undefined
+      let claimed = false
       try {
+        if (beginning) {
+          this.transactions.claim(id, page)
+          claimed = true
+        }
+        if (reserve) this.configuring.add(id)
+        if (team) enforce(team, user, method, args, policyTarget)
         const data = await this.route(method, args, id)
+        if (id && method === 'transaction') {
+          if (data === true) this.manual.add(id)
+          else this.manual.delete(id)
+        }
         const result: ResponsePacket = { ok: true, data }
-        if (web && ['init', 'importProfiles', 'save', 'sibling', 'restore'].includes(method)) {
+        if (['init', 'importProfiles', 'save', 'sibling', 'restore'].includes(method)) {
           const profiles =
             method === 'init'
               ? (data as Info).profiles
@@ -1129,9 +1332,10 @@ export class Service {
         }
         return result
       } catch (error) {
-        if (beginning) this.transactions.clear(id)
+        if (claimed && id) this.transactions.clear(id)
         throw error
       } finally {
+        release?.()
         if (reserve) this.configuring.delete(id)
       }
     } catch (error) {
@@ -1147,6 +1351,42 @@ export class Service {
     }
   }
   private async route(method: Method, a: any, reservedId?: string): Promise<unknown> {
+    const owner = this.opts.mode === 'desktop' ? 'desktop' : this.opts.user
+    switch (method) {
+      case 'reports':
+        return this.reports.list(owner)
+      case 'saveReport':
+        return this.reports.save(owner, a)
+      case 'removeReport':
+        return this.reports.remove(owner, a)
+      case 'shareReport':
+        if (!this.opts.reports || (this.opts.mode !== 'team' && a.membersOnly))
+          throw Error(tr('请在浏览器工作区生成分享链接。'))
+        return this.reports.share(owner, a)
+      case 'revokeShare':
+        return this.reports.revoke(owner, a.id)
+    }
+    if (method.startsWith('team')) {
+      const { team, user } = this.opts
+      if (!team) throw new AppError(tr('当前角色无权执行此操作。'), 'FORBIDDEN')
+      switch (method) {
+        case 'teamOverview':
+          return team.overview(user)
+        case 'teamAudit':
+          return team.audit.list(a)
+        case 'teamAccount':
+          return team.account(user, a)
+        case 'teamPublish': {
+          const p = this.saved(a.source).profile
+          this.checkHost(p)
+          return team.publish(user, p, a)
+        }
+        case 'teamRevoke':
+          return team.revoke(user, a)
+        case 'teamReview':
+          return team.reviews.decide(user, team.canReview(user), a)
+      }
+    }
     if (method === 'progress') return this.bulk.status(a.id)
     if (method === 'importBatch' || method === 'finishImport') return this.imports.send(a)
     if (method === 'abortImport') return this.imports.stop(a.id, a.token)
@@ -1162,6 +1402,23 @@ export class Service {
     switch (method) {
       case 'init':
         return this.init()
+      case 'syncProfiles': {
+        const revision = this.directory.revision
+        // An idle or signed-out browser can get a new Service while the
+        // desktop directory and all connection versions remain unchanged.
+        if (revision === a.revision && (!a.sessionId || a.sessionId === this.sessionId)) return { revision }
+        const profiles = this.init().profiles
+        const versions = Object.fromEntries(
+          profiles.filter((p) => !p.demo).map((p) => [p.id, this.sourceVersion(p.id)]),
+        )
+        return {
+          revision,
+          profiles,
+          versions,
+          sessionId: this.sessionId,
+          membership: this.opts.team?.membership(this.opts.user),
+        }
+      }
       case 'beginImport':
         return this.imports.begin(this.get(a.id), a)
       case 'organize':
@@ -1198,11 +1455,13 @@ export class Service {
         return this.test(a)
       case 'remove':
         if (a.id === DEMO_ID) throw new Error(tr('示例连接不能删除'))
-        await this.closeSessions(a.id)
-        this.passwords.delete(a.id)
-        this.sshSecrets.delete(a.id)
-        this.store.put(this.store.profiles.filter((x) => x.profile.id !== a.id))
-        this.versions.delete(a.id)
+        if (this.opts.directory && this.saved(a.id).profile.ssh) throw Error(tr('请在桌面端管理 SSH 连接。'))
+        if (this.opts.team) {
+          this.saved(a.id)
+          this.opts.team.reviews.revokeSource(a.id)
+        }
+        this.directory.store.put(this.personal.filter((x) => x.profile.id !== a.id))
+        await this.directory.invalidate(a.id)
         return
       case 'connect':
         return this.connect(a.id, a.password, a.sshSecret)
@@ -1291,8 +1550,10 @@ export class Service {
     this.imports.close()
     const active = [...this.workers]
     for (const bridge of active) bridge.close()
-    this.passwords.clear()
-    this.sshSecrets.clear()
+    this.detach()
+    this.personalReports?.close()
+    this.personalReports = undefined
+    if (!this.opts.directory) this.directory.clear()
     const dumps = Array.from(this.dumping.values(), (job) => {
       job.abort.abort()
       return job.done.catch(() => {})

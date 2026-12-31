@@ -1,0 +1,23 @@
+services:
+  dbsail:
+    build: .
+    init: true
+    ports:
+      - "127.0.0.1:${DBSAIL_WEB_PORT:-7443}:7443"
+    environment:
+      DBSAIL_ORIGIN: "${DBSAIL_ORIGIN:-https://127.0.0.1:${DBSAIL_WEB_PORT:-7443}}"
+      DBSAIL_ALLOWED_HOSTS: "${DBSAIL_ALLOWED_HOSTS:-}"
+      DBSAIL_ADMINS: "${DBSAIL_ADMINS:-admin}"
+      DBSAIL_PUBLIC_SHARES: "${DBSAIL_PUBLIC_SHARES:-0}"
+    volumes:
+      - dbsail-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 20s
+volumes:
+  dbsail-data:

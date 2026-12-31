@@ -17,7 +17,8 @@ import { inLanguage } from '../server/locale'
 import { asLanguage, asTheme, type Language } from '../shared/i18n'
 import { Service } from '../server/service'
 import type { Spawn } from '../server/bridge'
-import { startWeb } from '../server/web/http'
+import { LocalWeb } from './localWeb'
+import { sourceVersions } from '../server/web/webTransactions'
 import type { Method, NativeAction } from '../shared/model'
 
 app.setName('DBSail')
@@ -45,7 +46,7 @@ const spawn: Spawn = () => {
   }
 }
 let service: Service
-let web: Promise<Awaited<ReturnType<typeof startWeb>>> | undefined
+let web: LocalWeb | undefined
 let win: BrowserWindow | null
 let closing = false
 let locale: Language = 'zh-CN'
@@ -145,9 +146,14 @@ async function ready() {
     )
       throw new Error(tr('非法来源'))
   }
-  ipcMain.handle('dbsail:request', (e, m: Method, payload, language: unknown) => {
+  web = new LocalWeb(root, service, spawn, (url) => shell.openExternal(url))
+  ipcMain.handle('dbsail:web', (e, action: unknown) => {
     ensure(e)
-    return inLanguage(language, () => service.request(m, payload))
+    return inLanguage(locale, () => web!.command(action))
+  })
+  ipcMain.handle('dbsail:request', (e, m: Method, payload, language: unknown, versions: unknown) => {
+    ensure(e)
+    return inLanguage(language, () => service.request(m, payload, undefined, sourceVersions.parse(versions)))
   })
   ipcMain.handle('dbsail:appearance', (e, language: unknown, theme: unknown) => {
     ensure(e)
@@ -176,6 +182,7 @@ async function ready() {
         case 'quit':
           if (closing) return
           closing = true
+          await web?.close()
           await service.close()
           app.quit()
           break
@@ -186,13 +193,7 @@ async function ready() {
           break
         }
         case 'open-web': {
-          web ??= startWeb({ root: join(root, 'browser'), spawn })
-          try {
-            await shell.openExternal((await web).url)
-          } catch (err) {
-            web = undefined
-            throw err
-          }
+          await web!.command('open')
           break
         }
         case 'choose-key':
@@ -290,6 +291,6 @@ else {
   app.on('window-all-closed', () => app.quit())
   app.on('will-quit', () => {
     service?.close()
-    void web?.then((s) => s.close())
+    void web?.close()
   })
 }

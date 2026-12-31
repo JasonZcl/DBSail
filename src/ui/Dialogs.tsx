@@ -22,6 +22,7 @@ import { formatJson } from '../shared/jsonText'
 import { engineNames, engines } from '../shared/model'
 import { call, message, native } from './api'
 import Parameters from './query/Parameters'
+import { WebService } from './workspace/WebService'
 import { ConnectionManager } from './connections/ConnectionManager'
 import { ConnectionDialog } from './connections/ConnectionDialog'
 import { TableUsagesDialog } from './catalog/TableUsages'
@@ -49,6 +50,8 @@ import {
   useApp,
 } from './state'
 import { openTable, resetDemo, openDataDirectory } from './workbench'
+const Reports = lazy(() => import('./workspace/reports/Reports'))
+const TeamCenter = lazy(() => import('./workspace/team/TeamCenter'))
 const Builder = lazy(() => import('./query/Builder'))
 const Match = lazy(() => import('./data/Match'))
 const Compare = lazy(() => import('./schema/Compare'))
@@ -575,7 +578,7 @@ function Help({ kind }: { kind: 'about' | 'shortcuts' | 'help' }) {
         <h3>{tr('工作区与共享')}</h3>
         <p>
           {tr(
-            '脚本库可保存个人和共享 SQL。共享脚本不会包含连接凭据，请检查 SQL 正文。桌面、浏览器工作区分别保存连接与草稿。生产环境建议使用数据库提供的只读账户。',
+            '从桌面端打开的本机浏览器默认同步连接。文件菜单可切换独立模式。两端的草稿、历史和事务各自独立。共享脚本前请检查正文，生产环境建议使用只读账户。',
           )}
         </p>
       </div>
@@ -603,6 +606,21 @@ export function Dialogs() {
           <CatalogTools data={modal} />
         </Suspense>
       )
+    case 'report':
+    case 'dashboard':
+      return (
+        <Suspense fallback={<Spinner />}>
+          <Reports key={modal.kind} modal={modal} />
+        </Suspense>
+      )
+    case 'team':
+      return (
+        <Suspense fallback={<Spinner />}>
+          <TeamCenter initial={modal.page} />
+        </Suspense>
+      )
+    case 'webService':
+      return <WebService />
     case 'manageConnections':
       return <ConnectionManager selected={modal.profile} />
     case 'sessions':

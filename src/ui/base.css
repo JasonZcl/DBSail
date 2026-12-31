@@ -591,6 +591,8 @@ input[type='radio'] {
   padding: 20px 0;
 }
 .gate {
+  overflow: auto;
+  padding: 64px 12px 22px;
   display: flex;
   width: 100%;
   height: 100%;
@@ -610,7 +612,7 @@ input[type='radio'] {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  width: 365px;
+  width: min(100%, 365px);
   padding: 25px;
   border-radius: 12px;
   border: 1px solid var(--line);

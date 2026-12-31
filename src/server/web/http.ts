@@ -8,15 +8,21 @@ import { pipeline } from 'node:stream/promises'
 import { readFileSync, createReadStream } from 'node:fs'
 import { join, extname } from 'node:path'
 import { MAX_BYTES } from '../../shared/model'
-import { type Spawn } from '../bridge'
+import { AppError, type Spawn } from '../bridge'
 import { Service } from '../service'
+import { Team } from './team/team'
+import { ReportBook } from './reports'
 import { pageTransactions, sourceVersions } from './webTransactions'
 
 interface Config {
+  directory?: import('../connections/directory').ConnectionDirectory
   root: string
   spawn: Spawn
   port?: number
   users?: Record<string, string>
+  admins?: string[]
+  identity?: import('./identity').Identity
+  publicShares?: boolean
   hosts?: string[]
   listen?: string
   origin?: string
@@ -38,10 +44,14 @@ function digest(token: string) {
 }
 export async function startWeb(config: Config) {
   const token = config.token || randomBytes(32).toString('base64url')
-  const isTeam = !!config.users
-  const accounts = Object.entries(config.users ?? { local: token })
+  const identity = config.identity
+  const isTeam = !!config.users || !!identity
+  if (identity && (!config.tls || !config.origin?.startsWith('https://')))
+    throw Error(tr('企业登录需启用 HTTPS 并配置 DBSAIL_ORIGIN。'))
+  if (!isTeam && config.admins?.length) throw Error(tr('团队管理员或身份映射未匹配有效的账号。'))
+  const accounts = Object.entries(config.users ?? (identity ? {} : { local: token }))
   if (
-    !accounts.length ||
+    (!accounts.length && !identity?.names.length) ||
     new Set(accounts.map(([, t]) => t)).size !== accounts.length ||
     accounts.some(
       ([name, t]) =>
@@ -51,13 +61,39 @@ export async function startWeb(config: Config) {
     throw new Error(tr('请给每位用户设置唯一的用户名和至少 32 位的随机访问密钥'))
   const byToken = accounts.map(([name, t]) => ({ name, hash: digest(t) }))
   const host = config.listen || '127.0.0.1'
+  if (config.directory && (isTeam || host !== '127.0.0.1' || config.origin || config.token || config.ui))
+    throw Error(tr('桌面连接只能共享给本机浏览器。'))
   if (host !== '127.0.0.1' && (!isTeam || !config.tls || !config.origin?.startsWith('https://')))
     throw new Error(tr('非本机访问需配置团队密钥、HTTPS 证书和完整访问地址'))
   if (config.origin && new URL(config.origin).origin !== config.origin)
     throw new Error(tr('访问地址应为完整来源，不含路径'))
   const ui = config.ui || join(typeof __dirname === 'string' ? __dirname : join(process.cwd(), 'dist'), 'ui')
   const services = new Map<string, { service: Service; last: number; downloadKey: string }>()
+  const team = isTeam
+    ? new Team(config.root, config.users ?? {}, config.admins ?? [], identity?.names ?? [], (event) => {
+        if ('source' in event) {
+          for (const { service } of services.values())
+            service.sourceChanged(event.source, event.changedPolicy)
+        } else {
+          if (event.reset) identity?.revoke(event.user)
+          if (!team?.enabled(event.user) || team.membership(event.user).role === 'viewer')
+            reports.revokeAll(event.user)
+          const id = digest(event.user).toString('hex').slice(0, 24)
+          const old = services.get(id)
+          if (old) {
+            services.delete(id)
+            void old.service.close()
+          }
+        }
+      })
+    : undefined
+  const reports = new ReportBook(
+    join(config.root, isTeam ? 'team' : config.directory ? 'linked' : 'local'),
+    !isTeam || !!config.publicShares,
+  )
   const idle = setInterval(() => {
+    reports.expire()
+    identity?.expire()
     for (const [key, s] of services) {
       if (Date.now() - s.last > 4 * 3600000) {
         s.service.close()
@@ -89,6 +125,11 @@ export async function startWeb(config: Config) {
     )
       return fail(403, tr('请求来源不匹配'))
     const url = (req.url ?? '/').split('?')[0]
+    if (url.startsWith('/auth/')) {
+      if (identity && team) return identity.route(url, req, res, origin, (name) => team.enabled(name))
+      if (req.method === 'GET' && url === '/auth/options') return send(200, { ldap: false, oidc: false })
+      return fail(404, tr('无此资源'))
+    }
     if (req.method === 'GET' && /^\/download\/[a-f0-9-]{36}$/.test(url)) {
       const token = url.slice('/download/'.length)
       const cookie = /(?:^|;\s*)dbsail_file=([a-f0-9]{24})\.([a-f0-9]{64})(?:;|$)/.exec(
@@ -135,28 +176,58 @@ export async function startWeb(config: Config) {
       return
     }
     const mimeType = req.headers['content-type']?.split(';')[0]
+    const shared = url === '/shared' && mimeType === 'application/json'
     const restore = url === '/restore' && mimeType === 'application/octet-stream'
-    if (req.method !== 'POST' || (!restore && (url !== '/api' || mimeType !== 'application/json')))
+    if (req.method !== 'POST' || (!restore && !shared && (url !== '/api' || mimeType !== 'application/json')))
       return fail(405, tr('无效请求'))
     const auth = req.headers.authorization ?? ''
     const key = digest(auth.startsWith('Bearer ') ? auth.slice(7) : '')
-    const who = byToken.find((e) => timingSafeEqual(e.hash, key))
+    const actor =
+      byToken.find((e) => timingSafeEqual(e.hash, key))?.name ?? team?.fromKey(key) ?? identity?.resolve(key)
+    const who = actor && (!team || team.enabled(actor)) ? { name: actor } : undefined
+    if (shared) {
+      let text = ''
+      for await (const chunk of req) {
+        text += chunk.toString('utf8')
+        if (text.length > 512) return fail(413, tr('无效请求'))
+      }
+      let token
+      try {
+        token = JSON.parse(text)?.token
+      } catch {
+        return fail(400, tr('无效请求'))
+      }
+      try {
+        const view =
+          typeof token === 'string' &&
+          reports.open(token, !!who, team ? (name) => team.enabled(name) : undefined)
+        if (!view) return fail(404, tr('分享已撤销或过期。'))
+        return send(200, { ok: true, data: view })
+      } catch (e) {
+        if (e instanceof AppError && e.code === 'AUTH') return fail(401, e.message)
+        throw e
+      }
+    }
     if (!who) return fail(401, tr('请输入有效的访问密钥'))
     const id = digest(who.name).toString('hex').slice(0, 24)
     if (!services.has(id)) {
       const service = new Service({
         mode: isTeam ? 'team' : 'local',
         user: who.name,
-        root: join(config.root, 'users', id),
+        root: join(config.root, config.directory ? 'linked' : 'users', id),
         shared: join(config.root, 'shared'),
         allowedHosts: config.hosts,
         spawn: config.spawn,
+        directory: config.directory,
+        team,
+        reports,
       })
       services.set(id, { service, last: Date.now(), downloadKey: randomBytes(32).toString('hex') })
+      team?.audit.event(who.name, 'login')
     }
     const s = services.get(id)!
-    s.last = Date.now()
     if (restore) {
+      s.last = Date.now()
       let profile: unknown
       try {
         profile = JSON.parse(decodeURIComponent(String(req.headers['x-dbsail-profile'])))
@@ -166,7 +237,9 @@ export async function startWeb(config: Config) {
       const length = Number(req.headers['content-length'])
       if (!Number.isSafeInteger(length) || length < 512 || length > 2 * 1024 * 1024 * 1024)
         return fail(413, tr('备份文件无效或超过 2 GiB。'))
-      return send(200, await s.service.restoreUpload({ profile }, req))
+      const result = await s.service.restoreUpload({ profile }, req)
+      team?.audit.event(who.name, 'restore', result.ok ? 'ok' : 'error')
+      return send(200, result)
     }
     const chunks: Buffer[] = []
     let size = 0
@@ -184,7 +257,10 @@ export async function startWeb(config: Config) {
     if (!packet || typeof packet !== 'object') return fail(400, tr('请求内容无效'))
     const page = pageTransactions.safeParse(packet.transactions)
     if (!page.success) return fail(400, tr('事务状态格式无效'))
+    if (packet.method !== 'syncProfiles') s.last = Date.now()
     if (packet.method === 'logout') {
+      team?.audit.event(who.name, 'logout')
+      identity?.logout(key)
       const shared = s.service.closePage(page.data)
       if (shared) await shared
       else {
@@ -225,20 +301,45 @@ export async function startWeb(config: Config) {
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(config.port ?? 0, host, resolve)
+  }).catch((error) => {
+    clearInterval(idle)
+    team?.close()
+    reports.close()
+    throw error
   })
   origin =
     config.origin ||
     (config.tls ? 'https' : 'http') + '://' + host + ':' + (server.address() as AddressInfo).port
+  let shutdown: Promise<void> | undefined
   return {
     url: origin + '/' + (isTeam ? '' : '#' + token),
     origin,
+    activity: () => {
+      const result = { connected: 0, transactions: 0, busy: false }
+      for (const { service } of services.values()) {
+        const activity = service.activity()
+        result.connected += activity.connected
+        result.transactions += activity.transactions
+        result.busy ||= activity.busy
+      }
+      return result
+    },
     close: () => {
+      if (shutdown) return shutdown
+      origin = ''
+      identity?.close()
       clearInterval(idle)
       const closing = Array.from(services.values(), (s) => s.service.close())
       services.clear()
-      server.close()
+      const stopped = new Promise<void>((resolve) => server.close(() => resolve()))
       server.closeAllConnections()
-      return Promise.all(closing)
+      shutdown = Promise.all([...closing, stopped])
+        .then(() => {})
+        .finally(() => {
+          team?.close()
+          reports.close()
+        })
+      return shutdown
     },
   }
 }

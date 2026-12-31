@@ -1,0 +1,81 @@
+.web-service {
+  display: grid;
+  gap: 12px;
+  line-height: 1.6;
+}
+.web-running,
+.workspace-address {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.web-running strong {
+  font-size: 14px;
+}
+.web-service p,
+.web-service h3 {
+  margin: 0;
+}
+.web-service h3 {
+  font-size: 13px;
+  margin-top: 6px;
+}
+.web-service p,
+.web-running span,
+.web-choices span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.workspace-address {
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.workspace-address code {
+  flex: 1;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.web-choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.web-choices button {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-content: start;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  line-height: 1.55;
+  background: var(--panel);
+  white-space: normal;
+}
+.web-choices button[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accentbg);
+}
+.web-choices button:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.web-choices button:not(:disabled):hover {
+  border-color: var(--accent);
+}
+.web-choices span {
+  grid-column: 1/-1;
+}
+.web-service .web-hint {
+  color: var(--orange);
+}
+@media (max-width: 510px) {
+  .web-choices {
+    grid-template-columns: 1fr;
+  }
+}

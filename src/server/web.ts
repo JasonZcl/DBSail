@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { spawnNode } from './bridge'
 import { startWeb } from './web/http'
+import { loadIdentity } from './web/identity'
 
 const env = process.env
 async function run() {
@@ -11,6 +12,7 @@ async function run() {
   const users = env.DBSAIL_USERS ? JSON.parse(readFileSync(env.DBSAIL_USERS, 'utf8')) : undefined
   if (env.DBSAIL_USERS && (!users || typeof users !== 'object' || Array.isArray(users)))
     throw new Error(tr('团队用户文件格式错误'))
+  const identity = env.DBSAIL_IDENTITY ? loadIdentity(env.DBSAIL_IDENTITY) : undefined
   const tls =
     env.DBSAIL_CERT && env.DBSAIL_KEY
       ? { cert: readFileSync(env.DBSAIL_CERT), key: readFileSync(env.DBSAIL_KEY) }
@@ -19,6 +21,11 @@ async function run() {
     root,
     spawn: spawnNode,
     users,
+    identity,
+    publicShares: env.DBSAIL_PUBLIC_SHARES === '1',
+    admins: env.DBSAIL_ADMINS?.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
     tls,
     listen: env.DBSAIL_HOST,
     origin: env.DBSAIL_ORIGIN,
@@ -28,11 +35,15 @@ async function run() {
   })
   console.log(
     'DBSail · ' +
-      (users ? tr('团队') : tr('本机')) +
+      (users || identity ? tr('团队') : tr('本机')) +
       tr('工作台\n') +
       web.url +
       '\n' +
-      (users ? tr('使用个人密钥进入工作区。') : tr('链接包含本次会话的密钥，请勿分享。')),
+      (identity
+        ? tr('请在浏览器中使用已配置的身份登录。')
+        : users
+          ? tr('使用个人密钥进入工作区。')
+          : tr('链接包含本次会话的密钥，请勿分享。')),
   )
   for (const sig of ['SIGINT', 'SIGTERM'] as const)
     process.once(sig, () => {

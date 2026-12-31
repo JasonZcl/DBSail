@@ -41,7 +41,8 @@ import { saveProfile, showProfile } from '../workbench'
 export function ConnectionDialog({ profile, engine }: { profile?: Profile; engine?: Engine }) {
   const info = get().info!
   const formRef = useRef<HTMLDivElement>(null)
-  const [p, change] = useState<Profile>(profile ?? blankProfile(engine ?? 'mysql'))
+  const filesOnly = !!info.membership?.managed && info.membership.role !== 'admin'
+  const [p, change] = useState<Profile>(profile ?? blankProfile(filesOnly ? 'sqlite' : (engine ?? 'mysql')))
   const [sshSecret, sshPass] = useState<string>()
   const [password, pass] = useState<string | undefined>()
   const [remember, memory] = useState(!!profile?.remembered && info.canSavePassword)
@@ -256,7 +257,7 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
               {tr('测试连接')}
             </Button>
           )}
-          {!edit && (
+          {!edit && !filesOnly && (
             <Button
               icon={Link2}
               tone={uriOpen ? 'soft' : 'ghost'}
@@ -291,8 +292,11 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
       }
     >
       <fieldset disabled={!!busy} className={cx('connection-layout', edit && 'editing')}>
-        {!edit && <EnginePicker key={uriVersion} value={p.engine} onChange={engineChange} />}
+        {!edit && (
+          <EnginePicker filesOnly={filesOnly} key={uriVersion} value={p.engine} onChange={engineChange} />
+        )}
         <div className="connection-scroll" ref={formRef}>
+          {filesOnly && <p className="muted">{tr('服务器连接由团队管理员统一分发。')}</p>}
           {uriOpen && (
             <div className="connection-uri">
               <label htmlFor="connection-uri">{tr('粘贴数据库连接 URL')}</label>
@@ -448,9 +452,13 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                     !native
                       ? recover
                         ? tr('备份会上传到当前账号的工作区。同名数据库不会被覆盖。')
-                        : sqlite
-                          ? tr('浏览器版使用服务端独立工作区中的 .db 或 .sqlite 文件。')
-                          : tr('浏览器版使用服务端独立工作区中的 .duckdb 或 .ddb 文件。')
+                        : info.linked
+                          ? edit
+                            ? tr('与桌面端使用同一个数据库文件，请在桌面端更换路径。')
+                            : tr('文件保存在本机浏览器工作区。保存连接后，可在桌面端打开同一个文件。')
+                          : sqlite
+                            ? tr('浏览器版使用服务端独立工作区中的 .db 或 .sqlite 文件。')
+                            : tr('浏览器版使用服务端独立工作区中的 .duckdb 或 .ddb 文件。')
                       : creating
                         ? tr('创建新文件，不会覆盖现有数据库。')
                         : ''
@@ -459,6 +467,8 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                   <div className="row">
                     <input
                       className="grow"
+                      readOnly={edit && info.linked}
+                      title={edit && info.linked ? tr('请在桌面端更换数据库文件。') : undefined}
                       value={p.file}
                       onChange={(e) => patch({ file: e.target.value })}
                       placeholder={
@@ -711,7 +721,11 @@ export function ConnectionDialog({ profile, engine }: { profile?: Profile; engin
                   disabled={!info.canSavePassword}
                   onChange={memory}
                   description={
-                    !info.canSavePassword ? tr('此工作区仅临时保留会话凭据。') : tr('使用本机系统加密存储。')
+                    !info.canSavePassword
+                      ? tr('此工作区仅临时保留会话凭据。')
+                      : info.linked
+                        ? tr('由桌面端使用本机系统加密存储，两端共用。')
+                        : tr('使用本机系统加密存储。')
                   }
                 />
                 {!firebird && (

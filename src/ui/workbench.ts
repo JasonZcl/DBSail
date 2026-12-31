@@ -51,11 +51,21 @@ import {
 } from '../shared/model'
 import { nextEdits, stepEdits, type Edits } from './grid/edit/gridEdits'
 import { sampleQuery } from '../shared/demo'
-import { currentStatement, isRead, tableName, limitSelect, splitSql, warning } from '../shared/sql/statements'
+import {
+  currentStatement,
+  isRead,
+  tableName,
+  limitSelect,
+  splitSql,
+  warning,
+  requiresReview,
+} from '../shared/sql/statements'
 import { editor } from './query/editorBridge'
 
 export { invalidatePages } from './state'
 type Draft = {
+  binding?: string
+  detached?: boolean
   autoTitle?: ScriptTab['autoTitle']
   pinned?: boolean
   title: string
@@ -71,6 +81,8 @@ export function saveWorkspace() {
   const queries = tabs.filter((t): t is ScriptTab => t.kind === 'sql' && !t.temporary)
   const drafts = queries.map((t) => ({
     profile: savedKey(t.profile),
+    detached: t.detached,
+    binding: profileBy(t.profile)?.binding,
     title: tabTitle(t),
     autoTitle: t.autoTitle,
     sql: t.sql,
@@ -96,11 +108,11 @@ async function loadCollections() {
   ])
   return { history, library, templates, storageWarnings }
 }
-export async function retryCollections() {
+export async function retryCollections(quiet = false) {
   try {
     const next = await loadCollections()
     set(next)
-    if (!Object.keys(next.storageWarnings).length) toast(tr('工作区文件已重新加载'))
+    if (!quiet && !Object.keys(next.storageWarnings).length) toast(tr('工作区文件已重新加载'))
   } catch (e) {
     report(e)
   }
@@ -122,15 +134,18 @@ export async function boot() {
     const cached =
       pref.restore && info.mode !== 'team' ? safeParse<Workspace | null>(ns('workspace'), null) : null
     const restored = (Array.isArray(cached?.drafts) ? cached.drafts : [])
-      .filter((d) => d && typeof d.title === 'string' && typeof d.sql === 'string' && profileBy(d.profile))
+      .filter(
+        (d) => d && typeof d.title === 'string' && typeof d.sql === 'string' && typeof d.profile === 'string',
+      )
       .map((d) => ({
         ...sqlTab(
-          sessionKey(d.profile),
+          profileBy(d.profile) ? sessionKey(d.profile) : DEMO_ID,
           d.title,
           d.sql,
           library.find((s) => s.id === d.scriptId),
         ),
         autoTitle: d.autoTitle,
+        detached: !!d.detached || !profileBy(d.profile) || d.binding !== profileBy(d.profile)?.binding,
         saved: typeof d.saved === 'string' ? d.saved : d.sql,
         pinned: !!d.pinned,
       }))
@@ -154,6 +169,7 @@ export async function boot() {
       if (
         tab?.kind === 'sql' &&
         tab.profile === DEMO_ID &&
+        !tab.detached &&
         tab.sql === sampleQuery &&
         get().catalogs[DEMO_ID]
       )
@@ -190,6 +206,12 @@ function exitWarnings(written?: boolean) {
 export async function requestClose() {
   if (get().prompt || get().signingOut) return
   const effects = exitWarnings(saveWorkspace())
+  if (native) {
+    const status = await native.web('status').catch(() => undefined)
+    if (status?.running && (status.busy || status.transactions))
+      effects.push(tr('关闭本机浏览器服务会中断任务并回滚浏览器中尚未提交的事务。'))
+    if (get().prompt || get().signingOut) return
+  }
   if (
     effects.length &&
     !(await ask({
@@ -298,9 +320,10 @@ export async function connect(id: string, select = true, password?: string) {
             throw e
           asked.add(e.code)
           const ssh = e.code === 'SSH_PASSWORD' ? profileBy(id)?.ssh : undefined
+          const sshAuth = e.code === 'SSH_PASSWORD' ? (ssh?.auth ?? profileBy(id)?.managedSSH) : undefined
           const credential = await ask({
-            title: ssh
-              ? ssh.auth === 'key'
+            title: sshAuth
+              ? sshAuth === 'key'
                 ? tr('输入 SSH 私钥口令')
                 : tr('输入 SSH 密码')
               : tr('输入连接密码'),
@@ -310,7 +333,7 @@ export async function connect(id: string, select = true, password?: string) {
             accept: tr('连接'),
           })
           if (credential === undefined) return
-          if (ssh) sshSecret = credential
+          if (sshAuth) sshSecret = credential
           else password = credential
         }
       }
@@ -366,6 +389,7 @@ export async function saveProfile(args: Credentials) {
 }
 export async function showProfile(p: Profile, id = '') {
   const old = id ? profileBy(id) : undefined
+  const newDestination = !!old && old.binding !== p.binding
   const changed =
     !!old &&
     old.engine === p.engine &&
@@ -381,7 +405,8 @@ export async function showProfile(p: Profile, id = '') {
         belongs(t.profile, id)
           ? {
               ...t,
-              profile: move(t.profile),
+              profile: newDestination ? DEMO_ID : move(t.profile),
+              ...(newDestination ? { detached: true } : {}),
               switchingTo: undefined,
               result: undefined,
               resultIndex: 0,
@@ -390,14 +415,24 @@ export async function showProfile(p: Profile, id = '') {
             }
           : t,
       ),
-    recent: changed ? s.recent.map((t) => ({ ...t, profile: move(t.profile) })) : s.recent,
+    recent: newDestination
+      ? s.recent.flatMap((t): Tab[] =>
+          !belongs(t.profile, id)
+            ? [t]
+            : t.kind === 'sql'
+              ? [{ ...t, profile: DEMO_ID, detached: true }]
+              : [],
+        )
+      : changed
+        ? s.recent.map((t) => ({ ...t, profile: move(t.profile) }))
+        : s.recent,
     favorites: changed ? mapFavorites(s.favorites, move) : s.favorites,
     focused: s.focused && belongs(s.focused.profile, id) ? undefined : s.focused,
     connection: p.id,
     pane: 'objects',
     hideSide: false,
   }))
-  if (changed) {
+  if (changed || newDestination) {
     persistFavorites()
     saveWorkspace()
     try {
@@ -419,8 +454,10 @@ export async function showProfile(p: Profile, id = '') {
   } else if (!activeTab() && !sql) openSql('', p.id)
 }
 export async function disconnect(id: string, remove = false) {
+  const activeTransaction = Object.keys(get().tx).some((key) => belongs(key, id) && get().tx[key])
+  if (remove && activeTransaction) return toast(tr('请先提交或回滚此连接的事务，再移除连接。'), 'info')
   const risky =
-    Object.keys(get().tx).some((key) => belongs(key, id) && get().tx[key]) ||
+    activeTransaction ||
     Object.keys(get().jobs).some((key) => belongs(key, id)) ||
     get().tabs.some((t) => belongs(t.profile, id) && tabWithChanges(t) && (remove || t.kind === 'table'))
   if (
@@ -430,8 +467,11 @@ export async function disconnect(id: string, remove = false) {
       danger: true,
       accept: remove ? tr('移除') : tr('断开'),
       description:
-        (remove ? tr('移除本地连接配置和相关标签，数据库文件将保留。') : '') +
-        (risky ? tr('未提交的事务将回滚，未保存的更改将丢失。') : ''),
+        (remove
+          ? native || get().info?.linked
+            ? tr('将移除连接配置和本窗口相关标签。使用同步模式的另一端也会移除此连接，数据库文件将保留。')
+            : tr('移除本地连接配置和相关标签，数据库文件将保留。')
+          : '') + (risky ? tr('未提交的事务将回滚，未保存的更改将丢失。') : ''),
     }))
   )
     return
@@ -823,7 +863,7 @@ export function undoGrid(tab: TableTab, dir: 'undo' | 'redo') {
   if (next) patchTab(tab.id, next)
 }
 export async function switchSource(tab: ScriptTab, id: string) {
-  if (tab.profile === id) return
+  if (tab.profile === id && !tab.detached) return
   const allowed = (switchingTo?: string) => {
     const current = get().tabs.find((t) => t.id === tab.id)
     if (current?.kind !== 'sql' || current.profile !== tab.profile || current.switchingTo !== switchingTo)
@@ -844,7 +884,14 @@ export async function switchSource(tab: ScriptTab, id: string) {
   patchTab(tab.id, { switchingTo: id })
   try {
     if (!(await connect(id, false)) || !allowed(id)) return
-    patchTab(tab.id, { profile: id, result: undefined, resultIndex: 0, time: undefined, errorPos: undefined })
+    patchTab(tab.id, {
+      profile: id,
+      detached: false,
+      result: undefined,
+      resultIndex: 0,
+      time: undefined,
+      errorPos: undefined,
+    })
     if (get().active === tab.id) set({ connection: id, pane: 'objects', focused: undefined })
   } finally {
     const current = get().tabs.find((t) => t.id === tab.id)
@@ -858,6 +905,7 @@ export async function runQuery(
 ) {
   const tab = activeTab()
   if (!tab || tab.kind !== 'sql' || (get().jobs[tab.profile] && !connecting.has(tab.profile))) return
+  if (tab.detached) return toast(tr('原连接已变更或移除，请重新选择查询连接。'), 'info')
   if (tab.switchingTo) return toast(tr('正在切换查询目标，本次 SQL 未执行。'), 'info')
   const p = profileBy(tab.profile)
   if (!p) return
@@ -876,16 +924,31 @@ export async function runQuery(
   if (!statements.length) return toast(tr('请输入或选择要执行的 SQL'), 'info')
   if (p.readOnly && statements.some((s) => !isRead(s))) return toast(tr('此连接为只读，仅支持查询'), 'error')
   const risk = statements.map((s) => warning(s, p.env === 'prod')).find(Boolean)
+  const review = !!(
+    risk &&
+    mode !== 'explain' &&
+    p.env === 'prod' &&
+    get().info?.membership?.managed &&
+    statements.some(requiresReview)
+  )
+  if (review && tab.temporary) return toast(tr('临时查询不会送审。请在普通标签中检查并提交 SQL。'), 'info')
   if (
     mode !== 'explain' &&
     risk &&
     !(await ask({
-      title: tr('确认执行 SQL？'),
+      title: review ? tr('确认生产 SQL 审批或执行？') : tr('确认执行 SQL？'),
       production: productionNotice(p),
-      description: targetLabel(p) + ' · ' + risk,
+      description:
+        targetLabel(p) +
+        ' · ' +
+        risk +
+        (review
+          ? '\n' +
+            tr('未获批时会发送完整 SQL 给审核员，参数仅显示名称。已获批时将执行一次。请先检查敏感内容。')
+          : ''),
       code: sql,
       danger: true,
-      accept: tr('确认执行'),
+      accept: review ? tr('送审或执行已批准的 SQL') : tr('确认执行'),
     }))
   )
     return
@@ -924,6 +987,7 @@ export async function runQuery(
           sql,
           parameters,
           approved: !!risk,
+          requestReview: review,
           confirmedTarget: risk && mode !== 'explain' ? productionTarget(p) : undefined,
           explain: mode === 'explain',
           maxRows: prefs.rowLimit,
@@ -968,6 +1032,11 @@ export async function runQuery(
         .then((history) => set({ history }))
         .catch(report)
   } catch (e) {
+    if (e instanceof RequestError && e.code === 'APPROVAL_PENDING') {
+      openModal({ kind: 'team', page: 'reviews' })
+      toast(e.message, 'info')
+      return
+    }
     patchTab(tab.id, {
       result: [{ sql, rows: [], fields: [], affected: 0, duration: 0, more: false, error: message(e) }],
       show: 'log',

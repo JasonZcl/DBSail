@@ -5,7 +5,8 @@ import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { once } from 'node:events'
 import { DatabaseSync } from 'node:sqlite'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
 import { connectDesktop, fixture, stopChild } from './lifecycle.mjs'
 import { join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -21,6 +22,24 @@ const name = '旧版样例连接',
   note = '保留测试 🚢 00001'
 const dbFile = join(dir, '升级数据库.db')
 const portFile = join(dir, 'DevToolsActivePort')
+// Model the separate folder written by the 0.7.x local web service. This
+// entire workspace is a disposable fixture, including the copied SQLite file.
+const legacy = join(dir, 'browser', 'users', createHash('sha256').update('local').digest('hex').slice(0, 24))
+const legacyPath = join(legacy, 'connections.json')
+const legacyFile = join(legacy, 'databases', 'legacy.db')
+const legacyName = '浏览器升级样例'
+let original
+function prepareLegacy() {
+  const records = JSON.parse(readFileSync(join(dir, 'workspace', 'connections.json'), 'utf8'))
+  const profile = records.find((item) => item.profile.file === dbFile)?.profile
+  assert.ok(profile)
+  mkdirSync(join(legacy, 'databases'), { recursive: true })
+  copyFileSync(dbFile, legacyFile)
+  original = JSON.stringify([
+    { profile: { ...profile, id: randomUUID(), name: legacyName, database: 'legacy.db', file: legacyFile } },
+  ])
+  writeFileSync(legacyPath, original, { flag: 'wx', mode: 0o600 })
+}
 const pgDirectory = process.argv.includes('--pg-directory')
 const raw =
   !pgDirectory && process.env.DBSAIL_E2E_CONFIG
@@ -150,6 +169,54 @@ async function exercise(file, seed, restoredTargets = false) {
       await expect(page.locator('.grid-row')).toHaveCount(0)
       await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
       await expect(page.locator('.tree-scroll')).toContainText(name)
+      if (!pgDirectory) {
+        await title('打开浏览器工作区').click({ button: 'right' })
+        await expect(dialog().getByRole('button', { pressed: true })).toContainText('同步桌面连接')
+        for (const text of ['已合并 1 个连接，重复 0 个', '已合并 0 个连接，重复 1 个']) {
+          await button('合并原浏览器连接').click()
+          await button('合并连接').click()
+          await expect(dialog()).toContainText(text)
+        }
+        // Test the packaged ASAR's web assets without opening the system
+        // browser or exposing the sign-in link to the test renderer.
+        await button('启动服务').click()
+        await expect(dialog().getByText('服务运行中', { exact: true })).toBeVisible()
+        const origin = await dialog().locator('.workspace-address code').innerText()
+        assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/)
+        const home = await fetch(origin)
+        assert.equal(home.status, 200)
+        const entry = (await home.text()).match(/<script[^>]+src="([^"]+\.js)"/)?.[1]
+        assert.ok(entry)
+        const scriptUrl = new URL(entry, origin)
+        assert.equal(scriptUrl.origin, origin)
+        const asset = await fetch(scriptUrl)
+        assert.equal(asset.status, 200)
+        await asset.arrayBuffer()
+        const api = await fetch(origin + '/api', {
+          method: 'POST',
+          headers: { origin, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ method: 'init' }),
+        })
+        assert.equal(api.status, 401)
+        await api.text()
+        await button('停止服务').click()
+        await dialog().getByRole('button', { name: '停止服务', exact: true }).click()
+        await expect(dialog().getByText('已停止', { exact: true })).toBeVisible()
+        await dialog().getByRole('button', { name: '关闭', exact: true }).last().click()
+        await expect(page.locator('.connection-node').filter({ hasText: legacyName })).toHaveCount(1, {
+          timeout: 12000,
+        })
+        assert.equal(readFileSync(legacyPath, 'utf8'), original)
+        const file = new DatabaseSync(legacyFile, { readOnly: true })
+        try {
+          assert.equal(file.prepare('SELECT note FROM upgrade_fixture').get().note, note)
+        } finally {
+          file.close()
+        }
+        console.log(
+          'PASS legacy browser migration via the desktop UI, duplicate detection and unchanged original data',
+        )
+      }
       await button('查询历史').click()
       await expect(page.locator('.pane-list')).toContainText('upgrade_fixture')
       await expect(page.locator('.pane-list')).not.toContainText('未执行的草稿')
@@ -252,6 +319,7 @@ try {
   const upgrade = async () => {
     await exercise(prior, true)
     console.log('Old application saved settings and exited')
+    if (!pgDirectory) prepareLegacy()
     await exercise(fresh, false)
     if (pgDirectory) await exercise(fresh, false, true)
   }

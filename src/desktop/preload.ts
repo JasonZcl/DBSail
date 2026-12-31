@@ -2,7 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { Native } from '../shared/model'
 
 const native: Native = {
-  request: (method, payload, language) => ipcRenderer.invoke('dbsail:request', method, payload, language),
+  request: (method, payload, language, versions) =>
+    ipcRenderer.invoke('dbsail:request', method, payload, language, versions),
+  web: (command) => ipcRenderer.invoke('dbsail:web', command),
   appearance: (language, theme) => ipcRenderer.invoke('dbsail:appearance', language, theme),
   onCommand(fn) {
     const listener = (_: unknown, command: 'settings' | 'help') => fn(command)

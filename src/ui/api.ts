@@ -13,6 +13,12 @@ const tokenKey = 'dbsail.access'
 // In memory only. Duplicating a browser tab must not copy a transaction.
 const transactions = new Map<string, string>()
 const versions = new Map<string, string>()
+export const sourceVersion = (id: string) => versions.get(id)
+export function replaceVersions(next: Record<string, string>, resetSession = false) {
+  if (resetSession) transactions.clear()
+  versions.clear()
+  for (const [id, value] of Object.entries(next)) versions.set(id, value)
+}
 function requestVersions(payload: unknown) {
   if (!payload || typeof payload !== 'object') return
   const args = payload as { id?: string; profile?: Profile; source?: unknown; target?: unknown }
@@ -25,9 +31,28 @@ function requestVersions(payload: unknown) {
   }
   return entries.size ? Object.fromEntries(entries) : undefined
 }
-if (!native && location.hash.length > 1) {
+export const shareCode = !native && location.hash.startsWith('#share=') ? location.hash.slice(7) : undefined
+if (!native && !location.hash.startsWith('#share=') && location.hash.length > 1) {
   sessionStorage.setItem(tokenKey, location.hash.slice(1))
   history.replaceState({}, '', location.pathname + location.search)
+}
+export async function readShared(token: string): Promise<import('../shared/workspace').SharedView> {
+  const key = sessionStorage.getItem(tokenKey)
+  const res = await fetch('/shared', {
+    method: 'POST',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-DBSail-Language': language(),
+      ...(key ? { Authorization: 'Bearer ' + key } : {}),
+    },
+    body: JSON.stringify({ token }),
+  })
+  const packet = (await res.json()) as ResponsePacket
+  if (!packet.ok)
+    throw new RequestError(packet.error ?? tr('分享已撤销或过期。'), res.status === 401 ? 'AUTH' : undefined)
+  return packet.data as import('../shared/workspace').SharedView
 }
 export const setToken = (s: string) => sessionStorage.setItem(tokenKey, s.trim())
 export class RequestError extends Error {
@@ -71,10 +96,6 @@ async function webRequest(method: string, payload?: unknown, signal?: AbortSigna
     throw new RequestError(tr('访问密钥不正确或已失效'), 'AUTH')
   }
   const packet = (await res.json()) as ResponsePacket
-  if (packet.ok && packet.versions) {
-    if (method === 'init') versions.clear()
-    for (const [id, value] of Object.entries(packet.versions)) versions.set(id, value)
-  }
   if (packet.ok && packet.connection) {
     if (method === 'remove') versions.delete(packet.connection)
     if (['remove', 'disconnect', 'save'].includes(method))
@@ -94,7 +115,7 @@ export async function call<M extends Method>(
   // Use pairs over both bridges so even reserved JS property names arrive intact.
   const payload = method === 'apply' ? changePayload(args[0] as Params<'apply'>) : args[0]
   const packet = native
-    ? await native.request(method, payload, language())
+    ? await native.request(method, payload, language(), requestVersions(payload))
     : await webRequest(method, payload)
   if (!packet.ok)
     throw new RequestError(
@@ -104,6 +125,10 @@ export async function call<M extends Method>(
       packet.resume,
       packet.changeIndex,
     )
+  if (packet.versions) {
+    if (method === 'init') versions.clear()
+    for (const [id, value] of Object.entries(packet.versions)) versions.set(id, value)
+  }
   return packet.data as Output<M>
 }
 export async function logout() {

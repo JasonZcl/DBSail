@@ -62,6 +62,8 @@ export function testInstances(path, entries, suites, flags = {}) {
   })
   assert.ok(selected.length, 'Expected at least one database test suite')
   run('--import', 'tsx', '--test', '--test-concurrency=2', ...selected)
+  if (flags.DBSAIL_DIRECTORY_FIXTURES === '1' && !process.argv.includes('--services-only'))
+    run('scripts/e2e/local-sync.mjs', '--relational')
   if (!process.argv.includes('--services-only')) {
     run('scripts/e2e.mjs', '--engines', '--compact')
     run('scripts/e2e.mjs', '--engines', '--desktop')

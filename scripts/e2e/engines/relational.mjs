@@ -8,6 +8,7 @@ import { docker, testInstances, checkImages } from '../containers.mjs'
 import { fixture } from '../lifecycle.mjs'
 import { verifyMySQL } from './mysql-service.mjs'
 import { cluster } from './postgres.mjs'
+import { verifyTeamSource } from './team-source.mjs'
 
 const database = 'sail_lab'
 const user = 'analyst'
@@ -88,6 +89,7 @@ async function withServer(image, run) {
 async function verify(entries) {
   const { path, dispose } = fixture('work', 'e2e-relational-')
   try {
+    await verifyTeamSource(path, entries[0])
     testInstances(path, entries, ['db', 'sessions', 'ssh', 'exchange', 'bulk', 'streamFile'], {
       DBSAIL_GRID_FIXTURES: '1',
       DBSAIL_SCOPE_TEST: '1',

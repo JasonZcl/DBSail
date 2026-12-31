@@ -9,6 +9,12 @@ work/
 *.pfx
 *.p12
 *.key
+*.pem
+/users.json
+/identity.json
+/oidc-secret.txt
+/compose.override.yaml
+/compose.override.yml
 .env*
 !.env.example
 *.sqlite*

@@ -18,6 +18,7 @@ import {
   Globe,
   GitCompareArrows,
   ListChecks,
+  LayoutDashboard,
   History,
   Keyboard,
   ListTree,
@@ -89,7 +90,13 @@ export function menus(): Record<string, MenuEntry[]> {
   const dark = document.documentElement.dataset.theme === 'dark'
   return {
     [tr('文件')]: [
-      { text: tr('新建连接…'), key: shortcut('Ctrl N'), icon: Database, run: newConn },
+      {
+        text: tr('新建连接…'),
+        key: shortcut('Ctrl N'),
+        icon: Database,
+        disabled: s.info?.membership?.role === 'viewer',
+        run: newConn,
+      },
       {
         text: p && isNonSql(p.engine) ? tr('打开') + inspectorNames[p.engine] : tr('新建查询'),
         key: shortcut('Ctrl T'),
@@ -128,8 +135,15 @@ export function menus(): Record<string, MenuEntry[]> {
         disabled: !s.recent.length,
         run: reopenTab,
       },
+      { text: tr('报表仪表板…'), icon: LayoutDashboard, run: () => openModal({ kind: 'dashboard' }) },
+      ...(s.info?.mode === 'team'
+        ? [{ text: tr('团队工作区…'), icon: Globe, run: () => openModal({ kind: 'team' }) }]
+        : []),
+      ...(native
+        ? [{ text: tr('管理浏览器工作区…'), icon: Settings2, run: () => openModal({ kind: 'webService' }) }]
+        : []),
       native
-        ? { text: tr('浏览器工作区'), icon: Globe, run: () => native?.action('open-web') }
+        ? { text: tr('浏览器工作区'), icon: Globe, run: () => native?.action('open-web').catch(report) }
         : { text: tr('退出登录'), run: requestClose },
     ],
     [tr('编辑')]: [
@@ -224,7 +238,12 @@ export function menus(): Record<string, MenuEntry[]> {
       { text: tr('脚本库'), icon: BookOpen, run: () => changePane('library') },
     ],
     [tr('数据库')]: [
-      { text: tr('新建连接…'), icon: Database, run: newConn },
+      {
+        text: tr('新建连接…'),
+        icon: Database,
+        disabled: s.info?.membership?.role === 'viewer',
+        run: newConn,
+      },
       { text: tr('管理连接…'), icon: FolderCog, run: () => openModal({ kind: 'manageConnections' }) },
       {
         text:

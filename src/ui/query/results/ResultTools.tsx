@@ -6,6 +6,8 @@ import {
   FolderSearch,
   GitCompareArrows,
   Layers,
+  LayoutDashboard,
+  Share2,
   ListFilter,
   Pin,
   PencilLine,
@@ -29,7 +31,7 @@ import {
 } from '../../../shared/sql/results'
 import { ask, get, patchTab, set, tabTitle, toast, useApp, type ScriptTab } from '../../state'
 import { Button, cx, Empty, IconButton, MenuButton } from '../../primitives'
-import { message, uid } from '../../api'
+import { message, uid, native } from '../../api'
 import DataGrid from '../../grid/DataGrid'
 import './resultTools.css'
 
@@ -57,6 +59,7 @@ function pin({ tab, p, data }: Props) {
 
 export function ResultMenu(props: Props) {
   const { tab, data } = props
+  const viewer = useApp((s) => s.info?.membership?.role === 'viewer')
   const count = useApp((s) => s.snapshots.length)
   const ready = !!data?.fields.length && !data.error
   const selected = ['snapshots', 'group', 'diff'].includes(tab.show)
@@ -108,6 +111,26 @@ export function ResultMenu(props: Props) {
           checked: tab.show === 'group',
           run: () => show('group'),
         },
+        null,
+        {
+          text: tr('保存到仪表板…'),
+          icon: LayoutDashboard,
+          disabled: !ready || !data?.rows.length || !!tab.temporary,
+          run: () =>
+            data && set({ modal: { kind: 'report', grid: data, title: tabTitle(tab), share: false } }),
+        },
+        ...(!native && !viewer
+          ? [
+              {
+                text: tr('分享只读结果…'),
+                icon: Share2,
+                disabled: !ready || !data?.rows.length || !!tab.temporary,
+                run: () =>
+                  data && set({ modal: { kind: 'report', grid: data, title: tabTitle(tab), share: true } }),
+              },
+            ]
+          : []),
+        { text: tr('报表仪表板…'), icon: LayoutDashboard, run: () => set({ modal: { kind: 'dashboard' } }) },
       ]}
     >
       <span>{label}</span>

@@ -1,3 +1,5 @@
+import { Login, enterWorkspace } from './workspace/Login'
+import { ConnectionSync } from './workspace/ConnectionSync'
 import { canSwitchDatabase } from '../shared/model'
 import { sourceId, targetPath } from '../shared/connections/connectionScope'
 import { tr, shortcut, asTheme, columnCount } from '../shared/i18n'
@@ -46,7 +48,7 @@ import {
 } from 'lucide-react'
 import { engineNames, inspectorNames } from '../shared/model'
 import { changeLanguage, useAppearance, useLanguage } from './appearance'
-import { isMac, native, setToken } from './api'
+import { isMac, native, shareCode } from './api'
 import { handleKeys, menus, newConn, palette, toggleSide, toggleTheme } from './commands'
 import { Navigator, Rail } from './catalog/Navigator'
 import { QueryPane } from './query/QueryPane'
@@ -81,6 +83,7 @@ import {
 } from './workbench'
 import { Button, cx, Elapsed, Empty, IconButton, Logo, Overlays, Spinner } from './primitives'
 import { Dialogs } from './Dialogs'
+const SharedPage = lazy(() => import('./workspace/reports/SharedPage'))
 const MetricsPane = lazy(() => import('./explore/metrics/MetricsPane'))
 const GraphPane = lazy(() => import('./explore/GraphPane'))
 const SearchPane = lazy(() => import('./explore/SearchPane'))
@@ -108,6 +111,7 @@ function LanguageButton() {
   )
 }
 function Titlebar({ dark }: { dark: boolean }) {
+  const linked = useApp((s) => s.info?.linked)
   const mode = useApp((s) => s.info?.mode),
     user = useApp((s) => s.info?.user)
   return (
@@ -130,12 +134,18 @@ function Titlebar({ dark }: { dark: boolean }) {
         <kbd>{shortcut('Ctrl K')}</kbd>
       </button>
       <span className="grow" />
-      {!native && (
-        <span className="web-badge">
-          <Globe size={14} />
-          {mode === 'team' ? user : tr('本机工作区')}
-        </span>
-      )}
+      {!native &&
+        (mode === 'team' ? (
+          <button className="web-badge" title={tr('团队工作区')} onClick={() => openModal({ kind: 'team' })}>
+            <Globe size={14} />
+            <span className="truncate">{user}</span>
+          </button>
+        ) : (
+          <span className="web-badge">
+            <Globe size={14} />
+            {linked ? tr('桌面连接同步中') : tr('本机工作区')}
+          </span>
+        ))}
       <LanguageButton />
       <IconButton icon={Keyboard} title={tr('快捷键')} onClick={() => openModal({ kind: 'shortcuts' })} />
       <IconButton icon={dark ? Sun : Moon} title={tr('切换主题')} onClick={toggleTheme} />
@@ -467,6 +477,7 @@ function Workspace({ dark }: { dark: boolean }) {
     <>
       <Titlebar dark={dark} />
       <StorageBanner />
+      <ConnectionSync />
       <div className="app-main">
         <Rail />
         {!hidden && <Navigator />}
@@ -526,7 +537,6 @@ function Gate() {
   const theme = useApp((s) => s.prefs.theme)
   const auth = useApp((s) => s.auth),
     error = useApp((s) => s.startupError)
-  const [key, change] = useState('')
   return (
     <div className="gate">
       <div className="brand">
@@ -546,27 +556,7 @@ function Gate() {
         <LanguageButton />
       </div>
       {auth ? (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            setToken(key)
-            void boot()
-          }}
-        >
-          <h2>{tr('进入数据库工作区')}</h2>
-          <p>{error ? tr('访问密钥不正确或已失效') : tr('请使用服务端生成的链接或输入访问密钥')}</p>
-          <input
-            autoFocus
-            type="password"
-            autoComplete="off"
-            value={key}
-            onChange={(e) => change(e.target.value)}
-            placeholder={tr('个人访问密钥')}
-          />
-          <Button type="submit" tone="primary" disabled={!key.trim()}>
-            {tr('进入工作区')}
-          </Button>
-        </form>
+        <Login error={error} />
       ) : error ? (
         <>
           <p className="inline-error">{error}</p>
@@ -590,7 +580,8 @@ export function App() {
     prefs = useApp((s) => s.prefs)
   const theme = useAppearance(prefs.theme, prefs.density)
   useEffect(() => {
-    void boot()
+    if (shareCode !== undefined) return
+    void enterWorkspace()
     const unsubscribe = native?.onClose(() => void requestClose())
     const stopCommands = native?.onCommand((command) => {
       if (!get().info || get().prompt || get().modal || get().signingOut) return
@@ -622,6 +613,12 @@ export function App() {
       window.removeEventListener('beforeunload', before)
     }
   }, [])
+  if (shareCode !== undefined)
+    return (
+      <Suspense fallback={<Spinner />}>
+        <SharedPage token={shareCode} gate={<Gate />} />
+      </Suspense>
+    )
   if (signingOut)
     return (
       <div className="gate">

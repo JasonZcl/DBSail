@@ -20,7 +20,8 @@ export const portableKeys = [
   'pinned',
 ] as const
 export type PortableProfile = Pick<Profile, (typeof portableKeys)[number]>
-export const portable = (p: Profile) => !p.demo && !isFileEngine(p.engine) && !p.ssh && !p.ca && !p.serverKey
+export const portable = (p: Profile) =>
+  !p.demo && !p.managed && !isFileEngine(p.engine) && !p.ssh && !p.ca && !p.serverKey
 export const profileKey = (name: string) => name.trim().toLowerCase()
 const format = 'DBSail.connections.v1'
 export function packConnections(profiles: Profile[]) {

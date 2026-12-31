@@ -8,6 +8,20 @@ Press Ctrl+Enter to run the selection or current statement. Ctrl+Shift+Enter run
 
 Double-click a cell to edit a table with a primary key, then press Enter to stage the edit. Review the SQL before applying it. A manual transaction spans tabs using the same database and schema session. Commit or roll back before disconnecting.
 
+## Use the same connections on desktop and in your browser
+
+Click the globe on the left in the desktop app. The default browser signs in to a local service and shows the saved connections. Changes, groups, pins and removals appear in both windows. Removing a connection keeps the database file. The desktop process uses the OS vault for remembered passwords. Re-enter temporary credentials after restarting the app. Configure SSH tunnels and change database file paths on desktop.
+
+Choose **File → Manage web workspace…** or right-click the globe to check active sessions, copy the address without the sign-in key, or stop the service. Choose **Merge previous browser connections** to copy older profiles without overwriting existing ones. To keep a separate list, finish active work and stop the service before selecting **Independent mode**. Start it again from the desktop app. Standalone Web and Docker deployments use separate storage.
+
+The two windows have separate SQL tabs, transaction state, history, personal scripts, reports and sample databases. If a destination changes, review it and choose the correct connection before running a retained draft. Save pending edits before closing either window. Quitting the desktop application stops its local service.
+
+## Reports and team access
+
+Choose **Result tools → Save to dashboard…** to capture selected fields. Open **File → Dashboard…** to view a saved table, chart or metric. To refresh it, run the query again and replace the snapshot. In a browser, **Share read-only result…** creates a link to an independent snapshot of up to 500 rows, 60 columns and 1 MiB. Review sensitive data first. Revoke the link separately even if you remove the report. Local links work only on this computer while the service is running.
+
+In a managed team workspace, open **File → Team workspace…**. An administrator publishes connection details without passwords. A different reviewer or administrator must approve production writes. Check the full SQL before submitting. Run the identical SQL with the original target and parameters within 24 hours of submission. Approval alone never executes the query. Team administrators can configure OIDC or LDAPS using the deployment guide in the Web archive.
+
 See [macOS.md](macOS.md) for the Mac development packages and [使用指南.md](使用指南.md) for the full Chinese guide.
 
 ## Finding PostgreSQL tables
@@ -126,9 +140,9 @@ If a workspace file cannot be loaded, back it up and restore a known good copy o
 
 ## Platforms
 
-Download the installer and its matching `.sha256` file from the same release. Keep both in one folder. On Windows, compare the hash from `Get-FileHash -Algorithm SHA256 .\DBSail-0.7.11-windows-x64-setup.exe` with the first field in the checksum file, ignoring case. On macOS, run the [command for your chip](macOS.md) and look for `OK`. If verification fails, stop before installing.
+Download the installer and its matching `.sha256` file from the same release. Keep both in one folder. On Windows, compare the hash from `Get-FileHash -Algorithm SHA256 .\DBSail-0.8.0-windows-x64-setup.exe` with the first field in the checksum file, ignoring case. On macOS, run the [command for your chip](macOS.md) and look for `OK`. If verification fails, stop before installing.
 
-Save your work, finish transactions and exit DBSail before upgrading. For a signed Windows release, verify the publisher in the file’s Digital Signatures tab. Local test packages are unsigned. To install a package built on 64-bit Windows, double-click `DBSail-0.7.11-windows-x64-setup.exe` and choose your language, folder and desktop shortcut. Updates reuse the registered folder. For the first upgrade from a 0.6.0 portable build, choose the folder containing `DBSail.exe` and `resources`. Removing DBSail in Windows Settings preserves the default workspace.
+Save your work, finish transactions and exit DBSail before upgrading. For a signed Windows release, verify the publisher in the file’s Digital Signatures tab. Local test packages are unsigned. To install a package built on 64-bit Windows, double-click `DBSail-0.8.0-windows-x64-setup.exe` and choose your language, folder and desktop shortcut. Updates reuse the registered folder. For the first upgrade from a 0.6.0 portable build, choose the folder containing `DBSail.exe` and `resources`. Removing DBSail in Windows Settings preserves the default workspace.
 
 For macOS 13 or newer, choose the `arm64.pkg` installer for Apple silicon or `x64.pkg` for Intel. The target is `/Applications/DBSail.app`. These builds lack publisher certificates and Apple notarization. See [macOS.md](macOS.md) for verification and local build instructions.
 

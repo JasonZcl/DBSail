@@ -85,7 +85,7 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
   const btn = (
     <>
       <EngineIcon engine={p.engine} size={16} />
-      <span className="truncate">{root.name}</span>
+      <span className="truncate">{tab?.detached ? tr('请选择连接') : root.name}</span>
       <i className={cx('dot', connected && 'online')} />
     </>
   )
@@ -115,11 +115,11 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
               .filter((x) => !isNonSql(x.engine))
               .map((x) => ({
                 text: x.name,
-                checked: x.id === root.id,
+                checked: !tab.detached && x.id === root.id,
                 icon: Database,
                 key: engineNames[x.engine],
                 run: () =>
-                  x.id === root.id && browsable
+                  !tab.detached && x.id === root.id && browsable
                     ? set({ modal: { kind: 'sibling', profile: p.id, tab: tab.id } })
                     : switchSource(tab, x.id),
               })),
@@ -134,9 +134,9 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
           {btn}
         </div>
       )}
-      {p.env === 'prod' && <b className="prod-tag">{tr('生产')}</b>}
+      {!tab?.detached && p.env === 'prod' && <b className="prod-tag">{tr('生产')}</b>}
       {p.readOnly && <LockKeyhole size={14} />}
-      {(connected || browsable) && canSwitchDatabase(p.engine) && (
+      {!tab?.detached && (connected || browsable) && canSwitchDatabase(p.engine) && (
         <button
           className="source-schema"
           title={
@@ -169,13 +169,13 @@ export function SourcePicker({ p, tab }: { p: Profile; tab?: ScriptTab }) {
           {scope}
         </span>
       )}
-      {connected && isFileEngine(p.engine) && !canSwitchDatabase(p.engine) && (
+      {!tab?.detached && connected && isFileEngine(p.engine) && !canSwitchDatabase(p.engine) && (
         <span className="source-schema truncate" title={cats[p.id]?.schema}>
           <span>/</span>
           {cats[p.id]?.schema}
         </span>
       )}
-      {!connected && !browsable && (
+      {!tab?.detached && !connected && !browsable && (
         <Button tone="soft" small onClick={() => connect(p.id)}>
           {tr('连接')}
         </Button>
@@ -237,7 +237,7 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
         <Button
           icon={Play}
           tone="primary"
-          disabled={!!job || !!tab.switchingTo}
+          disabled={!!job || !!tab.switchingTo || !!tab.detached}
           title={tr('执行当前语句或选中片段  Ctrl+Enter')}
           onClick={() => runQuery()}
         >
@@ -245,7 +245,7 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
         </Button>
         <Button
           tone="primary"
-          disabled={!!job || !!tab.switchingTo}
+          disabled={!!job || !!tab.switchingTo || !!tab.detached}
           icon={ChevronDown}
           size={13}
           title={tr('执行选项')}
@@ -287,7 +287,7 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
         tone="ghost"
         aria-label={tr('解释')}
         title={tr('查看执行计划  Ctrl+Alt+E')}
-        disabled={!!job || !!tab.switchingTo}
+        disabled={!!job || !!tab.switchingTo || !!tab.detached}
         onClick={() => runQuery('explain')}
       >
         <span>{tr('解释')}</span>
@@ -311,7 +311,7 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
       <span className="sep" />
       <SourcePicker p={p} tab={tab} />
       <span className="grow" />
-      {!tab.switchingTo && <TxButtons p={p} />}
+      {!tab.switchingTo && !tab.detached && <TxButtons p={p} />}
       <IconButton
         icon={mode === 'editor' ? Minimize2 : Maximize2}
         title={mode === 'editor' ? tr('恢复分栏') : tr('最大化编辑区')}
@@ -323,7 +323,12 @@ function Toolbar({ tab, p }: { tab: ScriptTab; p: Profile }) {
         title={tr('更多编辑器操作')}
         align="right"
         items={[
-          { text: tr('运行所有语句'), icon: Play, disabled: !!tab.switchingTo, run: () => runQuery('all') },
+          {
+            text: tr('运行所有语句'),
+            icon: Play,
+            disabled: !!tab.switchingTo || !!tab.detached,
+            run: () => runQuery('all'),
+          },
           {
             text: tr('查找与替换'),
             icon: Search,
@@ -401,7 +406,7 @@ function Logs({ tab }: { tab: ScriptTab }) {
     </div>
   )
 }
-function Chart({ grid }: { grid: QueryResult }) {
+function Chart({ grid, tab }: { grid: QueryResult; tab: ScriptTab }) {
   const numeric = grid.fields
     .map((f, i) => ({ f, i }))
     .filter(({ f, i }) => isNumeric(f.type) || typeof grid.rows[0]?.[i] === 'number')
@@ -471,6 +476,35 @@ function Chart({ grid }: { grid: QueryResult }) {
           </select>
         </label>
         <span className="muted">{tr('最多显示 60 项')}</span>
+        <Button
+          small
+          icon={Save}
+          disabled={!data.length || !!tab.temporary}
+          onClick={() =>
+            set({
+              modal: {
+                kind: 'report',
+                title: tab.title,
+                share: false,
+                chart: 'bar',
+                grid: {
+                  fields: [
+                    { name: grid.fields[x]?.name || tr('分类'), type: 'text' },
+                    {
+                      name: group === 'count' ? tr('计数') : grid.fields[y]?.name || tr('数值'),
+                      type: 'number',
+                    },
+                  ],
+                  rows: data.map((d) => [d.name, d.v]),
+                  affected: 0,
+                  more: grid.more || (group === 'none' ? grid.rows.length : map.size) > data.length,
+                },
+              },
+            })
+          }
+        >
+          {tr('保存图表')}
+        </Button>
       </div>
       {data.length ? (
         <div className="bars">
@@ -627,7 +661,7 @@ function Results({ tab, p }: { tab: ScriptTab; p: Profile }) {
       ) : tab.show === 'plan' && data.explained ? (
         <PlanPane key={tab.time} grid={data} engine={p.engine} profile={p.id} />
       ) : tab.show === 'chart' ? (
-        <Chart grid={data} key={tab.time + '-' + tab.resultIndex} />
+        <Chart grid={data} tab={tab} key={tab.time + '-' + tab.resultIndex} />
       ) : (
         <DataGrid
           key={tab.time + '-' + tab.resultIndex}
@@ -659,6 +693,7 @@ export function QueryPane({ tab }: { tab: ScriptTab }) {
   return (
     <div className="query-pane">
       {mode !== 'result' && <Toolbar tab={tab} p={p} />}
+      {tab.detached && <div className="schema-notice">{tr('原连接已变更或移除，请重新选择查询连接。')}</div>}
       {tab.temporary && (
         <div className="temporary-notice" role="status">
           <EyeOff size={14} />

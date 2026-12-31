@@ -4,17 +4,17 @@
 
 | 芯片 | 安装包 |
 | --- | --- |
-| Apple M 系列 | `DBSail-0.7.11-macos-arm64.pkg` |
-| Intel | `DBSail-0.7.11-macos-x64.pkg` |
+| Apple M 系列 | `DBSail-0.8.0-macos-arm64.pkg` |
+| Intel | `DBSail-0.8.0-macos-x64.pkg` |
 
 安装前，从同一发布页下载与安装包对应的 `.pkg.sha256` 文件，保留原文件名。在包含这两个文件的目录中执行与芯片对应的命令。请确认结果为 `OK`，校验失败时请勿安装。
 
-- Apple 芯片使用 `shasum -a 256 -c DBSail-0.7.11-macos-arm64.pkg.sha256`。
-- Intel 使用 `shasum -a 256 -c DBSail-0.7.11-macos-x64.pkg.sha256`。
+- Apple 芯片使用 `shasum -a 256 -c DBSail-0.8.0-macos-arm64.pkg.sha256`。
+- Intel 使用 `shasum -a 256 -c DBSail-0.8.0-macos-x64.pkg.sha256`。
 
-这两个安装包未经 Apple Developer ID 签名或公证。0.7.11 在 Windows x64 上交叉构建，两种架构的应用使用本地临时签名。本轮仅生成安装包，未做 Mac 验收。当前验证范围见[验收记录](验收记录.md)。系统可能阻止安装或启动。请保留系统安全设置，必要时改用 Web 版或在本机从源码构建。
+这两个安装包未经 Apple Developer ID 签名或公证。0.8.0 在 Windows x64 上交叉构建，两种架构的应用使用本地临时签名。本轮仅生成安装包，未做 Mac 验收。当前验证范围见[验收记录](验收记录.md)。系统可能阻止安装或启动。请保留系统安全设置，必要时改用 Web 版或在本机从源码构建。
 
-On macOS 13 or later, choose arm64 for Apple silicon or x64 for Intel. Quit the previous version, then open the matching package in Installer. It targets `/Applications/DBSail.app`. Copies in other directories are left in place. These packages have no Apple Developer ID signature or notarization. Version 0.7.11 was cross-built on Windows x64. No Mac acceptance testing was performed for this release. If macOS blocks installation or launch, use the Web workspace or build locally. Keep system protections enabled.
+On macOS 13 or later, choose arm64 for Apple silicon or x64 for Intel. Quit the previous version, then open the matching package in Installer. It targets `/Applications/DBSail.app`. Copies in other directories are left in place. These packages have no Apple Developer ID signature or notarization. Version 0.8.0 was cross-built on Windows x64. No Mac acceptance testing was performed for this release. If macOS blocks installation or launch, use the Web workspace or build locally. Keep system protections enabled.
 
 ## 本机构建与验证
 

@@ -426,6 +426,12 @@ export function warning(s: Statement, production: boolean): string | undefined {
   if (production && !isRead(s)) return tr('将在生产环境执行变更')
   if (production && s.words[0] === 'WITH') return tr('将在生产环境运行 WITH 语句，请确认各子查询的作用')
 }
+// Production WITH queries keep their interactive confirmation. A read-only
+// CTE needs no second person to authorize it. Apply the same rule in both
+// clients and on the server, including data-changing CTEs and risky batches.
+export function requiresReview(s: Statement) {
+  return !isRead(s) || !!warning(s, false)
+}
 export function isDDL(s: Statement) {
   return (
     ['CREATE', 'DROP', 'RENAME', 'ALTER', 'TRUNCATE', 'REINDEX', 'COMMENT', 'RECREATE'].includes(verb(s)) ||

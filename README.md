@@ -11,7 +11,7 @@ DBSail 是一款支持简体中文和 English 的数据库工作台。可以在�
 
 ## 安装与升级
 
-在 [GitHub Releases](https://github.com/JasonZcl/DBSail/releases) 展开对应版本的 **Assets**，按系统选择安装包。当前源码版本为 **0.7.11**。
+在 [GitHub Releases](https://github.com/JasonZcl/DBSail/releases) 展开对应版本的 **Assets**，按系统选择安装包。当前源码版本为 **0.8.0**。
 
 | 系统 | 文件名结尾 | 安装位置 |
 | --- | --- | --- |
@@ -19,9 +19,9 @@ DBSail 是一款支持简体中文和 English 的数据库工作台。可以在�
 | Mac · Apple 芯片 | `macos-arm64.pkg` | `/Applications/DBSail.app` |
 | Mac · Intel | `macos-x64.pkg` | `/Applications/DBSail.app` |
 
-安装前请下载同名的 `.sha256` 校验文件，例如 `DBSail-0.7.11-windows-x64-setup.exe.sha256`。将两个文件放在同一目录，按 [Windows 安装说明](docs/使用指南.md#windows-x64)或 [macOS 说明](docs/macOS.md)核对 SHA-256。升级前保存脚本、结束事务、备份重要数据并退出应用。
+安装前请下载同名的 `.sha256` 校验文件，例如 `DBSail-0.8.0-windows-x64-setup.exe.sha256`。将两个文件放在同一目录，按 [Windows 安装说明](docs/使用指南.md#windows-x64)或 [macOS 说明](docs/macOS.md)核对 SHA-256。升级前保存脚本、结束事务、备份重要数据并退出应用。
 
-> 0.7.11 本地试用包没有 Windows 发行者签名。Mac 安装包没有 Apple Developer ID 签名和公证，未在 Mac 上验收。系统可能提示风险或阻止运行。请保留系统安全设置。
+> 0.8.0 本地试用包没有 Windows 发行者签名。Mac 安装包没有 Apple Developer ID 签名和公证，未在 Mac 上验收。系统可能提示风险或阻止运行。请保留系统安全设置。
 
 ## 第一次使用
 
@@ -29,6 +29,9 @@ DBSail 是一款支持简体中文和 English 的数据库工作台。可以在�
 
 | 场景 | 操作 |
 | --- | --- |
+| 在桌面与本机浏览器之间切换 | 点击左侧地球图标打开[浏览器工作区](docs/浏览器工作区.md)，默认共用连接和已保存的数据库凭据。两端的查询、事务和历史各自保留。 |
+| 给同事看一份查询结果 | 在浏览器的“结果工具”中选择只读分享，核对列和有效期。本机链接仅限本机使用。跨设备协作请部署[团队服务](docs/团队部署.md)。 |
+| 管理团队访问 | 独立 Web 服务支持按角色分发数据源、审核生产 SQL、查看审计和使用 OIDC 或 LDAPS 登录。可从源码运行 Docker Compose。 |
 | 一个 PostgreSQL 服务器有多个库 | 在[同一数据源](docs/使用指南.md#在一个-postgresql-数据源下浏览多个数据库)下展开库、架构和表。浏览目录不会改变已打开查询的目标。 |
 | 查找表、视图或字段 | 按 `Ctrl + Shift + O` [搜索对象](docs/使用指南.md#搜索对象和查找表引用)，按 F12 查看定义。 |
 | 修改数据前核对影响 | 暂存改动并预览 SQL。遇到并发冲突时[逐列核对与合并](docs/使用指南.md#核对与合并)。 |

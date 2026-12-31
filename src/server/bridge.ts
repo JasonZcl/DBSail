@@ -20,7 +20,16 @@ export const spawnNode: Spawn = () => {
       serialization: 'advanced',
       silent: true,
       execArgv: [],
-      env: { ...process.env, DBSAIL_USERS: '', DBSAIL_KEY: '', DBSAIL_CERT: '', DBSAIL_TOKEN: '' },
+      env: {
+        ...process.env,
+        DBSAIL_USERS: '',
+        DBSAIL_KEY: '',
+        DBSAIL_CERT: '',
+        DBSAIL_TOKEN: '',
+        DBSAIL_IDENTITY: '',
+        DBSAIL_ADMINS: '',
+        DBSAIL_PUBLIC_SHARES: '',
+      },
     },
   )
   proc.stdout?.resume()

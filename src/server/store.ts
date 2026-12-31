@@ -35,7 +35,7 @@ function readList<T>(path: string, valid: (item: T) => boolean, shared = false):
   const filename = (shared ? 'shared/' : '') + path.split(/[\\/]/).at(-1)
   throw new WorkspaceFileError(tr('无法读取配置文件 ') + filename + tr('，已保留原文件'))
 }
-function write(path: string, value: unknown) {
+export function write(path: string, value: unknown) {
   const tmp = path + '.' + randomUUID() + '.tmp'
   try {
     writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600, flush: true })

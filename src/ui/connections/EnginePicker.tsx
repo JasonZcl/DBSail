@@ -1,7 +1,7 @@
 import { tr } from '../../shared/i18n'
 import { useState } from 'react'
 import { Check, Search, LockKeyhole, FileCode2 } from 'lucide-react'
-import { engines, engineNames, queryOnly, type Engine } from '../../shared/model'
+import { engines, engineNames, isFileEngine, queryOnly, type Engine } from '../../shared/model'
 import { cx, EngineIcon } from '../primitives'
 
 const groups = () =>
@@ -42,16 +42,25 @@ function guides(): Record<Engine, Guide> {
     opensearch: [tr('搜索引擎'), tr('索引映射、全文搜索、查询 DSL 与 JSON 导出'), 'os'],
   }
 }
-export function EnginePicker({ value, onChange }: { value: Engine; onChange: (e: Engine) => void }) {
+export function EnginePicker({
+  value,
+  onChange,
+  filesOnly,
+}: {
+  value: Engine
+  onChange: (e: Engine) => void
+  filesOnly?: boolean
+}) {
+  const choices = filesOnly ? engines.filter(isFileEngine) : engines
   const guide = guides()
   const [term, setTerm] = useState('')
   const needle = term.trim().toLowerCase()
-  const exact = engines.filter((e) =>
+  const exact = choices.filter((e) =>
     [e, engineNames[e].toLowerCase(), ...(guide[e][2]?.split(' ') || [])].includes(needle),
   )
   const matches = exact.length
     ? exact
-    : engines.filter((e) => [engineNames[e], ...guide[e]].join(' ').toLowerCase().includes(needle))
+    : choices.filter((e) => [engineNames[e], ...guide[e]].join(' ').toLowerCase().includes(needle))
   const count = matches.length
   return (
     <aside className="engine-picker">

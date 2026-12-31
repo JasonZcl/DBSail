@@ -1,3 +1,4 @@
+import { roles } from '../shared/workspace'
 import { templateSize, triggerPattern } from '../shared/sql/templates'
 import { validSessionId } from '../shared/connections/connectionScope'
 import { tr } from '../shared/i18n'
@@ -148,8 +149,70 @@ const objectQuery = z
   .strict()
   .refine((s) => !s.owner || s.kind === 'column')
 const empty = z.nullish(z.never())
+const member = z.string().regex(/^[\p{L}\d_-]{1,40}$/u)
+const edited = z.number().int().positive()
+const account = z.object({ name: member })
+const reportData = z
+  .object({
+    title: z.string().trim().min(1).max(100),
+    note: z.string().trim().max(500),
+    chart: z.enum(['table', 'bar', 'line', 'metric']),
+    label: z.number().int().min(0),
+    metric: z.number().int().min(0),
+    fields: z.array(z.string().max(512)).min(1).max(60),
+    rows: z.array(z.array(cell).max(60)).min(1).max(500),
+    more: z.boolean(),
+  })
+  .strict()
+  .refine(
+    (d) =>
+      d.rows.every((r) => r.length === d.fields.length) &&
+      d.metric < d.fields.length &&
+      d.label < d.fields.length,
+  )
 export const validators: Record<Method, z.ZodType> = {
   init: empty,
+  reports: empty,
+  saveReport: z.object({ id: z.uuid().optional(), updated: edited.optional(), data: reportData }).strict(),
+  removeReport: z.object({ id: z.uuid(), updated: edited }).strict(),
+  shareReport: z
+    .object({
+      minutes: z.union([z.literal(10), z.literal(60), z.literal(1440), z.literal(10080)]),
+      membersOnly: z.boolean(),
+      data: reportData,
+    })
+    .strict(),
+  revokeShare: z.object({ id: z.uuid() }).strict(),
+  teamOverview: empty,
+  teamAccount: z.union([
+    account.extend({ action: z.enum(['create', 'role']), role: z.enum(roles) }).strict(),
+    account.extend({ action: z.enum(['enable', 'disable', 'rotate']) }).strict(),
+  ]),
+  teamPublish: z
+    .object({
+      source: id,
+      audience: z.array(member).max(500),
+      useLogin: z.boolean(),
+      updated: edited.optional(),
+    })
+    .strict(),
+  teamRevoke: z.object({ id, updated: edited }).strict(),
+  teamReview: z
+    .object({
+      id: z.uuid(),
+      action: z.enum(['approve', 'deny', 'cancel']),
+      comment: z.string().trim().max(300),
+    })
+    .strict(),
+  teamAudit: z
+    .object({
+      before: edited.optional(),
+      actor: member.optional(),
+      search: z.string().trim().max(120).optional(),
+      status: z.enum(['ok', 'error', 'blocked', 'pending']).optional(),
+    })
+    .strict(),
+  syncProfiles: z.object({ revision: z.string().max(160), sessionId: z.uuid().optional() }).strict(),
   remove: sourceOnly,
   organize: sourceOnly.extend({ group: group.optional(), pinned: z.boolean().optional() }).strict(),
   importProfiles: z.object({ file: z.string().max(2 * 1024 * 1024) }).strict(),
@@ -236,6 +299,7 @@ export const validators: Record<Method, z.ZodType> = {
     .strict(),
   resetDemo: empty,
   execute: identity.extend({
+    requestReview: z.boolean().optional(),
     confirmedTarget,
     object: nonempty.optional(),
     sql: z.string().min(1).max(MAX_SQL),

@@ -1,5 +1,6 @@
 import manifest from '../../package.json' with { type: 'json' }
 import { tr } from './i18n'
+import type { Membership, WorkspaceRequests } from './workspace'
 import type { MetricList, MetricQuery, MetricResult } from './explore/metrics'
 import type { GraphCatalog, GraphResult, SearchPage, SearchSelection, SearchSchema } from './explore/types'
 import type { MongoCollection, MongoPage, MongoQuery, MongoSelection } from './explore/mongo'
@@ -152,6 +153,9 @@ export interface Profile {
   hasPassword?: boolean
   remembered?: boolean
   demo?: boolean
+  managed?: 'desktop' | 'team'
+  binding?: string
+  managedSSH?: TunnelOptions['auth']
 }
 export interface Credentials {
   sshSecret?: string
@@ -422,7 +426,30 @@ export interface HistoryEntry {
   duration: number
   count: number
 }
+export type WebCommand = 'merge' | 'status' | 'start' | 'stop' | 'open' | 'sync' | 'independent'
+export interface WebStatus {
+  running: boolean
+  linked: boolean
+  origin?: string
+  connected: number
+  transactions: number
+  busy: boolean
+  legacy: number
+  merged?: { added: number; duplicates: number; skipped: number }
+}
+export interface ProfileUpdate {
+  membership?: Membership
+  sessionId?: string
+  revision: string
+  profiles?: Profile[]
+  versions?: Record<string, string>
+}
 export interface Info {
+  publicShares?: boolean
+  linked?: boolean
+  membership?: Membership
+  sessionId?: string
+  revision?: string
   desktop?: { system: string; arch: string; release: string; electron: string; node: string }
   profiles: Profile[]
   canSavePassword: boolean
@@ -439,6 +466,7 @@ export interface WriteConfirmation {
   confirmedTarget?: string
 }
 export interface ExecArgs extends WriteConfirmation {
+  requestReview?: boolean
   object?: string
   parameters?: ParamValue[]
   sql: string
@@ -482,8 +510,9 @@ export interface MatchSummary {
 }
 export type TxOp = 'begin' | 'commit' | 'rollback'
 type Id = { id: string }
-export interface Requests {
+export interface Requests extends WorkspaceRequests {
   init: [undefined, Info]
+  syncProfiles: [{ revision: string; sessionId?: string }, ProfileUpdate]
   organize: [Id & { group?: string; pinned?: boolean }, Profile]
   importProfiles: [{ file: string }, Profile[]]
   save: [Credentials, Profile]
@@ -593,7 +622,13 @@ export type NativeAction =
   | 'open-data-directory'
   | 'quit'
 export interface Native {
-  request(method: Method, payload: unknown, language: import('./i18n').Language): Promise<ResponsePacket>
+  web(command: WebCommand): Promise<WebStatus>
+  request(
+    method: Method,
+    payload: unknown,
+    language: import('./i18n').Language,
+    versions?: Record<string, string>,
+  ): Promise<ResponsePacket>
   appearance(language: import('./i18n').Language, theme: import('./i18n').Theme): Promise<void>
   onCommand(fn: (command: 'settings' | 'help') => void): () => void
   action(name: NativeAction): Promise<string | undefined>

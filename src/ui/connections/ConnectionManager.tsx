@@ -71,6 +71,7 @@ function GroupEntry({ p, groups }: { p: Profile; groups: string[] }) {
   )
 }
 export function ConnectionManager({ selected: current }: { selected?: string }) {
+  const access = useApp((s) => s.info?.membership)
   const selected = current && sourceId(current)
   const profiles = useApp((s) => s.profiles).filter((p) => !p.demo)
   const cats = useApp((s) => s.catalogs)
@@ -159,7 +160,7 @@ export function ConnectionManager({ selected: current }: { selected?: string }) 
           </>
         ) : (
           <>
-            <Button icon={Upload} onClick={pick}>
+            <Button icon={Upload} disabled={!!access?.managed && access.role !== 'admin'} onClick={pick}>
               {tr('导入配置')}
             </Button>
             <Button icon={Download} onClick={save} disabled={!marked.length}>
@@ -250,10 +251,15 @@ export function ConnectionManager({ selected: current }: { selected?: string }) 
                   </div>
                 </div>
                 <span className={cx('env', p.env)}>{environments[p.env]}</span>
-                <GroupEntry p={p} groups={groups} />
+                {p.managed === 'team' || access?.role === 'viewer' ? (
+                  <span className="muted">{tr('由团队管理员管理')}</span>
+                ) : (
+                  <GroupEntry p={p} groups={groups} />
+                )}
                 <IconButton
                   icon={p.pinned ? PinOff : Pin}
                   className={cx(p.pinned && 'accent')}
+                  disabled={p.managed === 'team' || access?.role === 'viewer'}
                   title={(p.pinned ? tr('取消置顶 · ') : tr('置顶 · ')) + p.name}
                   onClick={() => pinProfile(p)}
                 />

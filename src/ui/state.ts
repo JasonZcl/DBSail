@@ -32,6 +32,7 @@ import { message, safeParse, uid } from './api'
 export type Pane = 'objects' | 'history' | 'library' | 'favorites'
 export type TableSection = 'rows' | 'columns' | 'indexes' | 'relations' | 'ddl'
 export interface ScriptTab {
+  detached?: boolean
   temporary?: 'manual' | 'credentials'
   reveal?: 'focus' | { from: number; to: number }
   switchingTo?: string
@@ -85,6 +86,17 @@ export interface InspectorTab {
 }
 export type Tab = ScriptTab | TableTab | ERTab | InspectorTab
 export type Modal =
+  | { kind: 'dashboard'; shares?: boolean }
+  | {
+      kind: 'report'
+      grid: import('../shared/model').Grid
+      title: string
+      share: boolean
+      preset?: { metric: number; label: number; note: string }
+      chart?: import('../shared/workspace').ReportChart
+    }
+  | { kind: 'team'; page?: 'reviews' | 'sources' | 'accounts' | 'audit' }
+  | { kind: 'webService' }
   | { kind: 'connection'; p?: Profile; engine?: Profile['engine'] }
   | { kind: 'tableUsages'; profile: string; table: string }
   | { kind: 'objectSearch'; profile: string; initial?: string; scope?: 'current' | `db:${string}` }
@@ -322,6 +334,8 @@ export function loadPrefs() {
   return { ...defaults, theme: get().prefs.theme, ...safeParse<Partial<Prefs>>(ns('preferences'), {}) }
 }
 export function openModal(modal: Modal) {
+  if (modal.kind === 'connection' && get().info?.membership?.role === 'viewer')
+    return toast(tr('当前角色无权执行此操作。'), 'info')
   set({ modal, menu: undefined, toast: undefined })
 }
 export function dismiss() {
